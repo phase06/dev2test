@@ -20,7 +20,8 @@
     "test:desktop": "node test/desktop-smoke.cjs",
     "dist": "npm run build && npx electron-builder",
     "eval:validate": "node eval/solo/validate-cases.mjs",
-    "eval:solo": "npm run build && node eval/solo/run-eval.mjs"
+    "eval:solo": "npm run build && node eval/solo/run-eval.mjs",
+    "test:package": "node test/package-smoke.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.10.0",
@@ -29,6 +30,7 @@
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",
     "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
     "esbuild": "^0.24.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
@@ -51,13 +53,22 @@
       "output": "release"
     },
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "category": "public.app-category.developer-tools",
+      "identity": "-"
     },
     "win": {
       "target": "nsis"
     },
     "linux": {
-      "target": "AppImage"
-    }
-  }
+      "target": "AppImage",
+      "category": "Development"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
+  },
+  "author": "Crew contributors"
 }
