@@ -60,6 +60,25 @@ npm start            # runtime + UI in your browser: open the printed link
 npm run desktop      # or the Electron app (npm i -D electron first)
 ```
 
+## Install the desktop app
+
+Installers are built by GitHub Actions (`.github/workflows/installers.yml`) on each OS, and every
+packaged app is launched and checked before upload. Get them from the repo's **Actions** tab → the
+latest **installers** run → **Artifacts** (sign in to GitHub; kept 14 days). To build one yourself:
+`npm ci && npm run build && npx electron-builder --mac|--win|--linux`.
+
+The builds are **not code-signed** yet, so each OS warns the first time:
+
+| OS | File | First launch |
+|---|---|---|
+| Windows | `Crew-<version>-win-x64.exe` | SmartScreen → **More info** → **Run anyway** |
+| macOS (Apple silicon / Intel) | `Crew-<version>-mac-arm64.dmg` / `-x64.dmg` | Drag to Applications, then right-click the app → **Open** → **Open**. If macOS says it is damaged: `xattr -cr /Applications/Crew.app` |
+| Linux | `Crew-<version>-linux-x86_64.AppImage` | `chmod +x` it and run it |
+
+The app keeps running in the tray/menu bar when its window is closed (teammates keep working);
+quit from the tray icon. For container isolation, start Docker Desktop (or Podman) before adding
+teammates.
+
 ## Put a runtime on a VM
 
 Copy `dist/` to the VM (Node 20+), then:
