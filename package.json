@@ -42,7 +42,7 @@
     "appId": "dev.crew.app",
     "productName": "Crew",
     "files": [
-      "desktop/**",
+      "desktop/*.cjs",
       "dist/**",
       "package.json"
     ],
@@ -55,7 +55,7 @@
     "mac": {
       "target": "dmg",
       "category": "public.app-category.developer-tools",
-      "identity": "-"
+      "identity": null
     },
     "win": {
       "target": "nsis"
@@ -68,7 +68,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     },
-    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "afterPack": "desktop/build/after-pack.cjs"
   },
   "author": "Crew contributors"
 }

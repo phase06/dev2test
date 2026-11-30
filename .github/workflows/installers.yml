@@ -47,6 +47,13 @@ jobs:
         run: npx electron-builder ${{ matrix.target }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        run: |
+          for app in release/mac*/Crew.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
+          hdiutil attach -nobrowse -mountpoint /tmp/crew-dmg release/*-arm64.dmg
+          codesign --verify --deep --strict --verbose=2 /tmp/crew-dmg/Crew.app
+          hdiutil detach /tmp/crew-dmg
       - name: Launch the packaged app
         shell: bash
         run: |
