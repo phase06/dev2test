@@ -82,12 +82,13 @@ const anthropicBase = (p: Provider) => base(p).replace(/\/v1$/, '');
 
 function authHeaders(p: Provider): Record<string, string> {
   const key = resolveKey(p.apiKey);
-  const h: Record<string, string> =
-    p.kind === 'anthropic'
-      ? { 'anthropic-version': '2023-06-01', ...(key ? { 'x-api-key': key } : {}) }
-      : key
-        ? { authorization: `Bearer ${key}` }
-        : {};
+  const h: Record<string, string> = p.kind === 'anthropic' ? { 'anthropic-version': '2023-06-01' } : {};
+  const keyHeader = p.keyHeader?.trim();
+  if (key) {
+    if (keyHeader) h[keyHeader] = key;
+    else if (p.kind === 'anthropic') h['x-api-key'] = key;
+    else h.authorization = `Bearer ${key}`;
+  }
   return { ...h, ...(p.headers || {}) };
 }
 
@@ -138,8 +139,23 @@ const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 // ---------- OpenAI-compatible ----------
 
-/** Providers (by base URL) that rejected `stream_options`, so we stop sending it. */
-const noStreamOptions = new Set<string>();
+/** "<scope> <field>" pairs whose server rejected that optional field, so we stop sending it. */
+const rejected = new Set<string>();
+/**
+ * Chat-completions models that only accept reasoning_effort "none".
+ * Their real reasoning lives on /v1/responses; any other value, including omitting the field, is a 400.
+ */
+const noneEffort = new Set<string>();
+/** Says to send the value "none". A rejection of "none" must not match. */
+const NEEDS_NONE = /set reasoning_effort to ['"]none['"]/i;
+/** "none" is not a legal value, so sending it again cannot succeed. */
+const NONE_REJECTED = /does not support ['"]none['"]|unsupported value:\s*'reasoning_effort'/i;
+/**
+ * Function tools on this model are not available through chat completions.
+ * The gateway's own hello-world sample has no tools; an agent has to follow the error and use /v1/responses.
+ */
+const TOOLS_VIA_RESPONSES = /to use function tools, use \/v1\/responses/i;
+const toolResponses = new Set<string>();
 
 function openaiUsage(u: any): ChatResult['usage'] {
   if (!u) return undefined;
@@ -184,6 +200,140 @@ function openaiMessages(msgs: ChatMsg[]) {
   return out;
 }
 
+function responsesUsage(u: any): ChatResult['usage'] {
+  if (!u) return undefined;
+  const cached = n(u.input_tokens_details?.cached_tokens);
+  return { input: Math.max(0, n(u.input_tokens) - cached), output: n(u.output_tokens), cacheRead: cached, cacheWrite: 0 };
+}
+
+function readResponsesOutput(output: any[], o: Opts, notify: boolean) {
+  let content = '';
+  let refusal = '';
+  const toolCalls: ToolCall[] = [];
+  for (const item of output || []) {
+    if (item?.type === 'function_call') {
+      const args = item.arguments;
+      toolCalls.push({
+        id: item.call_id || item.id || tcId(),
+        name: item.name,
+        args: typeof args === 'string' ? args || '{}' : JSON.stringify(args ?? {}),
+      });
+    } else if (item?.type === 'message') {
+      for (const c of item.content || []) {
+        if (c.type === 'refusal') refusal += c.refusal || '';
+        else if (typeof c.text === 'string') content += c.text;
+      }
+    } else if (notify && item?.type === 'reasoning') {
+      const note = (item.summary || []).map((s: any) => s.text).filter(Boolean).join('\n').trim();
+      if (note) o.onNote?.(note);
+    }
+  }
+  return { content, toolCalls, ...(refusal ? { refusal: { explanation: refusal }, stopReason: 'refusal' as const } : {}) };
+}
+
+/** Input items for /v1/responses. Assistant turns with raw output items are replayed as the API returned them. */
+function responsesInput(msgs: ChatMsg[]) {
+  const instructions = msgs.filter((m) => m.role === 'system' && m.content).map((m) => m.content).join('\n\n');
+  const input: any[] = [];
+  let pendingImages: { id: string; images: ImageInput[] }[] = [];
+  const flushImages = () => {
+    if (!pendingImages.length) return;
+    const content: any[] = [];
+    for (const p of pendingImages) {
+      content.push({ type: 'input_text', text: `Image output of tool call ${p.id}:` });
+      for (const img of p.images) content.push({ type: 'input_image', image_url: `data:${img.mediaType};base64,${img.data}` });
+    }
+    input.push({ role: 'user', content });
+    pendingImages = [];
+  };
+  for (const m of msgs) {
+    if (m.role === 'system') continue;
+    if (m.role !== 'tool') flushImages();
+    if (m.role === 'assistant') {
+      if (m.raw?.length) {
+        for (const item of m.raw) input.push(item);
+        continue;
+      }
+      if (m.content) input.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: m.content }] });
+      for (const t of m.toolCalls || []) input.push({ type: 'function_call', call_id: t.id, name: t.name, arguments: t.args || '{}' });
+    } else if (m.role === 'tool') {
+      input.push({ type: 'function_call_output', call_id: m.toolCallId, output: m.content ?? '' });
+      if (m.images?.length) pendingImages.push({ id: m.toolCallId!, images: m.images });
+    } else input.push({ role: 'user', content: m.content });
+  }
+  flushImages();
+  if (!input.length) input.push({ role: 'user', content: '(conversation start)' });
+  return { instructions, input };
+}
+
+async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts): Promise<ChatResult> {
+  const stream = p.stream !== false;
+  const { instructions, input } = responsesInput(msgs);
+  const body: any = { model, stream, input };
+  if (instructions) body.instructions = instructions;
+  if (tools.length) {
+    body.tools = tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
+    if (o.toolChoice === 'none') body.tool_choice = 'none';
+  }
+  // Same effort names as chat completions. Unset stays unset, matching a plain chat.completions call.
+  if (o.effort) body.reasoning = { effort: o.effort === 'low' || o.effort === 'medium' || o.effort === 'xhigh' ? o.effort : 'high' };
+  const url = `${base(p)}/responses`;
+  let r: Response;
+  for (;;) {
+    try {
+      r = await post(url, authHeaders(p), body, o.signal);
+      break;
+    } catch (e) {
+      if (!(e instanceof ProviderError) || e.status < 400 || e.status >= 500 || !body.reasoning || !/reasoning/i.test(e.body)) throw e;
+      delete body.reasoning;
+    }
+  }
+
+  const finish = (output: any[], usage: ChatResult['usage'], served?: string, notify = false): ChatResult => {
+    const parsed = readResponsesOutput(output, o, notify);
+    return {
+      content: parsed.content,
+      toolCalls: parsed.toolCalls,
+      raw: output,
+      usage,
+      model: served,
+      stopReason: parsed.stopReason || (parsed.toolCalls.length ? 'tool_use' : 'end'),
+      ...(parsed.refusal ? { refusal: parsed.refusal } : {}),
+    };
+  };
+
+  if (!stream) {
+    const j: any = await r.json();
+    const res = finish(j.output || [], responsesUsage(j.usage), j.model, true);
+    if (res.content) o.onDelta?.(res.content);
+    return res;
+  }
+
+  let streamed = '';
+  let noted = false;
+  let usage: ChatResult['usage'];
+  let served: string | undefined;
+  let output: any[] = [];
+  for await (const ev of sse(r)) {
+    if (ev.type === 'error' || ev.error) throw new Error(`Model provider error: ${ev.error?.message || ev.message || JSON.stringify(ev.error || ev)}`);
+    if (ev.type === 'response.output_text.delta' && ev.delta) {
+      streamed += ev.delta;
+      o.onDelta?.(ev.delta);
+    } else if (ev.type === 'response.reasoning_summary_text.delta' && ev.delta) {
+      noted = true;
+      o.onNote?.(ev.delta);
+    } else if (ev.type === 'response.output_item.done' && ev.item) output.push(ev.item);
+    else if (ev.type === 'response.completed' && ev.response) {
+      if (ev.response.output) output = ev.response.output;
+      usage = responsesUsage(ev.response.usage);
+      served = ev.response.model;
+    }
+  }
+  const res = finish(output, usage, served, !noted);
+  if (!streamed && res.content) o.onDelta?.(res.content);
+  return res;
+}
+
 async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts): Promise<ChatResult> {
   const stream = p.stream !== false;
   const body: any = { model, stream, messages: openaiMessages(msgs) };
@@ -191,18 +341,59 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
     body.tools = tools.map((t) => ({ type: 'function', function: t }));
     if (o.toolChoice === 'none') body.tool_choice = 'none';
   }
-  // OpenAI-style reasoning models take low/medium/high; the higher Claude levels map to high.
-  if (o.effort) body.reasoning_effort = o.effort === 'low' || o.effort === 'medium' ? o.effort : 'high';
   const url = `${base(p)}/chat/completions`;
-  if (stream && !noStreamOptions.has(url)) body.stream_options = { include_usage: true };
+  const effortScope = `${url} ${model}`;
+  if (toolResponses.has(effortScope)) return openaiResponses(p, model, msgs, tools, o);
+  // OpenAI-style reasoning models take low/medium/high; the higher Claude levels map to high.
+  // A model that already told us chat completions only allows "none" stays on that.
+  if (noneEffort.has(effortScope)) body.reasoning_effort = 'none';
+  else if (o.effort) body.reasoning_effort = o.effort === 'low' || o.effort === 'medium' ? o.effort : 'high';
+  if (stream) body.stream_options = { include_usage: true };
+  // Older or stricter servers reject these; some models refuse reasoning_effort alongside tools.
+  const optional: [field: string, scope: string, error: RegExp][] = [
+    ['stream_options', url, /stream_options|include_usage/i],
+    ['reasoning_effort', effortScope, /reasoning_effort/i],
+  ];
+  for (const [field, scope] of optional) if (rejected.has(`${scope} ${field}`)) delete body[field];
   let r: Response;
-  try {
-    r = await post(url, authHeaders(p), body, o.signal);
-  } catch (e) {
-    if (!(e instanceof ProviderError && e.status >= 400 && e.status < 500 && body.stream_options && /stream_options|include_usage/i.test(e.body))) throw e;
-    noStreamOptions.add(url); // an older or stricter server: retry without usage reporting
-    delete body.stream_options;
-    r = await post(url, authHeaders(p), body, o.signal);
+  let triedNone = false;
+  for (;;) {
+    try {
+      r = await post(url, authHeaders(p), body, o.signal);
+      break;
+    } catch (e) {
+      if (e instanceof ProviderError && e.status >= 400 && e.status < 500 && TOOLS_VIA_RESPONSES.test(e.body)) {
+        // Chat completions, as in the gateway sample, cannot host this model's function tools.
+        toolResponses.add(effortScope);
+        noneEffort.delete(effortScope);
+        console.warn(`${model}: function tools are not supported on chat completions; using /v1/responses`);
+        return openaiResponses(p, model, msgs, tools, o);
+      }
+      if (e instanceof ProviderError && e.status >= 400 && e.status < 500 && NONE_REJECTED.test(e.body) && 'reasoning_effort' in body) {
+        noneEffort.delete(effortScope);
+        rejected.add(`${effortScope} reasoning_effort`);
+        delete body.reasoning_effort;
+        console.warn(`${model}: reasoning_effort "none" is not supported; omitting it`);
+        continue;
+      }
+      // "set reasoning_effort to 'none'": omitting the field still reasons by default.
+      if (e instanceof ProviderError && e.status >= 400 && e.status < 500 && NEEDS_NONE.test(e.body)) {
+        if (triedNone) throw e;
+        triedNone = true;
+        noneEffort.add(effortScope);
+        body.reasoning_effort = 'none';
+        console.warn(`${model}: chat completions only accepts reasoning_effort "none" (${e.body.slice(0, 160)})`);
+        continue;
+      }
+      const hit = e instanceof ProviderError && e.status >= 400 && e.status < 500 && optional.find(([f, , re]) => f in body && re.test(e.body));
+      if (!hit) throw e;
+      rejected.add(`${hit[1]} ${hit[0]}`);
+      if (hit[0] === 'reasoning_effort') {
+        noneEffort.delete(effortScope);
+        console.warn(`${model}: not sending reasoning_effort; this chat-completions endpoint rejected it`);
+      }
+      delete body[hit[0]];
+    }
   }
 
   if (!stream) {

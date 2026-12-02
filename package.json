@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "npm run build:runtime && npm run build:ui",
-    "build:runtime": "esbuild runtime/src/cli.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/crew-runtime.mjs --external:playwright",
+    "build:runtime": "esbuild runtime/src/cli.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/crew-runtime.mjs --external:playwright \"--banner:js=import { createRequire as __crewRequire } from 'node:module'; const require = __crewRequire(import.meta.url);\"",
     "build:ui": "vite build ui",
     "typecheck": "tsc --noEmit -p .",
     "start": "node dist/crew-runtime.mjs",
@@ -33,6 +33,7 @@
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "typescript": "^5.6.0",
+    "undici": "^6.29.1",
     "vite": "^5.4.0",
     "zod": "^4.6.7"
   },
