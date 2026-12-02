@@ -1,0 +1,67 @@
+# Builds the desktop installers on each OS, launches every packaged app to check it really works,
+# and uploads the installers as workflow artifacts (Actions tab -> the run -> Artifacts).
+# Builds are unsigned: Windows shows a SmartScreen warning and macOS asks you to allow the app.
+name: installers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [installers]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: --linux AppImage dir
+            app: release/linux-unpacked/crew
+            files: release/*.AppImage
+          - os: windows-latest
+            target: --win nsis dir
+            app: release/win-unpacked/Crew.exe
+            files: release/*.exe
+          - os: macos-latest # Apple silicon; also builds an Intel DMG
+            target: --mac dmg dir --arm64 --x64
+            app: release/mac-arm64/Crew.app/Contents/MacOS/Crew
+            files: release/*.dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Runtime tests
+        if: runner.os == 'Linux'
+        run: npm test
+      - name: Package
+        run: npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        run: |
+          for app in release/mac*/Crew.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
+          hdiutil attach -nobrowse -mountpoint /tmp/crew-dmg release/*-arm64.dmg
+          codesign --verify --deep --strict --verbose=2 /tmp/crew-dmg/Crew.app
+          hdiutil detach /tmp/crew-dmg
+      - name: Launch the packaged app
+        shell: bash
+        run: |
+          npm install --no-save playwright@1.63.0
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a node test/package-smoke.mjs "${{ matrix.app }}"; else node test/package-smoke.mjs "${{ matrix.app }}"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crew-${{ runner.os }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          retention-days: 14
