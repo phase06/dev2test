@@ -5,6 +5,8 @@ export interface Provider {
   kind: 'openai' | 'anthropic';
   baseUrl: string;
   apiKey?: string;
+  /** Send the key raw in this header (e.g. "api-key" for Azure gateways). Default: Bearer / x-api-key. */
+  keyHeader?: string;
   hasKey?: boolean;
   models: string[];
   headers?: Record<string, string>;
@@ -171,8 +173,8 @@ export interface Message {
   stopReason?: string;
   /** Set when the model declined; `status` is then 'error'. */
   refusal?: { category?: string | null; explanation?: string };
-  /** Anthropic only: each step's original content blocks (thinking etc.), replayed verbatim. */
-  raw?: { kind: 'anthropic'; steps: (unknown[] | null)[] };
+  /** Provider content that must be replayed verbatim: Anthropic thinking blocks, or Responses API output items. */
+  raw?: { kind: 'anthropic' | 'openai'; steps: (unknown[] | null)[] };
 }
 
 /** Token usage, summed over every model call in a run. `input` excludes cache reads and writes. */

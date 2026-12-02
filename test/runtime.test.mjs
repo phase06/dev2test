@@ -77,6 +77,15 @@ test('never returns provider API keys', async () => {
   assert.match(fs.readFileSync(path.join(home, 'config.json'), 'utf8'), /sk-secret/);
 });
 
+test('sends the key in the provider keyHeader instead of Authorization when set', async () => {
+  const mockProv = (await api('GET', '/api/config')).providers.find((p) => p.id === 'mock');
+  await api('POST', '/api/providers/test', { provider: { ...mockProv, keyHeader: 'api-key' }, model: 'mock-large' });
+  assert.equal(mock.headers.at(-1)['api-key'], 'sk-secret');
+  assert.equal(mock.headers.at(-1).authorization, undefined);
+  await api('POST', '/api/providers/test', { provider: mockProv, model: 'mock-large' });
+  assert.equal(mock.headers.at(-1).authorization, 'Bearer sk-secret');
+});
+
 test('lists models from a custom provider', async () => {
   const cfg = await api('GET', '/api/config');
   const { models } = await api('POST', '/api/providers/models', { provider: cfg.providers[0] });
@@ -614,6 +623,48 @@ test('effort maps to reasoning_effort on OpenAI-compatible providers', async () 
   await api('PUT', `/api/bots/${bot.id}`, { effort: 'low' });
   await say(t.id, 'hi');
   assert.equal(mock.requests.at(-1).reasoning_effort, 'low');
+});
+
+test('a chat model that requires reasoning_effort none is retried with it, and remembered', async () => {
+  const bot = await api('POST', '/api/bots', { name: 'None', providerId: 'mock', model: 'responses-or-none', policy: 'auto', isolation: 'host', effort: 'high' });
+  const t = await api('POST', '/api/threads', { members: [bot.id] });
+  mock.requests.length = 0;
+  const [reply] = await say(t.id, 'hi');
+  assert.equal(reply.status, 'done', reply.error);
+  assert.deepEqual(mock.requests.map((r) => r.reasoning_effort), ['high', 'none']);
+  mock.requests.length = 0;
+  await api('PUT', `/api/bots/${bot.id}`, { effort: '' });
+  await say(t.id, 'hi again');
+  assert.deepEqual(mock.requests.map((r) => r.reasoning_effort), ['none']);
+});
+
+test('function tools rejected on chat completions are sent to /v1/responses, and remembered', async () => {
+  const bot = await api('POST', '/api/bots', { name: 'Resa', providerId: 'mock', model: 'responses-tools', policy: 'auto', isolation: 'host' });
+  const t = await api('POST', '/api/threads', { members: [bot.id] });
+  mock.requests.length = 0;
+  const [reply] = await say(t.id, 'hi');
+  assert.equal(reply.status, 'done', reply.error);
+  assert.equal(text(reply), 'All done.');
+  assert.ok(mock.requests[0].messages, 'first attempt is chat completions');
+  assert.equal(mock.requests[0].reasoning_effort, undefined);
+  assert.ok(mock.requests[1].input, 'retry is the responses API');
+  assert.equal(mock.requests[1].reasoning, undefined);
+  assert.ok(mock.requests.at(-1).input.some((item) => item.type === 'function_call' || item.type === 'function_call_output'));
+  mock.requests.length = 0;
+  await say(t.id, 'hi again');
+  assert.ok(mock.requests.every((r) => r.input), 'later calls skip chat completions');
+});
+
+test('a model that rejects reasoning_effort with tools is retried without it, and remembered', async () => {
+  const bot = await api('POST', '/api/bots', { name: 'Effie', providerId: 'mock', model: 'no-effort-tools', policy: 'auto', isolation: 'host', effort: 'high' });
+  const t = await api('POST', '/api/threads', { members: [bot.id] });
+  mock.requests.length = 0;
+  const [reply] = await say(t.id, 'hi');
+  assert.equal(reply.status, 'done', reply.error);
+  assert.deepEqual(mock.requests.map((r) => r.reasoning_effort), ['high', undefined]);
+  mock.requests.length = 0;
+  await say(t.id, 'hi again');
+  assert.deepEqual(mock.requests.map((r) => r.reasoning_effort), [undefined]);
 });
 
 // ---------- spending limits ----------

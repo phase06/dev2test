@@ -82,6 +82,9 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
       <Field label="API key" hint={`Stored only on the runtime “${rt.info?.name}”, never sent back to this app. Or enter env:VARIABLE_NAME to read it from the runtime's environment, so it's never written to disk.`}>
         <input type="password" value={p.apiKey || ''} onChange={(e) => setP({ ...p, apiKey: e.target.value })} placeholder={p.hasKey ? 'Saved — leave blank to keep' : PRESETS[preset].keyHint} autoComplete="off" />
       </Field>
+      <Field label="Key header" hint="Leave blank for the standard header. Azure-style gateways (“missing subscription key” errors) usually want api-key; the key is then sent as-is.">
+        <input value={p.keyHeader || ''} onChange={(e) => setP({ ...p, keyHeader: e.target.value })} placeholder={p.kind === 'openai' ? 'Authorization: Bearer …' : 'x-api-key'} />
+      </Field>
       <Field label="Models" hint="Comma-separated model ids offered when configuring a teammate.">
         <textarea rows={2} value={models} onChange={(e) => setModels(e.target.value)} placeholder="model-id-1, model-id-2" />
       </Field>

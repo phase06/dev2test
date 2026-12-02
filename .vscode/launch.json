@@ -1,0 +1,48 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      // Full Electron app (desktop/main.cjs). autoAttachChildProcesses also
+      // attaches to the forked runtime child process (ELECTRON_RUN_AS_NODE).
+      "name": "Crew: Desktop (main + runtime)",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/electron/dist/electron.exe",
+      // "." (not desktop/main.cjs) so Electron reads package.json: app name "crew" -> %APPDATA%\crew.
+      "runtimeArgs": [".", "--remote-debugging-port=9222"],
+      "console": "integratedTerminal",
+      "autoAttachChildProcesses": true,
+      "outputCapture": "std",
+      "preLaunchTask": "build",
+      "env": { "ELECTRON_ENABLE_LOGGING": "1" }
+    },
+    {
+      // The runtime headless, outside Electron. Requires a prior `npm run build`.
+      "name": "Crew: Runtime only (node)",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/dist/crew-runtime.mjs",
+      "console": "integratedTerminal",
+      "outputCapture": "std"
+    },
+    {
+      // UI stack inspected in the Chrome debugger. Launch the "Desktop" config
+      // first (it opens port 9222), then attach here. Source maps come from the
+      // --sourcemap build (see tasks.json build task).
+      "name": "Crew: Renderer (attach 9222)",
+      "type": "chrome",
+      "request": "attach",
+      "port": 9222,
+      "webRoot": "${workspaceFolder}/ui"
+    }
+  ],
+  "compounds": [
+    {
+      // Attach the renderer to an already-running desktop instance.
+      "name": "Crew: Desktop + Renderer",
+      "configurations": ["Crew: Desktop (main + runtime)"]
+    }
+  ]
+}

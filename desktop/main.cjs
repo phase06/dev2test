@@ -29,17 +29,29 @@ function secretKey() {
   }
 }
 
+/**
+ * Add an extra CA bundle to the runtime's process env (NODE_EXTRA_CA_CERTS must be set before the
+ * Node process starts). Corporate networks often terminate HTTPS with internal CAs that are in the
+ * OS store but not in Node's bundled store; on those, provider calls fail with a TLS trust error.
+ * Honors an explicit CREW_CA_CERTS path, else a cas.pem next to the runtime data.
+ */
+function withExtraCas(env) {
+  const file = process.env.CREW_CA_CERTS || path.join(env.CREW_HOME, 'cas.pem');
+  if (file && fs.existsSync(file)) env.NODE_EXTRA_CA_CERTS = file;
+  return env;
+}
+
 function startRuntime() {
   return new Promise((resolve, reject) => {
     const key = secretKey();
     runtime = fork(RUNTIME, ['--name', require('node:os').hostname()], {
       // Electron's own binary runs the runtime as plain Node, so users need no Node install.
-      env: {
+      env: withExtraCas({
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
         CREW_HOME: process.env.CREW_HOME || path.join(app.getPath('userData'), 'runtime'),
         ...(key ? { CREW_SECRET_KEY: key } : {}),
-      },
+      }),
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     runtime.once('message', (m) => m.ready && resolve(m));

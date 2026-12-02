@@ -5,6 +5,9 @@ import { startScheduler } from './agent';
 import { stopMcp, syncMcp } from './mcp';
 import { closeBrowser } from './tools';
 import { detectEngine, stopContainers } from './sandbox';
+import { useEnvProxy } from './proxy';
+
+const proxied = useEnvProxy();
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => {
@@ -21,6 +24,9 @@ if (argv.includes('--help')) {
   --tls-cert <file>      Serve HTTPS with this certificate (PEM; also CREW_TLS_CERT)
   --tls-key <file>       ...and this private key (PEM; also CREW_TLS_KEY)
   --allow-origin <url>   Let a browser on this origin call the API (repeatable; also CREW_ALLOWED_ORIGINS)
+                         Corporate CAs for outbound HTTPS: CREW_CA_CERTS=<pem>, or put cas.pem in $CREW_HOME
+                         (applies when started by the desktop app; when running the node runtime directly,
+                         set NODE_EXTRA_CA_CERTS to the same file)
   --allow-insecure-http  Allow plain HTTP on a non-loopback address (only behind a TLS proxy,
                          a VPN, or a container port published on 127.0.0.1)
   --token                Print the access token and exit
@@ -77,6 +83,7 @@ server.on('listening', () => {
   console.log(`Listening on ${scheme}://${host}:${port}`);
   // The token is in the #fragment, which browsers never send to the server or put in logs.
   console.log(`Open:  ${scheme}://${shown}:${port}/#token=${db.config.token}`);
+  if (proxied) console.log('Outbound requests use the proxy from https_proxy/http_proxy (no_proxy hosts go direct).');
   if (!loopback && !tls) console.log('Note: plain HTTP on a non-loopback address (--allow-insecure-http). Make sure TLS terminates in front of it.');
   process.send?.({ ready: true, port, token: db.config.token });
 });
