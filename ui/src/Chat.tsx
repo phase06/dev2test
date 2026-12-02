@@ -144,6 +144,7 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
   const [pick, setPick] = useState(0);
   const [closed, setClosed] = useState(false);
   const listId = useId();
+  const caretAfter = useRef<number | null>(null);
   const menu = thread.kind === 'group' && !closed ? mentionAt(draft, caret, members) : null;
   const active = menu ? Math.min(pick, menu.matches.length - 1) : 0;
 
@@ -212,13 +213,17 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
   const insert = (b: Bot) => {
     if (!menu) return;
     const at = menu.start + b.name.length + 2;
+    caretAfter.current = at;
     setDraft(draft.slice(0, menu.start) + '@' + b.name + ' ' + draft.slice(caret));
     setCaret(at);
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(at, at);
-    });
+    input.current?.focus();
   };
+
+  useLayoutEffect(() => {
+    if (caretAfter.current === null) return;
+    input.current?.setSelectionRange(caretAfter.current, caretAfter.current);
+    caretAfter.current = null;
+  }, [draft]);
 
   const kind = { dm: 'Direct message', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
   return (
