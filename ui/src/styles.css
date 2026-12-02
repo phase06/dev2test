@@ -200,7 +200,7 @@ textarea { resize: vertical; line-height: 1.45; }
 .composer-box:focus-within { border-color: var(--accent); }
 .composer-box textarea { border: 0 !important; background: none !important; resize: none; outline: none; padding: 4px 6px !important; min-height: 28px; max-height: 200px; field-sizing: content; }
 .composer-box .btn.primary { padding: 6px 9px; }
-.mention-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20; max-height: 240px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; }
+.mention-menu { position: absolute; left: 0; min-width: 200px; max-width: min(360px, 100%); bottom: calc(100% + 6px); z-index: 20; max-height: 240px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; }
 .mention-menu [role=option] { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
 .mention-menu [role=option].on { background: var(--side); }
 .mention-menu small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
