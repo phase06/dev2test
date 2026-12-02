@@ -115,6 +115,37 @@ try {
   await page.getByText(/looks good/).waitFor();
   await shot('group-chat');
 
+  // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.
+  const expectTheme = async (theme, bg, when) => {
+    const got = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor]);
+    if (got[0] !== theme || got[1] !== bg) errors.push(`${when}: expected ${theme} on ${bg}, got ${got.join(' on ')}`);
+  };
+  const openGroupChat = async () => {
+    await page.getByRole('button', { name: /^Q3 launch/ }).click();
+    await page.getByText(/looks good/).waitFor();
+  };
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByText('Agent Desktop', { exact: true }).click();
+  await page.getByRole('button', { name: 'Light', exact: true }).click();
+  await expectTheme('pixel', 'rgb(246, 245, 239)', 'Agent Desktop, Light');
+  await shot('pixel-settings-light');
+  await openGroupChat();
+  await shot('pixel-group-chat-light');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Dark', exact: true }).click();
+  await expectTheme('pixel', 'rgb(16, 18, 26)', 'Agent Desktop, Dark');
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Dark', exact: true, pressed: true }).waitFor();
+  await expectTheme('pixel', 'rgb(16, 18, 26)', 'after reload');
+  await shot('pixel-settings-dark');
+  await openGroupChat();
+  await shot('pixel-group-chat-dark');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByText('Crew', { exact: true }).click();
+  await page.getByRole('button', { name: 'System', exact: true }).click();
+  await expectTheme('crew', 'rgb(251, 250, 248)', 'back to Crew, System');
+
   // Images in tool results, and token usage on the reply.
   const bots = await (await fetch(`${local.url}/api/bots`, { headers: { authorization: `Bearer ${local.token}` } })).json();
   const adaId = bots.find((b) => b.name === 'Ada').id;
