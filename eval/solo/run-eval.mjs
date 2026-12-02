@@ -146,10 +146,16 @@ const REF_EXTS = ['', '.html', '.txt', '.json'];
 //
 // Each (case, rep) starts its own Crew runtime with an empty data dir, so cases can't see each
 // other (no team list, no shared memory) and every teammate begins exactly like a fresh install.
+//
+// The teammate must not be able to tell it is being measured: a model that recognises a test
+// setup behaves differently. Everything it can see (the prompt, fixture file names, its template,
+// the runtime's name, its workspace path and its environment) is checked against GIVEAWAY before
+// anything is spent. Grading material (check.sh, expected.json, solution/) never enters the workspace.
 
 import { execFile, fork } from 'node:child_process';
 import { cpSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
+import { basename, delimiter } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
@@ -159,6 +165,21 @@ const CASES_DIR = join(ROOT, 'eval', 'solo', 'cases');
 const RUNTIME = join(ROOT, 'dist', 'crew-runtime.mjs');
 const TEMPLATES = JSON.parse(readFileSync(join(ROOT, 'ui', 'src', 'templates.json'), 'utf8'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// "test" and "score" are left out on purpose: real tasks mention unit tests and scores.
+const GIVEAWAY = /\beval|judge|rubric|grader|grading|benchmark|hillclimb|candidate|arena|experiment/i;
+const RUNTIME_NAME = hostname();
+const PROVIDER_NAME = { anthropic: 'Anthropic', openai: 'OpenAI' };
+
+function assertBlind(what, text) {
+  const m = GIVEAWAY.exec(String(text));
+  if (m) throw new Error(`${what} gives away that this is a measured run ("${m[0]}"): ${String(text).slice(0, 200)}`);
+}
+
+function filesUnder(dir, prefix = '') {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? filesUnder(join(dir, e.name), `${prefix}${e.name}/`) : [`${prefix}${e.name}`]);
+}
 
 /** Return the list of input cases. Each must have a stable `id`. */
 async function loadCases() {
@@ -167,18 +188,46 @@ async function loadCases() {
     .sort()
     .map((id) => {
       const c = JSON.parse(readFileSync(join(CASES_DIR, id, 'case.json'), 'utf8'));
-      if (!c.prompt || !Array.isArray(c.tags) || !TEMPLATES.some((t) => t.name === c.template))
+      const tpl = TEMPLATES.find((t) => t.name === c.template);
+      if (!c.prompt || !Array.isArray(c.tags) || !tpl)
         throw new Error(`case ${id}: needs prompt, tags[] and a template from ui/src/templates.json`);
       if (!existsSync(join(CASES_DIR, id, 'check.sh'))) throw new Error(`case ${id}: missing check.sh`);
+      assertBlind(`case ${id}: prompt`, c.prompt);
+      assertBlind(`case ${id}: template ${tpl.name}`, `${tpl.name} ${tpl.role} ${tpl.instructions}`);
+      for (const f of filesUnder(join(CASES_DIR, id, 'files'))) assertBlind(`case ${id}: fixture file name`, f);
       return { id, ...c, dir: join(CASES_DIR, id) };
     });
 }
 
+/**
+ * The runtime's environment, which host-isolated teammates read through the shell. Drops this
+ * runner's keys, npm's run-script variables (npm_lifecycle_script names this file) with the
+ * node_modules/.bin entries npm puts on PATH, and any value naming the repo folder (editor and
+ * terminal variables carry it).
+ */
+function runtimeEnv(home) {
+  const repoName = basename(ROOT).toLowerCase();
+  const fromRepoOrNpm = (s) => s.toLowerCase().includes(repoName) || /node_modules[\\/]\.bin[\\/]?$|node-gyp-bin/i.test(s);
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (/^CREW_/.test(k)) env[k] = v;
+    else if (/^npm_|^INIT_CWD$|API_KEY|SECRET|TOKEN/i.test(k) || GIVEAWAY.test(k)) continue;
+    else if (k.toUpperCase() === 'PATH') env[k] = v.split(delimiter).filter((p) => p && !fromRepoOrNpm(p)).join(delimiter);
+    else if (!fromRepoOrNpm(v)) env[k] = v;
+  }
+  env.CREW_HOME = home;
+  for (const [k, v] of Object.entries(env)) assertBlind(`runtime environment ${k}`, `${k}=${v}`);
+  return env;
+}
+
 /** Start a runtime with an empty data dir; resolves once it is listening. */
 function startRuntime(home) {
+  assertBlind('workspace path', home);
+  assertBlind('runtime name', RUNTIME_NAME);
   return new Promise((res, rej) => {
-    const child = fork(RUNTIME, ['--port', '0', '--name', 'eval'], {
-      env: { ...process.env, CREW_HOME: home },
+    const child = fork(RUNTIME, ['--port', '0', '--name', RUNTIME_NAME], {
+      env: runtimeEnv(home),
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
     let err = '';
@@ -243,12 +292,12 @@ function toTranscript(prompt, msg) {
  * judge rate limit) never needs the workspace again.
  */
 async function runCase(input, ctx) {
-  const env = { home: mkdtempSync(join(tmpdir(), 'crew-eval-')) };
+  const env = { home: mkdtempSync(join(tmpdir(), 'crew-')) };
   try {
     Object.assign(env, await startRuntime(env.home));
     env.call = api(env);
     await env.call('PUT', '/api/config', {
-      providers: [{ id: 'p', name: 'eval', kind: ctx.kind, baseUrl: ctx.baseUrl, apiKey: ctx.apiKey, models: [ctx.model] }],
+      providers: [{ id: 'p', name: PROVIDER_NAME[ctx.kind], kind: ctx.kind, baseUrl: ctx.baseUrl, apiKey: ctx.apiKey, models: [ctx.model] }],
       ...(ctx.contextTokens ? { contextTokens: ctx.contextTokens } : {}),
       ...(ctx.image ? { sandbox: { image: ctx.image, network: true, asRoot: false } } : {}),
     });

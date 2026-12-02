@@ -1,6 +1,15 @@
 node_modules
 dist
 release
+# local corporate CA bundle + extraction artifacts (company material, not for the repo)
+ca-*.cer
+root-*.cer
+gateway-ca.pem
+gateway-chain.pem
+export-intel-cas.ps1
+export-intel-roots.ps1
+der2pem.js
+dump-chain.py
 # eval output: transcripts and derived reports stay local
 .claude/hillclimb/**/traces/
 .claude/hillclimb/**/report.html

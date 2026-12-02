@@ -15,6 +15,16 @@ function decide(body) {
   const textOf = (m) => (typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')) || '';
   const images = body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((c) => c.type === 'image_url') : []));
   if (body.model === 'blind' && images.length) return { status: 400, error: 'image input is not supported by this model' };
+  if (body.model === 'responses-tools' && body.messages)
+    return {
+      status: 400,
+      error: "Function tools with reasoning_effort are not supported for gpt-6.1-sol in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.",
+    };
+  if (body.model === 'no-effort-tools' && body.reasoning_effort && body.tools?.length)
+    return { status: 400, error: `Function tools with reasoning_effort are not supported for ${body.model} in /v1/chat/completions.` };
+  // Newer OpenAI models: omitting the field still reasons by default, and only "none" is legal on chat completions.
+  if (body.model === 'responses-or-none' && body.reasoning_effort !== 'none')
+    return { status: 400, error: "This model only supports reasoning via the Responses API. Use /v1/responses or set reasoning_effort to 'none'." };
   // "loop N": call the shell N times with bulky output, surviving in-run summaries.
   const reqIdx = body.messages.findLastIndex((m) => m.role === 'user' && /loop \d+/.test(textOf(m)));
   if (reqIdx >= 0) {
@@ -57,6 +67,22 @@ export function startMock(port = 0) {
       const body = JSON.parse(data);
       server.requests.push(body);
       server.headers.push(req.headers);
+      if (req.url.includes('/responses')) {
+        const blob = JSON.stringify(body.input || []);
+        const output = blob.includes('function_call_output')
+          ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'All done.' }] }]
+          : [{ type: 'function_call', call_id: 'call_resp', name: 'shell', arguments: '{"command":"echo hello-from-responses"}' }];
+        const response = { model: body.model, output, usage: { input_tokens: 10, output_tokens: 4, input_tokens_details: { cached_tokens: 0 } } };
+        if (!body.stream) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify(response));
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const text = output[0].content?.[0]?.text;
+        if (text) res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`);
+        return res.end('data: [DONE]\n\n');
+      }
       const d = decide(body);
       if (d.status) {
         res.writeHead(d.status, { 'content-type': 'application/json' });

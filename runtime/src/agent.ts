@@ -169,7 +169,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
         if (idx < from) return;
         const text = seg.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('');
         const calls = seg.filter((p): p is ToolPart => p.type === 'tool');
-        const raw = o.raw && m.raw?.kind === 'anthropic' ? m.raw.steps[i] : null;
+        const raw = m.raw && (m.raw.kind === 'openai' || (o.raw && m.raw.kind === 'anthropic')) ? m.raw.steps[i] : null;
         if (!raw?.length && !text && !calls.length) return;
         out.push({ role: 'assistant', content: text, toolCalls: calls.map((c) => ({ id: c.id, name: c.name, args: c.args })), ...(raw?.length ? { raw } : {}) });
         for (const c of calls) {
@@ -587,9 +587,12 @@ export async function runBot(botId: string, threadId: string, depth: number): Pr
         const why = [res.refusal?.category && `category: ${res.refusal.category}`, res.refusal?.explanation?.replace(/\.\s*$/, '')].filter(Boolean).join(' — ');
         throw new Error(`${bot.model} declined this request${why ? ` (${why})` : ''}. Rephrase it, or give ${bot.name} a different model.`);
       }
-      if (res.raw && provider.kind === 'anthropic') {
-        msg.raw ??= { kind: 'anthropic', steps: [] };
-        msg.raw.steps[msg.stepStarts.length - 1] = res.raw;
+      if (res.raw?.length) {
+        const kind = provider.kind === 'anthropic' ? 'anthropic' : 'openai';
+        if (!msg.raw || msg.raw.kind === kind) {
+          msg.raw ??= { kind, steps: [] };
+          msg.raw.steps[msg.stepStarts.length - 1] = res.raw;
+        }
       }
       if (!res.toolCalls.length) break;
       const parts: ToolPart[] = res.toolCalls.map((tc) => ({ type: 'tool', id: tc.id, name: tc.name, args: tc.args, status: 'pending' }));
