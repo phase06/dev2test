@@ -332,9 +332,16 @@ test('container isolation', async (t) => {
       const r = await sh(ivy, 'sh: ls /sys/class/net');
       assert.match(r.result, /^lo\n+\[exit code: 0\]$/);
     });
+    await t.test("a container command reports the command's own exit code", async () => {
+      assert.equal((await sh(ivy, 'sh: exit 3')).result, '[exit code: 3]');
+    });
+    await t.test('a container command that outlives a couple of seconds is waited for', async () => {
+      const r = await sh(ivy, 'sh: echo start; sleep 3; echo end; exit 7');
+      assert.match(r.result, /^start\nend\n+\[exit code: 7\]$/);
+    });
     await t.test('a timed-out command is killed inside the container too', async () => {
-      const r = await sh(ivy, 'sh[2]: sleep 321 & sleep 321');
-      assert.match(r.result, /timed out after 2s/);
+      const r = await sh(ivy, 'sh[2]: echo begin; sleep 321 & sleep 321');
+      assert.match(r.result, /^begin\n+\[killed: timed out after 2s\]\n\[exit code: 137\]$/);
       const after = await sh(ivy, "sh: cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c '[s]leep 321'; true");
       assert.match(after.result, /^0\n/);
     });
@@ -344,6 +351,27 @@ test('container isolation', async (t) => {
         const r = await fetch(`${base}/api/bots/${ivy.id}/file?path=${p}`, { headers: { authorization: `Bearer ${token}` } });
         assert.equal(r.status, 400, p);
       }
+    });
+    await t.test('a settings change lets running commands finish, then the next command gets a rebuilt container', async () => {
+      const flag = path.join(home, 'workspaces', ivy.id, 'started.flag');
+      const long = sh(ivy, 'sh[60]: touch started.flag; echo started; sleep 4; echo finished');
+      await until(() => fs.existsSync(flag), 'the long command to start', 60000);
+      await api('PUT', '/api/config', { sandbox: { image: 'debian:bookworm-slim', network: true, asRoot: true } });
+      const meanwhile = await sh(ivy, 'sh: ls /sys/class/net');
+      assert.match(meanwhile.result, /^lo\n+\[exit code: 0\]$/, 'commands keep using the old container while it is busy');
+      assert.match((await long).result, /^started\nfinished\n+\[exit code: 0\]$/);
+      const next = await until(() => sh(ivy, 'sh: ls /sys/class/net'), 'the rebuilt container', 120000);
+      assert.match(next.result, /^eth0\nlo\n+\[exit code: 0\]$/);
+    });
+    await t.test("one bot cannot reach a server in another bot's container", async () => {
+      const serve = `sh: nohup perl -MIO::Socket::INET -e '$s = IO::Socket::INET->new(LocalPort => 8000, Listen => 5, ReuseAddr => 1) or die; while ($c = $s->accept) { print $c "JAY-PRIVATE\\n"; close $c }' >/dev/null 2>&1 & sleep 1; hostname -i`;
+      const ip = (await sh(jay, serve)).result.split('\n')[0].trim();
+      assert.match(ip, /^\d+\.\d+\.\d+\.\d+$/);
+      const fetchFrom = (bot) => sh(bot, `sh: timeout 3 bash -c 'exec 3<>/dev/tcp/${ip}/8000; cat <&3'; echo rc=$?`);
+      assert.match((await fetchFrom(jay)).result, /^JAY-PRIVATE\nrc=0\n/, 'the server answers inside its own container');
+      const r = await fetchFrom(ivy);
+      assert.doesNotMatch(r.result, /JAY-PRIVATE/);
+      assert.match(r.result, /rc=(?!0\b)\d+/);
     });
   } finally {
     await api('DELETE', `/api/bots/${ivy.id}`);
