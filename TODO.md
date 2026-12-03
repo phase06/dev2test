@@ -3,7 +3,7 @@
 Open work, roughly in priority order. Update this file as items close.
 Last reviewed: 2026-12-03.
 
-## Blocking the paid eval baseline (branch `eval-solo-tasks`)
+## Blocking the paid eval baseline (`eval/`, on main)
 
 - [x] Keep Claude thinking blocks across tool calls (raw blocks replayed verbatim, `drop_block`).
 - [x] Effort per teammate; refusal handling; server-side fallbacks on the Claude API.
