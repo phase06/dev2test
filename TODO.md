@@ -75,6 +75,30 @@ Last reviewed: 2026-12-03.
 - [ ] Not tamper-evident. Declined for now: a hash chain stored beside the files can be recomputed by
       anyone who can edit them; real tamper evidence means shipping records off the machine.
 
+## Container isolation (adversarial review, 2026-12-03)
+
+Verdict: one container per teammate is the right design. It costs ~1 MB and ~0.2 s once per
+teammate, and it was the only option that blocked every cross-teammate and host-secret attack.
+
+- [x] Container commands report real exit codes and wait for long commands (`setsid -w`).
+- [x] One network per teammate (no reaching another teammate's dev server).
+- [x] A settings change no longer kills commands running in the container.
+- [x] Shells and MCP connectors no longer get `CREW_SECRET_KEY` or `env:`-referenced keys.
+- [x] web_fetch and the browser refuse `file:` for everyone and, for container teammates, this machine
+      and private networks (checked at connect time, across redirects and every browser request).
+- [ ] A process planted in one conversation watches the same teammate's later conversations (the
+      container lives until the runtime stops). Option: restart the container at the start of each
+      conversation (~0.2 s), at the cost of background processes such as dev servers.
+- [ ] A clean shutdown leaves stopped containers; a crash leaves them running (unverified).
+- [ ] Container teammates still reach services the host exposes on 0.0.0.0 via the gateway (needs
+      firewall rules).
+- [ ] ~30 network-on container teammates per Docker host exhaust Docker's default address pools.
+- [ ] Turning the network off waits until the teammate's running commands finish.
+- [ ] "Network off" doesn't cover web_fetch and the browser (they run on the host); public sites stay
+      reachable. URL-check gaps: DNS rebinding through an env proxy, NAT64/6to4 and documentation
+      ranges, WebRTC from a page; the redirect test skips on machines without a public-range address.
+- [ ] Podman: the per-teammate network uses `isolate=true`, untested (no Podman here).
+
 ## Spending limits: known limits
 
 - [ ] Costs are estimates from reported tokens × prices; the built-in Claude table (2026-11) will drift.
