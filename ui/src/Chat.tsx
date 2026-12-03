@@ -329,13 +329,6 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
             {busy && <button className="btn sm" onClick={() => rt.client.post(`/api/threads/${thread.id}/stop`)}><Icon name="stop" size={12} /> Stop</button>}
             <button className="btn primary sm" disabled={!draft.trim()} onClick={send} aria-label="Send"><Icon name="send" size={14} /></button>
           </div>
-          {thread.kind === 'group' && (
-            <div className="mention-chips">
-              {members.map((b) => (
-                <button key={b.id} onClick={() => { setDraft((d) => `${d}${d && !d.endsWith(' ') ? ' ' : ''}@${b.name} `); input.current?.focus(); }}>@{b.name}</button>
-              ))}
-            </div>
-          )}
         </div>
       )}
     </div>
