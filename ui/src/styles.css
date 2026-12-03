@@ -87,6 +87,8 @@ main { min-width: 0; display: flex; flex-direction: column; height: 100vh; overf
 .side-nav b { position: absolute; top: 2px; right: 22px; background: var(--warn); color: #fff; border-radius: calc(9px * var(--round)); font-size: 10px; padding: 0 5px; }
 
 .avatar { position: relative; flex: none; border-radius: calc(30% * var(--round)); color: #fff; display: inline-grid; place-items: center; font-weight: 600; }
+.avatar.robot { background: color-mix(in srgb, var(--c) 20%, var(--panel)); }
+.swatches .btn { margin-left: 10px; }
 .avatar-dot { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: calc(50% * var(--round)); border: 2px solid var(--side); background: var(--ok); animation: pulse 1.4s infinite; }
 .avatar-dot.approval { background: var(--warn); animation: none; }
 @keyframes pulse { 50% { opacity: .35; } }
@@ -128,7 +130,7 @@ textarea { resize: vertical; line-height: 1.45; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 5px 12px; border-radius: calc(99px * var(--round)); border: 1px solid var(--line-strong); background: var(--panel); font-size: 13px; }
 .chip.on { border-color: var(--accent); background: var(--accent-soft); }
-.swatches { display: flex; gap: 6px; } .swatches button { width: 22px; height: 22px; border-radius: calc(30% * var(--round)); }
+.swatches { display: flex; gap: 6px; align-items: center; } .swatches button:not(.btn) { width: 22px; height: 22px; border-radius: calc(30% * var(--round)); }
 .swatches .on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
 .radio-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .radio-cards label { border: 1px solid var(--line-strong); border-radius: calc(10px * var(--round)); padding: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; cursor: pointer; }

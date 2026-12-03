@@ -70,6 +70,7 @@ function botFrom(body: any, old?: Bot): Bot {
     id: old?.id || newId('bot'),
     name,
     color: body.color || old?.color || COLORS[db.bots.length % COLORS.length],
+    avatar: typeof body.avatar === 'string' && /^[\w-]{1,32}$/.test(body.avatar) ? body.avatar : old?.avatar,
     role: String(body.role ?? old?.role ?? ''),
     instructions: String(body.instructions ?? old?.instructions ?? ''),
     providerId: String(body.providerId ?? old?.providerId ?? db.config.providers[0]?.id ?? ''),

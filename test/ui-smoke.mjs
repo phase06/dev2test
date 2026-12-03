@@ -80,10 +80,27 @@ try {
 
   await addBot('Reviewer', 'Autonomous');
   // Delegation from a DM.
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('delegate this to Rex');
   await page.getByText('Ask Rex').waitFor();
   await page.getByText(/Done\. Result:\s*It is 4\./).waitFor();
+
+  // Robot avatars: Randomize changes the robot, keeps the color, and is saved on the runtime.
+  const adaBot = async () => (await (await fetch(`${local.url}/api/bots`, { headers: { authorization: `Bearer ${local.token}` } })).json()).find((b) => b.name === 'Ada');
+  const adaBefore = await adaBot();
+  await page.locator('.chat-head .member').first().click();
+  const look = () => page.locator('.page-head .avatar.robot').innerHTML();
+  const oldLook = await look();
+  for (let i = 0; i < 3 && (await look()) === oldLook; i++) await page.getByRole('button', { name: 'Randomize avatar' }).click();
+  if ((await look()) === oldLook) errors.push('Randomize avatar did not change the robot');
+  await page.locator('.page').evaluate((el) => el.scrollTo(0, 0));
+  await shot('robot-avatars');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByText('Saved.').waitFor();
+  const adaAfter = await adaBot();
+  if (!adaAfter.avatar || adaAfter.avatar === adaBefore.avatar || adaAfter.color !== adaBefore.color)
+    errors.push(`randomize saved ${JSON.stringify({ before: [adaBefore.avatar, adaBefore.color], after: [adaAfter.avatar, adaAfter.color] })}`);
+  if ((await page.locator('.side .avatar.robot svg').count()) < 2) errors.push('sidebar teammates are not robots');
 
   // Group chat with an @mention handoff.
   await page.getByRole('button', { name: 'New group chat' }).click();
@@ -152,7 +169,7 @@ try {
   const adaId = bots.find((b) => b.name === 'Ada').id;
   fs.copyFileSync(new URL('../docs/team-memory.png', import.meta.url), path.join(tmp, 'my-laptop', 'workspaces', adaId, 'chart.png'));
   await page.getByRole('button', { name: 'Team', exact: true }).click();
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('look at chart.png');
   await page.getByText('I can see 1 image(s).').waitFor();
   await page.locator('img.shot').first().waitFor();
@@ -166,7 +183,7 @@ try {
   await page.getByRole('button', { name: 'Save team memory' }).click();
   await page.getByText('Saved', { exact: true }).waitFor();
   await shot('team-memory');
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('what do you recall?');
   await page.getByText(/We ship on Fridays/).waitFor();
 
@@ -201,7 +218,7 @@ try {
   await page.getByText(/Copied to build-vm/).waitFor();
   await page.locator('.rt-current').click();
   await page.locator('.rt-menu').getByText('build-vm').click();
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('run the build');
   await page.getByText(/hello-from-Ada/).first().waitFor(); // copied bots are autonomous: no approval on the VM
   await page.getByRole('button', { name: 'Team', exact: true }).click();

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Client, TEMPLATES, usd, type Bot, type Conn, type Runtime, type UiConfig } from './api';
+import { newAvatarSeed } from './robot';
 import { Avatar, Field, Icon } from './ui';
 
 const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6'];
@@ -20,7 +21,7 @@ const POLICIES: [Bot['policy'], string, string][] = [
 
 type Draft = Omit<Bot, 'id' | 'createdAt'>;
 const blank = (rt: Runtime): Draft => ({
-  name: '', role: '', instructions: '', color: COLORS[rt.bots.length % COLORS.length],
+  name: '', role: '', instructions: '', color: COLORS[rt.bots.length % COLORS.length], avatar: newAvatarSeed(),
   providerId: rt.config?.providers[0]?.id || '', model: rt.config?.providers[0]?.models[0] || '',
   policy: 'ask', isolation: rt.info?.sandbox.available ? 'container' : 'host',
   tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false },
@@ -72,7 +73,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
       const target = new Client(conn);
       const cfg = await target.get<UiConfig>('/api/config');
       const match = cfg.providers.find((p) => p.id === d.providerId || p.name === provider?.name);
-      await target.post('/api/bots', { ...d, providerId: match?.id ?? cfg.providers[0]?.id ?? '', policy: 'auto' });
+      await target.post('/api/bots', { ...d, avatar: d.avatar || existing?.id, providerId: match?.id ?? cfg.providers[0]?.id ?? '', policy: 'auto' });
       setNote(`Copied to ${conn.name}${match ? '' : ' — pick a model provider for it there'}. It starts with a fresh workspace and memory.`);
     } catch (e: any) {
       setErr(`Copy failed: ${e.message}`);
@@ -118,6 +119,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
         </Field>
         <div className="swatches">
           {COLORS.map((c) => <button key={c} className={c === d.color ? 'on' : ''} style={{ background: c }} onClick={() => set({ color: c })} aria-label={`Colour ${c}`} />)}
+          <button className="btn sm" onClick={() => set({ avatar: newAvatarSeed() })}>Randomize avatar</button>
         </div>
       </section>
 

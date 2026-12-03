@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { Bot, BotStatus } from './api';
 import { useThemeId } from './theme';
+import { Robot } from './robot';
 
 const PATHS: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
@@ -61,11 +62,22 @@ export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; s
 }
 
 export function Avatar({ bot, name, size = 28, status }: { bot?: Bot; name?: string; size?: number; status?: BotStatus }) {
-  const label = bot?.name || name || '?';
+  const pixel = useThemeId() === 'pixel';
+  const dot = status && status !== 'idle' && <span className={`avatar-dot ${status}`} title={status === 'approval' ? 'Needs your approval' : 'Working'} />;
+  if (bot) {
+    const s = pixel ? Math.max(16, Math.round(size / 16) * 16) : size;
+    return (
+      <span className="avatar robot" style={{ width: s, height: s, '--c': bot.color } as CSSProperties} aria-hidden>
+        <Robot seed={bot.avatar || bot.id || bot.name} color={bot.color} pixel={pixel} />
+        {dot}
+      </span>
+    );
+  }
+  const label = name || '?';
   return (
-    <span className="avatar" style={{ width: size, height: size, background: bot?.color || 'var(--avatar-neutral)', fontSize: size * 0.42 }}>
+    <span className="avatar" style={{ width: size, height: size, background: 'var(--avatar-neutral)', fontSize: size * 0.42 }}>
       {label[0]?.toUpperCase()}
-      {status && status !== 'idle' && <span className={`avatar-dot ${status}`} title={status === 'approval' ? 'Needs your approval' : 'Working'} />}
+      {dot}
     </span>
   );
 }

@@ -90,6 +90,8 @@ export interface Bot {
   id: string;
   name: string;
   color: string;
+  /** Seed for the generated robot avatar. Unset: the bot's id. */
+  avatar?: string;
   role: string;
   instructions: string;
   providerId: string;

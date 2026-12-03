@@ -47,7 +47,7 @@ try {
 
   // And the UI shows it.
   await win.reload();
-  await win.getByRole('button', { name: /^A Ada/ }).click();
+  await win.getByRole('button', { name: /^Ada\b/ }).click();
   await win.getByText(/hello-from-/).first().waitFor({ timeout: 10000 });
   console.log(`Packaged app OK: runtime ${info.version} on ${info.platform}, UI at ${origin}, teammate ran a shell command.`);
 } catch (e) {

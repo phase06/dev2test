@@ -125,6 +125,15 @@ test('"ask" policy blocks a risky tool until approved, and deny is reported to t
   assert.equal(last.parts.find((p) => p.type === 'tool').status, 'denied');
 });
 
+test('keeps a valid avatar seed, ignores a malformed one, and leaves the color alone', async () => {
+  const color = (await api('GET', '/api/bots')).find((b) => b.id === rex.id).color;
+  let bot = await api('PUT', `/api/bots/${rex.id}`, { avatar: 'k3x9-a_b' });
+  assert.equal(bot.avatar, 'k3x9-a_b');
+  bot = await api('PUT', `/api/bots/${rex.id}`, { avatar: '<script>' });
+  assert.equal(bot.avatar, 'k3x9-a_b');
+  assert.equal(bot.color, color);
+});
+
 test('readonly policy removes risky tools entirely', async () => {
   await api('PUT', `/api/bots/${rex.id}`, { policy: 'readonly' });
   const t = await api('POST', '/api/threads', { members: [rex.id] });
