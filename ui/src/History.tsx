@@ -7,6 +7,8 @@ const STATUS: Record<RunRecord['status'], string> = { done: 'Done', error: 'Erro
 const TRIGGER: Record<RunRecord['trigger'], string> = { user: 'You', routine: 'Routine', teammate: 'Delegated', mention: '@mention' };
 const when = (ts: number) => new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const dur = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s` : `${Math.round(ms / 60_000)}m`);
+/** Change-record fields that hold a list of names rather than an [old, new] pair. */
+const LISTS = new Set(['providersAdded', 'providersRemoved', 'providersEdited', 'apiKeyChanged', 'months']);
 const fmt = (v: unknown) => (v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 
 export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: string) => void }) {
@@ -46,7 +48,7 @@ export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: 
   return (
     <div className="page wide">
       <header className="page-head">
-        <div><h1>History</h1><span>Every run and settings change on “{rt.info?.name}”, newest first. Kept as monthly files in the runtime's data folder.</span></div>
+        <div><h1>History</h1><span>Every run and settings change on “{rt.info?.name}”, newest first. Kept as monthly files in the runtime's data folder, {rt.config?.historyMonths ? `for ${rt.config.historyMonths} month${rt.config.historyMonths > 1 ? 's' : ''}` : 'with no time limit'} (Settings → History).</span></div>
         <div className="spacer" />
         <button className="btn sm" onClick={exportMonth}>Export this month</button>
       </header>
@@ -101,7 +103,7 @@ export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: 
                 <td>{r.target ?? '—'}</td>
                 <td className="fields">
                   {Object.entries(r.fields).map(([k, v]) => (
-                    <div key={k}><code>{k}</code>{Array.isArray(v) && v.length === 2 && k !== 'providersAdded' && k !== 'providersRemoved' && k !== 'providersEdited' && k !== 'apiKeyChanged' ? <>: {fmt(v[0])} <Icon name="send" size={10} /> {fmt(v[1])}</> : v === 'changed' ? null : <>: {fmt(v)}</>}</div>
+                    <div key={k}><code>{k}</code>{Array.isArray(v) && v.length === 2 && !LISTS.has(k) ? <>: {fmt(v[0])} <Icon name="send" size={10} /> {fmt(v[1])}</> : v === 'changed' ? null : <>: {fmt(v)}</>}</div>
                   ))}
                   {!Object.keys(r.fields).length && '—'}
                 </td>

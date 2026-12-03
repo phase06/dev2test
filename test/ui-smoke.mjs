@@ -199,6 +199,21 @@ try {
   await page.getByRole('button', { name: 'Run now' }).click();
   await page.getByText(/Hello from Ada/).waitFor();
 
+  // History retention.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Keep run history for N months').fill('6');
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Save history retention' }).click();
+  await page.getByText('Saved.', { exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'History' }).scrollIntoViewIfNeeded();
+  await shot('history-retention-setting');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByText(/monthly files in the runtime's data folder, for 6 months/).waitFor();
+  await page.getByRole('button', { name: 'Settings changes' }).click();
+  await page.locator('.fields code', { hasText: 'historyMonths' }).first().waitFor();
+  await shot('history-retention-log');
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+
   // Connect the "remote VM", switch to it, set it up, and copy a teammate across.
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Connect remote' }).click();

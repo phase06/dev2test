@@ -6,6 +6,7 @@ import { stopMcp, syncMcp } from './mcp';
 import { closeBrowser } from './tools';
 import { detectEngine, stopContainers } from './sandbox';
 import { useEnvProxy } from './proxy';
+import { prune } from './history';
 
 const proxied = useEnvProxy();
 
@@ -89,6 +90,7 @@ server.on('listening', () => {
 });
 server.listen(port, host);
 
+prune();
 void syncMcp(db.config.mcpServers);
 void detectEngine();
 startScheduler();

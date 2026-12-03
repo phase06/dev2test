@@ -56,6 +56,8 @@ export interface Config {
   contextTokens: number;
   /** Monthly spending limit for the whole runtime, USD. Unset: no limit. */
   monthlyLimit?: number;
+  /** Months of run history to keep, the current one included (1 keeps only this month). Unset: keep all. */
+  historyMonths?: number;
   /**
    * Browser origins, besides this runtime's own and loopback ones, allowed to call the API
    * (e.g. "https://crew-vm1.example.com" when another runtime's web UI manages this one).

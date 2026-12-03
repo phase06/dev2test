@@ -992,3 +992,66 @@ test('history: a month can be exported, and the files are append-only JSON lines
   assert.equal((await fetch(`${base}/api/history/1999-01`, { headers: { authorization: `Bearer ${token}` } })).status, 404);
   assert.equal((await fetch(`${base}/api/history/..%2Fconfig`, { headers: { authorization: `Bearer ${token}` } })).status, 404);
 });
+
+test('history: historyMonths deletes older month files when set and at startup; unset or 0 keeps everything', async () => {
+  const home3 = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-retain-'));
+  const dir = path.join(home3, 'history');
+  fs.mkdirSync(dir);
+  const plant = (monthsAgo) => {
+    const d = new Date();
+    const at = new Date(d.getFullYear(), d.getMonth() - monthsAgo, 15);
+    const month = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}`;
+    fs.writeFileSync(path.join(dir, `${month}.jsonl`), JSON.stringify({ type: 'change', ts: at.getTime(), action: 'fixture', target: month, fields: {} }) + '\n');
+    return month;
+  };
+  const [now, m12, m13, m30] = [0, 12, 13, 30].map(plant);
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'not history');
+  fs.writeFileSync(path.join(dir, `${m30}.jsonl.bak`), 'not history');
+  const start = async () => {
+    const child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...process.env, CREW_HOME: home3 }, silent: true });
+    const ready = await new Promise((resolve) => child.on('message', (m) => m.ready && resolve(m)));
+    const call = async (method, p, body) => (await fetch(`http://127.0.0.1:${ready.port}${p}`, { method, headers: { authorization: `Bearer ${ready.token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) })).json();
+    return { child, call };
+  };
+  const stop = async ({ child }) => {
+    const exited = new Promise((r) => child.on('exit', r));
+    child.kill();
+    await exited;
+  };
+  const changes = async (rt) => rt.call('GET', '/api/history?type=change&limit=1000');
+  const visibleMonths = async (rt) => (await changes(rt)).filter((c) => c.action === 'fixture').map((c) => c.target).sort();
+  const prunes = async (rt) => (await changes(rt)).filter((c) => c.action === 'history.prune').map((c) => c.fields.months);
+
+  let rt = await start();
+  try {
+    assert.deepEqual(await visibleMonths(rt), [m30, m13, m12, now], 'unset keeps everything');
+    await rt.call('PUT', '/api/config', { historyMonths: 0 });
+    for (const bad of [-1, 1.5, '3', null]) await rt.call('PUT', '/api/config', { historyMonths: bad });
+    assert.equal((await rt.call('GET', '/api/config')).historyMonths, undefined, '0 and invalid values leave it unset');
+    assert.deepEqual(await visibleMonths(rt), [m30, m13, m12, now], '0 keeps everything');
+    assert.deepEqual(await prunes(rt), []);
+
+    await rt.call('PUT', '/api/config', { historyMonths: 13 });
+    assert.equal((await rt.call('GET', '/api/config')).historyMonths, 13);
+    assert.deepEqual(await visibleMonths(rt), [m12, now], 'this month and the 12 before it remain');
+    assert.deepEqual(await prunes(rt), [[m30, m13]]);
+    assert.deepEqual((await changes(rt)).find((c) => c.action === 'config.update' && c.fields.historyMonths).fields.historyMonths, [null, 13]);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [`${m12}.jsonl`, `${now}.jsonl`, `${m30}.jsonl.bak`, 'notes.txt'].sort());
+  } finally {
+    await stop(rt);
+  }
+
+  const m20 = plant(20);
+  rt = await start();
+  try {
+    assert.deepEqual(await visibleMonths(rt), [m12, now], 'pruned at startup');
+    assert.deepEqual(await prunes(rt), [[m20], [m30, m13]]);
+
+    await rt.call('PUT', '/api/config', { historyMonths: 1 });
+    assert.deepEqual(await visibleMonths(rt), [now], '1 keeps only this month');
+    assert.deepEqual(fs.readdirSync(dir).sort(), [`${now}.jsonl`, `${m30}.jsonl.bak`, 'notes.txt'].sort());
+  } finally {
+    await stop(rt);
+    fs.rmSync(home3, { recursive: true, force: true });
+  }
+});

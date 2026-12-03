@@ -188,6 +188,8 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
   const [budgetNote, setBudgetNote] = useState('');
   const [limit, setLimit] = useState(String(rt.config?.monthlyLimit ?? ''));
   const [limitNote, setLimitNote] = useState('');
+  const [keep, setKeep] = useState(String(rt.config?.historyMonths ?? ''));
+  const [keepNote, setKeepNote] = useState('');
   useEffect(() => {
     setMcp(rt.config?.mcpServers ?? []);
     setName(rt.info?.name ?? '');
@@ -200,6 +202,13 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
     if (!confirm(`Remove provider ${p.name}?`)) return;
     await rt.client.put('/api/config', { providers: rt.config!.providers.filter((x) => x.id !== p.id) });
     await rt.reload();
+  };
+  const keepValid = keep === '' || (Number.isInteger(Number(keep)) && Number(keep) >= 0);
+  const saveKeep = () => {
+    const n = Number(keep);
+    const shrinks = n > 0 && (!rt.config!.historyMonths || rt.config!.historyMonths > n);
+    if (shrinks && !confirm(`Delete run history older than ${n} month${n > 1 ? 's' : ''} now? This can't be undone.`)) return;
+    rt.client.put('/api/config', { historyMonths: n }).then(() => (setKeepNote('Saved.'), rt.reload()), (e) => setKeepNote(e.message));
   };
   const saveMcp = async () => {
     setMcpNote('Starting servers…');
@@ -287,6 +296,20 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
         <div className="page-foot">
           <button className="btn sm primary" disabled={Number(budget) < 1000} onClick={() => rt.client.put('/api/config', { contextTokens: Number(budget) }).then(() => (setBudgetNote('Saved.'), rt.reload()), (e) => setBudgetNote(e.message))}>Save context budget</button>
           <small>{budgetNote}</small>
+        </div>
+      </section>
+
+      <section>
+        <h3>History</h3>
+        <p className="lede">Every run and settings change is logged in monthly files on this runtime, including the start of each tool call's arguments, which can hold sensitive data. Months outside this window are deleted.</p>
+        <div className="grid2">
+          <Field label="Keep run history for N months" hint="Empty keeps everything. 1 keeps only the current month.">
+            <input type="number" min={0} step={1} value={keep} placeholder="Everything" onChange={(e) => setKeep(e.target.value)} />
+          </Field>
+        </div>
+        <div className="page-foot">
+          <button className="btn sm primary" disabled={!keepValid} onClick={saveKeep}>Save history retention</button>
+          <small>{keepNote}</small>
         </div>
       </section>
 

@@ -10,7 +10,7 @@ import { HOME, db, dropMessages, emit, messages, newId, safePath, save, setTeamM
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
 import { isEnvRef } from './secrets';
-import { botFields, diff, exportPath, query, record } from './history';
+import { botFields, diff, exportPath, prune, query, record } from './history';
 
 const logChange = (action: string, target: string | undefined, fields: Record<string, unknown>) => {
   if (Object.keys(fields).length || action.endsWith('.create') || action.endsWith('.delete')) record({ type: 'change', ts: Date.now(), action, target, fields });
@@ -113,6 +113,7 @@ on('GET', '/api/config', () => ({
   sandbox: db.config.sandbox,
   contextTokens: db.config.contextTokens,
   monthlyLimit: db.config.monthlyLimit,
+  historyMonths: db.config.historyMonths,
   allowedOrigins: db.config.allowedOrigins,
 }));
 // Spending this month, plus which teammates' models have no price (so their spending can't be limited).
@@ -154,6 +155,7 @@ on('PUT', '/api/config', async ({ body }) => {
   if (Array.isArray(body.connections)) db.config.connections = body.connections;
   if (Number(body.contextTokens) >= 100) db.config.contextTokens = Math.round(Number(body.contextTokens));
   if ('monthlyLimit' in body) db.config.monthlyLimit = limitFrom(body.monthlyLimit);
+  if (Number.isInteger(body.historyMonths) && body.historyMonths >= 0) db.config.historyMonths = body.historyMonths || undefined;
   if (Array.isArray(body.allowedOrigins))
     db.config.allowedOrigins = body.allowedOrigins.map((o: unknown) => String(o).trim().replace(/\/+$/, '')).filter((o: string) => /^https?:\/\/[^/]+$/.test(o));
   if (body.sandbox && typeof body.sandbox === 'object')
@@ -183,6 +185,7 @@ on('PUT', '/api/config', async ({ body }) => {
     if (keyChanged.length) fields.apiKeyChanged = keyChanged;
   }
   logChange('config.update', db.config.name, fields);
+  if (fields.historyMonths) prune();
   return { ok: true };
 });
 on('POST', '/api/providers/models', async ({ body }) => ({ models: await listModels(withKey(body.provider)) }));
