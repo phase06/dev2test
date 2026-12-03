@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import type { Bot, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
-import { db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
+import { childEnv, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
 import { mcpClients } from './mcp';
 
@@ -102,7 +102,7 @@ async function runShell(command: string, ctx: ToolCtx, timeoutSec: number): Prom
   const win = process.platform === 'win32';
   const child = spawn(win ? 'powershell.exe' : 'bash', win ? ['-NoProfile', '-Command', command] : ['-lc', command], {
     cwd: ctx.ws,
-    env: { ...process.env, CREW_BOT: ctx.bot.name },
+    env: { ...childEnv(), CREW_BOT: ctx.bot.name },
     detached: !win,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

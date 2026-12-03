@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import type { Bot, Config, Ledger, Message, Routine, ServerEvent, Thread } from './types';
-import { encryptionEnabled, openKey, sealKey } from './secrets';
+import { encryptionEnabled, openKey, scrubbedEnv, sealKey } from './secrets';
 
 export const HOME = path.resolve(process.env.CREW_HOME || path.join(os.homedir(), '.crew'));
 fs.mkdirSync(path.join(HOME, 'messages'), { recursive: true });
@@ -30,6 +30,9 @@ function write(n: string, data: unknown) {
   fs.writeFileSync(t, JSON.stringify(data, null, 1), { mode: 0o600 });
   fs.renameSync(t, f);
 }
+
+/** Environment for shells and connectors: the runtime's own, minus its secrets. */
+export const childEnv = () => scrubbedEnv(db.config.providers.map((p) => p.apiKey));
 
 export const newId = (prefix: string) => prefix + '_' + crypto.randomBytes(6).toString('hex');
 export const newToken = () => crypto.randomBytes(24).toString('base64url');

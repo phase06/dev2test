@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -366,6 +367,37 @@ test('an isolated bot fails closed when no container engine is available', async
     assert.equal(tool.status, 'error');
     assert.match(tool.result, /no container engine/);
     assert.equal(fs.existsSync(path.join(home2, 'workspaces', bot.id, 'proof.txt')), false);
+  } finally {
+    const exited = new Promise((r) => c2.on('exit', r));
+    c2.kill();
+    await exited;
+    fs.rmSync(home2, { recursive: true, force: true });
+  }
+});
+
+test("a host teammate's shell and connectors don't get the master key or referenced provider keys", async () => {
+  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-test-env-'));
+  const env = { ...process.env, CREW_HOME: home2, CREW_SECRET_KEY: crypto.randomBytes(32).toString('base64'), CREW_TEST_REF_KEY: 'sk-ref-secret', CREW_TEST_PLAIN: 'kept' };
+  const c2 = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env, silent: true });
+  const ready = await new Promise((resolve) => c2.on('message', (m) => m.ready && resolve(m)));
+  const call = async (method, p, body) => (await fetch(`http://127.0.0.1:${ready.port}${p}`, { method, headers: { authorization: `Bearer ${ready.token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) })).json();
+  try {
+    const fake = new URL('./fake-mcp.mjs', import.meta.url).pathname;
+    await call('PUT', '/api/config', {
+      providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: `http://127.0.0.1:${mock.address().port}/v1`, apiKey: 'env:CREW_TEST_REF_KEY', models: ['mock-large'] }],
+      mcpServers: [{ name: 'calc', command: `env > ${path.join(home2, 'mcp-env.txt')}; node ${fake}`, enabled: true }],
+    });
+    const bot = await call('POST', '/api/bots', { name: 'Env', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host' });
+    const th = await call('POST', '/api/threads', { members: [bot.id] });
+    await call('POST', `/api/threads/${th.id}/messages`, { text: 'sh: env' });
+    const reply = await until(async () => { const m = (await call('GET', `/api/threads/${th.id}/messages`)).at(-1); return m.author.type === 'bot' && m.status === 'done' && m; }, 'reply');
+    const out = reply.parts.find((p) => p.type === 'tool').result;
+    assert.match(out, /CREW_BOT=Env/);
+    assert.match(out, /CREW_TEST_PLAIN=kept/, 'other variables still reach the shell');
+    assert.doesNotMatch(out, /CREW_SECRET_KEY|sk-ref-secret/, 'no master key or referenced key in the shell');
+    const mcpEnv = await until(() => fs.existsSync(path.join(home2, 'mcp-env.txt')) && fs.readFileSync(path.join(home2, 'mcp-env.txt'), 'utf8'), 'connector started');
+    assert.match(mcpEnv, /CREW_TEST_PLAIN=kept/);
+    assert.doesNotMatch(mcpEnv, /CREW_SECRET_KEY|sk-ref-secret/, 'no master key or referenced key in a connector');
   } finally {
     const exited = new Promise((r) => c2.on('exit', r));
     c2.kill();

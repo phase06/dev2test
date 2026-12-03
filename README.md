@@ -119,6 +119,9 @@ What protects a runtime:
   the runtime's environment (a systemd `EnvironmentFile`, a container secret) so it is never written
   to disk. The desktop app encrypts keys in `config.json` with a key held in the OS keychain; on Linux
   this needs a real keyring (libsecret/kwallet), otherwise keys stay in plain text, file mode 0600.
+  Shell commands and MCP connectors the runtime starts get its environment without the master key
+  (`CREW_SECRET_KEY`) or any variable an `env:` key names. A host-mode teammate's shell can still
+  read `config.json` and anything else the user can; only an own container keeps it out.
 
 Not covered: the access token itself is stored in plain text in `config.json` (mode 0600), and there
 is one token per runtime, with no separate users or roles. Rotation replaces that one token for
