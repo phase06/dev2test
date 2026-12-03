@@ -105,6 +105,14 @@ What protects a runtime:
   land in logs and browser history. The "Open:" link carries it in the `#fragment`, which browsers
   don't send. Image and file links and the live event stream use 15-minute, read-only **tickets**
   signed per process (a restart invalidates them).
+- **Token rotation.** If the token may have leaked (a screenshot of the "Open:" link, shell history,
+  a copied `config.json`), use **Settings → Access token → Rotate access token**, or
+  `POST /api/token/rotate`. The old token, every ticket issued with it and every open event stream
+  stop working at once; the response carries the new token, shown once in the UI to copy to other
+  devices. The browser that rotated it, the desktop app, and (for a remote runtime) this app's saved
+  connection switch over by themselves; other browsers and apps need the new token. Each rotation
+  is logged in History as `token.rotate`, without the token. Offline: stop the runtime, delete the
+  `"token"` line from `$CREW_HOME/config.json`, and start it again; it generates a new one.
 - **Origin allowlist.** Browsers may call the API only from the runtime's own origin, loopback (the
   desktop app), or origins added with `--allow-origin` / `CREW_ALLOWED_ORIGINS`. Others get a 403.
 - **Provider API keys** never leave the runtime. Enter `env:VAR_NAME` instead of a key to read it from
@@ -113,7 +121,8 @@ What protects a runtime:
   this needs a real keyring (libsecret/kwallet), otherwise keys stay in plain text, file mode 0600.
 
 Not covered: the access token itself is stored in plain text in `config.json` (mode 0600), and there
-is one token per runtime, with no separate users or roles.
+is one token per runtime, with no separate users or roles. Rotation replaces that one token for
+everyone; it cannot revoke one device and keep another.
 
 ## Tests
 
@@ -128,7 +137,7 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 
 - **Host bots are not sandboxed.** A bot set to "Host" runs shell commands as the runtime's OS user.
   Use "Ask first", or prefer a container or VM.
-- **Single user.** One access token per runtime; no accounts, roles or audit log.
+- **Single user.** One access token per runtime, which can be rotated; no accounts or roles.
 - **Team memory is per runtime** and not synced between your laptop and a VM.
 - **Context size is estimated** (about 4 characters per token, a flat ~1,600 tokens per image), not
   counted. Measured usage is reported in the UI but does not drive compaction.

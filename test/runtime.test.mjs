@@ -1055,3 +1055,35 @@ test('history: historyMonths deletes older month files when set and at startup; 
     fs.rmSync(home3, { recursive: true, force: true });
   }
 });
+
+test('rotating the token cuts off the old token, its tickets and open event streams', async () => {
+  const old = token;
+  const { ticket } = await api('POST', '/api/ticket');
+  const ev = await fetch(`${base}/api/events?ticket=${encodeURIComponent(ticket)}`);
+  assert.equal(ev.status, 200);
+  const stream = ev.body.getReader();
+  await stream.read(); // the initial status event
+  const told = new Promise((resolve) => child.on('message', (m) => m.token && !m.ready && resolve(m.token)));
+
+  const { token: fresh } = await api('POST', '/api/token/rotate');
+  token = fresh;
+  assert.match(fresh, /^[\w-]{32}$/);
+  assert.notEqual(fresh, old);
+  assert.equal(await told, fresh, 'the parent process (desktop app) is told the new token');
+
+  const ended = (async () => { for (;;) if ((await stream.read()).done) return true; })();
+  assert.equal(await Promise.race([ended, sleep(3000).then(() => false)]), true, 'the open event stream was closed');
+
+  const as = (t, p) => fetch(base + p, { headers: { authorization: `Bearer ${t}` } });
+  assert.equal((await as(old, '/api/bots')).status, 401);
+  assert.equal((await as(fresh, '/api/bots')).status, 200);
+  assert.equal((await fetch(`${base}/api/events?ticket=${encodeURIComponent(ticket)}`)).status, 401, 'tickets issued before are rejected');
+  assert.equal((await fetch(`${base}/api/bots/${ada.id}/file?path=x&ticket=${encodeURIComponent(ticket)}`)).status, 401);
+  await sleep(50);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).token, fresh, 'saved right away');
+
+  const [change] = await api('GET', '/api/history?type=change&limit=1');
+  assert.equal(change.action, 'token.rotate');
+  const raw = fs.readdirSync(path.join(home, 'history')).map((f) => fs.readFileSync(path.join(home, 'history', f), 'utf8')).join('');
+  assert.ok(!raw.includes(old) && !raw.includes(fresh), 'no token value in the history');
+});

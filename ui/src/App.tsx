@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Client, usd, useRuntime, type Bot, type Conn, type Runtime, type Thread, type UiConfig } from './api';
 import { Chat } from './Chat';
 import { BotEditor } from './BotEditor';
-import { Settings } from './Settings';
+import { RotateTokenModal, Settings } from './Settings';
 import { Routines } from './Routines';
 import { History } from './History';
 import { Avatar, Field, Icon, Modal } from './ui';
@@ -26,20 +26,25 @@ function readToken() {
 export default function App() {
   const [token, setToken] = useState(readToken);
   const [input, setInput] = useState('');
-  if (token) return <Shell token={token} onBadToken={() => setToken('')} />;
+  const adoptToken = (t: string) => {
+    ls.set('crew.token', t);
+    if (/[#&]token=/.test(location.hash)) history.replaceState(null, '', location.pathname);
+    setToken(t);
+  };
+  if (token) return <Shell token={token} onBadToken={() => setToken('')} onToken={adoptToken} />;
   return (
     <div className="gate">
       <div className="gate-card">
         <h1>Crew</h1>
         <p>Enter this runtime's access token. It is printed when the runtime starts, or run <code>crew-runtime --token</code>.</p>
         <input type="password" value={input} onChange={(e) => setInput(e.target.value)} placeholder="Access token" autoFocus />
-        <button className="btn primary" disabled={!input.trim()} onClick={() => { ls.set('crew.token', input.trim()); setToken(input.trim()); }}>Continue</button>
+        <button className="btn primary" disabled={!input.trim()} onClick={() => adoptToken(input.trim())}>Continue</button>
       </div>
     </div>
   );
 }
 
-function Shell({ token, onBadToken }: { token: string; onBadToken: () => void }) {
+function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () => void; onToken: (t: string) => void }) {
   const isLocal = ['127.0.0.1', 'localhost'].includes(location.hostname);
   const [homeName, setHomeName] = useState(isLocal ? 'This computer' : location.hostname);
   const home = useMemo<Conn>(() => ({ id: 'home', name: homeName, url: location.origin, token }), [token, homeName]);
@@ -49,6 +54,7 @@ function Shell({ token, onBadToken }: { token: string; onBadToken: () => void })
   const [view, setView] = useState<View>({ type: 'home' });
   const [menu, setMenu] = useState(false);
   const [grouping, setGrouping] = useState(false);
+  const [rotating, setRotating] = useState<{ conn: Conn; name: string } | null>(null);
 
   useEffect(() => {
     homeClient.get('/api/info').then((i) => setHomeName(i.name), () => {});
@@ -57,6 +63,10 @@ function Shell({ token, onBadToken }: { token: string; onBadToken: () => void })
   const saveRemotes = async (list: Conn[]) => {
     setRemotes(list);
     await homeClient.put('/api/config', { connections: list });
+  };
+  const tokenRotated = async (id: string, t: string) => {
+    if (id === 'home') onToken(t);
+    else await saveRemotes(remotes.map((c) => (c.id === id ? { ...c, token: t } : c)));
   };
 
   const conns = [home, ...remotes];
@@ -144,10 +154,11 @@ function Shell({ token, onBadToken }: { token: string; onBadToken: () => void })
           : view.type === 'bot' ? <BotEditor rt={rt} botId={view.id} others={conns.filter((c) => c.id !== conn.id)} onDone={() => setView({ type: 'home' })} onChat={(b) => void openDm(b)} />
           : view.type === 'routines' ? <Routines rt={rt} onOpenThread={async (id) => { await rt.reload(); setView({ type: 'thread', id }); }} />
           : view.type === 'history' ? <History rt={rt} onOpenThread={(id) => setView({ type: 'thread', id })} />
-          : view.type === 'settings' ? <Settings rt={rt} remotes={remotes} saveRemotes={saveRemotes} homeId="home" />
+          : view.type === 'settings' ? <Settings rt={rt} remotes={remotes} saveRemotes={saveRemotes} homeId="home" onRotateToken={() => setRotating({ conn, name: rt.info?.name ?? conn.name })} />
           : <Home rt={rt} go={setView} openDm={openDm} />}
       </main>
 
+      {rotating && <RotateTokenModal conn={rotating.conn} name={rotating.name} onRotated={(t) => tokenRotated(rotating.conn.id, t)} onClose={() => setRotating(null)} />}
       {grouping && <GroupModal rt={rt} onClose={() => setGrouping(false)} onCreated={async (t) => { await rt.reload(); setGrouping(false); setView({ type: 'thread', id: t.id }); }} />}
     </div>
   );

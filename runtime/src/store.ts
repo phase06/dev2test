@@ -32,6 +32,7 @@ function write(n: string, data: unknown) {
 }
 
 export const newId = (prefix: string) => prefix + '_' + crypto.randomBytes(6).toString('hex');
+export const newToken = () => crypto.randomBytes(24).toString('base64url');
 
 export const db = {
   config: load<Config | null>('config.json', null) as Config,
@@ -41,14 +42,10 @@ export const db = {
   spend: load<Ledger | null>('spend.json', null) as Ledger,
 };
 
-if (!db.config) {
-  db.config = {
-    token: crypto.randomBytes(24).toString('base64url'),
-    name: os.hostname(),
-    providers: [],
-    mcpServers: [],
-    connections: [],
-  } as unknown as Config;
+db.config ??= { name: os.hostname(), providers: [], mcpServers: [], connections: [] } as unknown as Config;
+// No token on first start, or when it was deleted from config.json to rotate it offline.
+if (!db.config.token) {
+  db.config.token = newToken();
   write('config.json', db.config);
 }
 for (const p of db.config.providers ?? []) p.apiKey = openKey(p.apiKey, p.name);

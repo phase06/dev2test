@@ -54,7 +54,15 @@ function startRuntime() {
       }),
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
-    runtime.once('message', (m) => m.ready && resolve(m));
+    runtime.on('message', (m) => {
+      if (m.ready) return resolve(m);
+      // The token was rotated: later window loads and "Open in browser" need the new one, and so
+      // does the window's saved copy, which a reload reads.
+      if (m.token && home) {
+        home.token = m.token;
+        win?.webContents.executeJavaScript(`localStorage.setItem('crew.token', ${JSON.stringify(m.token)})`).catch(() => {});
+      }
+    });
     runtime.once('error', reject);
     runtime.once('exit', (code) => {
       reject(new Error(`Runtime exited with code ${code}`));

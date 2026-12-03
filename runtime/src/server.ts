@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Bot, Provider, Routine, RuntimeInfo, Thread } from './types';
-import { HOME, db, dropMessages, emit, messages, newId, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
+import { HOME, db, dropMessages, emit, flush, messages, newId, newToken, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
 import { isEnvRef } from './secrets';
@@ -92,6 +92,7 @@ const changed = (what: 'bots' | 'threads' | 'routines' | 'config') => emit({ typ
 // Short-lived, read-only tickets for the two URLs a browser can't attach a header to: the event
 // stream (EventSource) and workspace files shown as <img>/<a>. The real token stays in headers.
 on('POST', '/api/ticket', () => issueTicket());
+on('POST', '/api/token/rotate', () => rotateCredentials());
 
 on('GET', '/api/info', async (): Promise<RuntimeInfo> => (await detectEngine(), {
   name: db.config.name,
@@ -348,10 +349,28 @@ on('POST', '/api/routines/:id/run', ({ params }) => ({
 const sameSecret = (given: string, real: string) =>
   crypto.timingSafeEqual(crypto.createHash('sha256').update(given).digest(), crypto.createHash('sha256').update(real).digest());
 
-const TICKET_SECRET = crypto.randomBytes(32); // per process: tickets die with a restart
+// The runtime's credentials: the access token (in config) and the key tickets are signed with (per
+// process, so tickets die with a restart). Event streams outlive the check made when they opened, so
+// they are tracked and cut off when the credentials are replaced.
+let ticketSecret = crypto.randomBytes(32);
+const eventStreams = new Set<http.ServerResponse>();
+
+/** Replace the token and the ticket key, and end every event stream opened with the old ones. */
+function rotateCredentials() {
+  db.config.token = newToken();
+  ticketSecret = crypto.randomBytes(32);
+  save('config');
+  flush();
+  const streams = eventStreams.size;
+  for (const s of eventStreams) s.end();
+  record({ type: 'change', ts: Date.now(), action: 'token.rotate', target: db.config.name, fields: { eventStreamsClosed: streams } });
+  process.send?.({ token: db.config.token }); // the desktop app, when it started this runtime
+  return { token: db.config.token };
+}
+
 const TICKET_TTL = 15 * 60 * 1000;
 const TICKET_PATHS = /^\/api\/(events|bots\/[^/]+\/file)$/;
-const sign = (exp: string) => crypto.createHmac('sha256', TICKET_SECRET).update(exp).digest('base64url');
+const sign = (exp: string) => crypto.createHmac('sha256', ticketSecret).update(exp).digest('base64url');
 export function issueTicket() {
   const expires = Date.now() + TICKET_TTL;
   return { ticket: `${expires}.${sign(String(expires))}`, expires };
@@ -449,7 +468,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
       send({ type: 'status', status: snapshot() });
       const off = subscribe(send);
       const ping = setInterval(() => res.write(': ping\n\n'), 20000);
-      req.on('close', () => (off(), clearInterval(ping)));
+      eventStreams.add(res);
+      res.on('close', () => (eventStreams.delete(res), off(), clearInterval(ping)));
       return;
     }
 
