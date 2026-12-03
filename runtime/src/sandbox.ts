@@ -39,19 +39,33 @@ export const sandboxInfo = () => ({ available: !!engine, engine: engine || '', v
 const rtLabel = crypto.createHash('sha1').update(HOME).digest('hex').slice(0, 12);
 export const containerName = (botId: string) => `crew-${botId}`;
 
-const starting = new Map<string, Promise<string>>();
+/**
+ * What this runtime tracks per isolated bot. Its container and its network are both named
+ * `crew-<botId>`, and the settings the container was built from are on its `crew.cfg` label, so
+ * only what the engine cannot tell us is kept here.
+ */
+type Box = {
+  /** Commands running in the container now. A settings change never rebuilds it under them. */
+  running: number;
+  /** Chains this bot's create, rebuild and remove steps so they never overlap. */
+  lock: Promise<unknown>;
+};
+const boxes = new Map<string, Box>();
 
-/** Make sure the bot's container exists, matches the current settings and is running. */
-export function ensureContainer(bot: Bot): Promise<string> {
-  let p = starting.get(bot.id);
-  if (!p) {
-    p = create(bot).finally(() => starting.delete(bot.id));
-    starting.set(bot.id, p);
-  }
+function serial<T>(botId: string, step: (box: Box) => Promise<T>): Promise<T> {
+  let box = boxes.get(botId);
+  if (!box) boxes.set(botId, (box = { running: 0, lock: Promise.resolve() }));
+  const p = box.lock.then(() => step(box));
+  box.lock = p.catch(() => {});
   return p;
 }
 
-async function create(bot: Bot): Promise<string> {
+/**
+ * Make sure the bot's container exists, matches the current settings and is running.
+ * When the settings changed while commands still run in it, it is kept until it is idle: commands
+ * started meanwhile run in the old container too, and the first one after that rebuilds it.
+ */
+async function prepare(bot: Bot, box: Box): Promise<string> {
   await detectEngine();
   if (!engine)
     // Fail closed: an isolated bot must never silently fall back to the host.
@@ -61,12 +75,13 @@ async function create(bot: Bot): Promise<string> {
   const cfg = db.config.sandbox;
   const ws = wsDir(bot.id);
   const name = containerName(bot.id);
-  const hash = crypto.createHash('sha1').update(JSON.stringify([cfg.image, cfg.network, cfg.asRoot, ws])).digest('hex').slice(0, 12);
+  const network = cfg.network ? name : 'none';
+  const hash = crypto.createHash('sha1').update(JSON.stringify([cfg.image, network, cfg.asRoot, ws])).digest('hex').slice(0, 12);
 
   const ins = await eng(['inspect', '-f', '{{index .Config.Labels "crew.cfg"}} {{.State.Running}}', name]);
   if (ins.ok) {
     const [h, running] = ins.out.split(' ');
-    if (h === hash) {
+    if (h === hash || box.running) {
       if (running !== 'true') {
         const s = await eng(['start', name]);
         if (!s.ok) throw new Error(`Could not start ${bot.name}'s container: ${s.out}`);
@@ -76,13 +91,21 @@ async function create(bot: Bot): Promise<string> {
     await eng(['rm', '-f', name]); // settings changed: rebuild (the workspace is a mount, so nothing is lost)
   }
 
+  // Each bot gets its own bridge so bots cannot reach each other's servers. Docker isolates
+  // separate bridges by default; Podman only with `isolate`.
+  if (!cfg.network) await eng(['network', 'rm', name]);
+  else if (!(await eng(['network', 'inspect', name])).ok) {
+    const podman = /podman/i.test((await eng(['--version'])).out);
+    const n = await eng(['network', 'create', ...(podman ? ['--opt', 'isolate=true'] : []), '--label', `crew.bot=${bot.id}`, '--label', `crew.rt=${rtLabel}`, name]);
+    if (!n.ok) throw new Error(`Could not create ${bot.name}'s network: ${n.out}`);
+  }
+
   const args = [
     'run', '-d', '--name', name, '--init',
     '--label', `crew.bot=${bot.id}`, '--label', `crew.cfg=${hash}`, '--label', `crew.rt=${rtLabel}`,
-    '-v', `${ws}:/workspace`, '-w', '/workspace',
+    '-v', `${ws}:/workspace`, '-w', '/workspace', '--network', network,
     '--security-opt', 'no-new-privileges', '--pids-limit', '1024',
   ];
-  if (!cfg.network) args.push('--network', 'none');
   if (!cfg.asRoot && process.getuid) args.push('--user', `${process.getuid()}:${process.getgid!()}`, '-e', 'HOME=/tmp');
   args.push(cfg.image, 'sleep', 'infinity');
   const r = await eng(args, 15 * 60000); // the first run may pull the image
@@ -91,26 +114,45 @@ async function create(bot: Bot): Promise<string> {
 }
 
 /**
- * Start a command inside the bot's container. The command gets its own process group whose id is
- * written to a pid file, so `kill()` can stop everything it spawned — killing the local `exec`
- * client alone would leave it running inside the container.
+ * Start a command inside the bot's container. `setsid -w` runs it in its own process group and
+ * passes its exit code through; the group id and the waiting setsid's pid go to a pid file so
+ * `kill()` can stop everything it spawned. Killing the local `exec` client alone would leave it
+ * running inside the container.
  */
 export async function execInContainer(bot: Bot, command: string): Promise<{ child: ChildProcess; kill: () => void }> {
-  const name = await ensureContainer(bot);
+  const { name, box } = await serial(bot.id, async (box) => {
+    const name = await prepare(bot, box);
+    box.running++;
+    return { name, box };
+  });
   const rid = crypto.randomBytes(5).toString('hex');
   const child = spawn(
     engine!,
-    ['exec', '-w', '/workspace', '-e', `CREW_BOT=${bot.name}`, name, 'setsid', 'bash', '-c', 'echo $$ > /tmp/crew-$0.pid; exec bash -lc "$1"', rid, command],
+    ['exec', '-w', '/workspace', '-e', `CREW_BOT=${bot.name}`, name, 'setsid', '-w', 'bash', '-c', 'echo "$$ $PPID" > /tmp/crew-$0.pid; exec bash -lc "$1"', rid, command],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
+  let done = false;
+  const release = () => {
+    if (!done) box.running--;
+    done = true;
+  };
+  child.on('close', release).on('error', release);
+  // The waiting setsid dies first, or it prints "did not exit normally" into the output. Its pid
+  // reads as 0 if setsid did not have to fork, and `kill 0` would kill this kill command instead.
   const kill = () => {
-    void eng(['exec', name, 'bash', '-c', `kill -9 -- -$(cat /tmp/crew-${rid}.pid)`], 10000).then(() => child.kill());
+    void eng(['exec', name, 'bash', '-c', `read g w < /tmp/crew-${rid}.pid; [ "$w" -gt 1 ] && kill -9 $w; kill -9 -- -$g`], 10000).then(() => child.kill());
   };
   return { child, kill };
 }
 
 export async function removeContainer(botId: string) {
-  if (engine) await eng(['rm', '-f', containerName(botId)]);
+  if (!engine) return;
+  const name = containerName(botId);
+  await serial(botId, async () => {
+    await eng(['rm', '-f', name]);
+    await eng(['network', 'rm', name]);
+  });
+  boxes.delete(botId);
 }
 
 /** Stop this runtime's containers on shutdown (they restart on demand). */

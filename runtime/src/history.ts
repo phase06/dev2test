@@ -1,10 +1,11 @@
 // Run history and settings change log: append-only JSON lines, one file per calendar month
-// (history/YYYY-MM.jsonl in the runtime's data dir). Nothing here is ever rewritten, so the files
-// double as an audit trail; delete old months by hand if they grow too large.
+// (history/YYYY-MM.jsonl in the runtime's data dir). Lines are never rewritten, so the files double
+// as an audit trail. Whole months older than Config.historyMonths are deleted (unset keeps all),
+// at startup and when writing rolls over into a new month; each deletion is itself logged.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Bot, Message, Thread } from './types';
-import { HOME } from './store';
+import { HOME, db } from './store';
 
 const DIR = path.join(HOME, 'history');
 fs.mkdirSync(DIR, { recursive: true });
@@ -49,12 +50,40 @@ const monthOf = (ts: number) => {
 };
 const fileFor = (month: string) => path.join(DIR, `${month}.jsonl`);
 
+let lastMonth = monthOf(Date.now());
+
 export function record(r: HistoryRecord) {
+  const month = monthOf(r.ts);
   try {
-    fs.appendFileSync(fileFor(monthOf(r.ts)), JSON.stringify(r) + '\n', { mode: 0o600 });
+    fs.appendFileSync(fileFor(month), JSON.stringify(r) + '\n', { mode: 0o600 });
   } catch (e: any) {
     console.error(`Could not write history: ${e.message}`);
   }
+  if (month === lastMonth) return;
+  lastMonth = month;
+  prune();
+}
+
+/** Months in `existing` older than the `keep` months ending with now's month. Anything but a positive integer keeps all. */
+export function expiredMonths(now: number, keep: number | undefined, existing: string[]): string[] {
+  if (!Number.isInteger(keep) || keep! < 1) return [];
+  const d = new Date(now);
+  const oldest = monthOf(new Date(d.getFullYear(), d.getMonth() - (keep! - 1), 1).getTime());
+  return existing.filter((m) => m < oldest).sort();
+}
+
+/** Delete month files outside the retention window, and log which ones went. */
+export function prune() {
+  const gone = expiredMonths(Date.now(), db.config.historyMonths, months()).filter((m) => {
+    try {
+      fs.rmSync(fileFor(m));
+      return true;
+    } catch (e: any) {
+      console.error(`Could not delete history for ${m}: ${e.message}`);
+      return false;
+    }
+  });
+  if (gone.length) record({ type: 'change', ts: Date.now(), action: 'history.prune', fields: { months: gone } });
 }
 
 export const months = () =>
@@ -102,7 +131,7 @@ export function query(o: { type?: 'run' | 'change'; botId?: string; before?: num
 }
 
 /** Settings whose old and new values are worth keeping in the log (security- or cost-relevant). */
-const SHOWN = new Set(['policy', 'isolation', 'guard', 'monthlyLimit', 'effort', 'model', 'providerId', 'tools', 'cron', 'enabled', 'name', 'sandbox', 'allowedOrigins']);
+const SHOWN = new Set(['policy', 'isolation', 'guard', 'monthlyLimit', 'effort', 'model', 'providerId', 'tools', 'cron', 'enabled', 'name', 'sandbox', 'allowedOrigins', 'historyMonths']);
 
 /** Changed fields between two versions of a setting; values only for fields in SHOWN. */
 export function diff(before: Record<string, any> | undefined, after: Record<string, any>, keys: string[]) {

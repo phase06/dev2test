@@ -112,6 +112,8 @@ textarea { resize: vertical; line-height: 1.45; }
 .note { font-size: 13px; color: var(--muted); padding: 8px 12px; border-radius: calc(8px * var(--round)); background: var(--code); margin: 8px 0; overflow-wrap: anywhere; }
 .note.error { color: var(--bad); } .note.ok { color: var(--ok); }
 .lede { color: var(--muted); margin: 0 0 12px; max-width: 68ch; }
+.token-row { display: flex; gap: 8px; }
+.token-row input { font-family: var(--font-mono); }
 .banner { background: var(--accent-soft); padding: 8px 20px; font-size: 13px; display: flex; gap: 10px; align-items: center; }
 
 /* ---- pages ---- */

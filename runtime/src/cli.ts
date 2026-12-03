@@ -6,6 +6,7 @@ import { stopMcp, syncMcp } from './mcp';
 import { closeBrowser } from './tools';
 import { detectEngine, stopContainers } from './sandbox';
 import { useEnvProxy } from './proxy';
+import { prune } from './history';
 
 const proxied = useEnvProxy();
 
@@ -29,7 +30,9 @@ if (argv.includes('--help')) {
                          set NODE_EXTRA_CA_CERTS to the same file)
   --allow-insecure-http  Allow plain HTTP on a non-loopback address (only behind a TLS proxy,
                          a VPN, or a container port published on 127.0.0.1)
-  --token                Print the access token and exit
+  --token                Print the access token and exit. To rotate it: Settings > Access token, or
+                         POST /api/token/rotate; offline, stop the runtime, delete "token" from
+                         $CREW_HOME/config.json and start it again (a new one is generated)
 
 Data lives in $CREW_HOME (default ~/.crew).`);
   process.exit(0);
@@ -89,6 +92,7 @@ server.on('listening', () => {
 });
 server.listen(port, host);
 
+prune();
 void syncMcp(db.config.mcpServers);
 void detectEngine();
 startScheduler();

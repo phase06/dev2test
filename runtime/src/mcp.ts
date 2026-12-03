@@ -1,6 +1,7 @@
 // Minimal MCP client over stdio: initialize, tools/list, tools/call.
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { McpServerCfg } from './types';
+import { childEnv } from './store';
 
 interface McpTool {
   name: string;
@@ -21,7 +22,7 @@ export class McpClient {
 
   async start() {
     try {
-      this.proc = spawn(this.cfg.command, { shell: true, stdio: ['pipe', 'pipe', 'ignore'] });
+      this.proc = spawn(this.cfg.command, { shell: true, env: childEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
       this.proc.on('error', (e) => this.fail(e.message));
       this.proc.on('exit', (code) => this.fail(`MCP server exited (code ${code})`));
       this.proc.stdout!.on('data', (d: Buffer) => this.onData(d.toString()));

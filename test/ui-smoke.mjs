@@ -57,7 +57,7 @@ const send = async (text) => {
 };
 
 try {
-  page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 })).newPage();
+  page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'] })).newPage();
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && !/401|Failed to load resource/.test(m.text()) && errors.push(m.text()));
 
@@ -199,6 +199,21 @@ try {
   await page.getByRole('button', { name: 'Run now' }).click();
   await page.getByText(/Hello from Ada/).waitFor();
 
+  // History retention.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Keep run history for N months').fill('6');
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Save history retention' }).click();
+  await page.getByText('Saved.', { exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'History' }).scrollIntoViewIfNeeded();
+  await shot('history-retention-setting');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByText(/monthly files in the runtime's data folder, for 6 months/).waitFor();
+  await page.getByRole('button', { name: 'Settings changes' }).click();
+  await page.locator('.fields code', { hasText: 'historyMonths' }).first().waitFor();
+  await shot('history-retention-log');
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+
   // Connect the "remote VM", switch to it, set it up, and copy a teammate across.
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Connect remote' }).click();
@@ -227,6 +242,51 @@ try {
   // Reload: the remote connection is remembered by the home runtime, not the browser.
   await page.reload();
   await page.getByText('Your team on build-vm').waitFor();
+
+  // Token rotation: the remote VM first (its new token is saved in the home runtime's connection), then home.
+  const status = async (url, t) => (await fetch(`${url}/api/bots`, { headers: { authorization: `Bearer ${t}` } })).status;
+  const rotate = async (where) => {
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Rotate access token' }).click();
+    await page.getByRole('dialog').getByText(/will need the new token/).waitFor();
+    await shot(`rotate-${where}-confirm`);
+    await page.getByRole('button', { name: 'Rotate token' }).click();
+    const box = page.getByRole('textbox', { name: 'New access token' });
+    await box.waitFor();
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
+    await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+    await shot(`rotate-${where}-new-token`);
+    const t = await box.inputValue();
+    if ((await page.evaluate(() => navigator.clipboard.readText())) !== t) errors.push(`${where}: Copy did not put the new token on the clipboard`);
+    await page.getByRole('button', { name: 'Done' }).click();
+    return t;
+  };
+  const teamLoads = async (name, when) => {
+    await page.getByRole('button', { name: 'Team', exact: true }).click();
+    await page.getByText(`Your team on ${name}`).waitFor();
+    await page.locator('.card').getByText('Ada', { exact: true }).waitFor().catch(() => errors.push(`${when}: teammates did not load`));
+  };
+  const vmToken = await rotate('remote');
+  if ((await status(remote.url, remote.token)) !== 401) errors.push('the old remote token still works');
+  const saved = (await (await fetch(`${local.url}/api/config`, { headers: { authorization: `Bearer ${local.token}` } })).json()).connections;
+  if (saved.find((c) => c.url === remote.url)?.token !== vmToken) errors.push('the new remote token was not saved in the home runtime');
+  await teamLoads('build-vm', 'after rotating the remote');
+  await page.reload();
+  await teamLoads('build-vm', 'reload after rotating the remote');
+
+  await page.locator('.rt-current').click();
+  await page.locator('.rt-menu').getByText('my-laptop').click();
+  const homeToken = await rotate('home');
+  if ((await status(local.url, local.token)) !== 401) errors.push('the old home token still works');
+  if ((await status(local.url, homeToken)) !== 200) errors.push('the new home token does not work');
+  await teamLoads('my-laptop', 'after rotating home');
+  const kept = await page.evaluate(() => [localStorage.getItem('crew.token'), location.hash]);
+  if (kept[0] !== homeToken || /token=/.test(kept[1])) errors.push(`after rotating home: stored ${JSON.stringify(kept)}`);
+  await page.reload();
+  await teamLoads('my-laptop', 'reload after rotating home');
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.getByRole('button', { name: 'Settings changes' }).click();
+  await page.getByText('token.rotate').first().waitFor();
 
   // Phone width must not scroll sideways.
   await page.setViewportSize({ width: 390, height: 800 });

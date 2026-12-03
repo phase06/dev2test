@@ -1,5 +1,6 @@
 # Checks every pull request and every push to main: typecheck, build, runtime tests, eval case
-# validation, and the browser and Electron smoke tests. Installers are built by installers.yml.
+# validation, and the browser and Electron smoke tests. Playwright goes in before the runtime tests,
+# which drive the browser tool and skip those cases without it. Installers are built by installers.yml.
 name: ci
 
 on:
@@ -27,11 +28,11 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test
-      - run: npm run eval:validate
       - name: Install Playwright and Chromium
         run: |
           npm install --no-save playwright@1.63.0
           npx playwright install --with-deps chromium
+      - run: npm test
+      - run: npm run eval:validate
       - run: npm run test:ui
       - run: xvfb-run -a npm run test:desktop

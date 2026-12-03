@@ -90,6 +90,22 @@ test('tickets stop working after a restart', async () => {
   await stop(again);
 });
 
+test('a config.json without a token gets a new one on start (offline rotation)', async () => {
+  const first = await start('no-token');
+  await stop(first);
+  const file = path.join(first.home, 'config.json');
+  const { token: _, ...rest } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify(rest));
+  const again = await start('no-token');
+  assert.match(again.token, /^[\w-]{32}$/);
+  assert.notEqual(again.token, first.token);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, again.token, 'written back to config.json');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal((await call({ ...again, token: first.token }, 'GET', '/api/bots')).status, 401);
+  assert.equal((await call(again, 'GET', '/api/bots')).status, 200);
+  await stop(again);
+});
+
 test('browser origins: own, loopback and configured origins only', async () => {
   const evil = await call(rt, 'GET', '/api/info', { headers: { origin: 'https://evil.example' } });
   assert.equal(evil.status, 403);

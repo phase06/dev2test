@@ -34,8 +34,8 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Isolation | Per bot: **Own container** (Docker or Podman; only that bot's workspace is mounted) or **Host**. New bots default to a container when an engine is running. |
 | Connectors | Stdio MCP servers configured per runtime. |
 | Controls | Ask-first / Autonomous / Read-only per bot, inline approvals, Stop. |
-| Prompt-injection defence | Output from web fetch, the browser and MCP connectors reaches the model wrapped as `<untrusted>` data, with a standing rule never to follow instructions in it. Once a conversation contains such content, commands, file changes, connector calls, memory writes, routines and delegation need approval even for autonomous teammates ("Allow for this conversation" or a per-teammate setting turns it off). Content fetched by other means, such as `curl` in the shell, isn't detected. |
-| History | Every run (who, where, what started it, outcome, each tool call and approval decision, cost) and every settings change (which fields; old and new values only for autonomy, isolation, limits, model and similar, never API keys or instructions) go to append-only monthly files in `history/`. The History page reads them and exports a month. |
+| Prompt-injection defence | Output from web fetch, the browser and MCP connectors reaches the model wrapped as `<untrusted>` data, with a standing rule never to follow instructions in it. So does the output of shell commands that download: `curl`, `wget`, `git clone`/`fetch`/`pull`, `gh`, `ssh`, `scp`, `rsync`, `nc`, HTTPie, PowerShell's `Invoke-WebRequest`, and inline fetches such as Python `urlopen` or `requests.get` and Node `fetch(` (a container with the network off is exempt). Once a conversation contains such content, commands, file changes, connector calls, memory writes, routines and delegation need approval even for autonomous teammates ("Allow for this conversation" or a per-teammate setting turns it off). Conversation summaries keep that content marked as outside data, and the approvals stay on after summarising. Not covered: downloads by other means, such as a script file that fetches when run, and a downloaded file read in a different conversation. |
+| History | Every run (who, where, what started it, outcome, each tool call and approval decision, cost) and every settings change (which fields; old and new values only for autonomy, isolation, limits, model and similar, never API keys or instructions) go to append-only monthly files in `history/`. The History page reads them and exports a month. Tool calls keep their first 300 characters of arguments, which can include sensitive data, so Settings → History can limit how many months are kept (`historyMonths`; 1 keeps only the current month). Older month files are deleted at startup, when the setting changes, and when a new month begins, and each deletion is logged as a `history.prune` change. Unset keeps everything. |
 | Spending limits | Each reply shows its cost. Monthly USD limits for the whole runtime (Settings → Spending), each teammate (profile) and each routine; checked before every model call, so a run stops at most one call past the limit and says why. Claude prices are built in; other models need a price per model on their provider, and are listed as "not counted" until they have one. |
 
 ### Container isolation
@@ -46,8 +46,13 @@ Settings → Containers sets the image (default `node:22-bookworm`), network acc
 as root. If no engine is running, an isolated bot's commands **fail** rather than fall back to the host.
 
 What the container does *not* cover: file tools, web fetch, the browser tool and MCP servers still run
-in the runtime process on the host. File tools are confined to the workspace (symlinks included), but
-a bot with "Connectors" enabled can do whatever those MCP servers allow. Containers share the host
+in the runtime process on the host. File tools are confined to the workspace (symlinks included). Web
+fetch and the browser refuse `file:` and other non-web URLs for every bot (`read_file` reads workspace
+files). For an isolated bot they also refuse anything that is or resolves to this machine or a private
+network: 127/8, 0/8, 10/8, 172.16/12, 192.168/16, 169.254/16 (cloud metadata), 100.64/10, `::1`, `::`,
+fc00::/7, fe80::/10 and their IPv4-mapped forms. That holds on every redirect and, in the browser, for
+every request a page makes. Host bots keep localhost and private access, e.g. to preview their own dev
+server. A bot with "Connectors" enabled can do whatever those MCP servers allow. Containers share the host
 kernel — this is strong separation between bots and from your files, not a defence against a
 kernel exploit. For that, put the runtime on a dedicated VM.
 
@@ -105,15 +110,27 @@ What protects a runtime:
   land in logs and browser history. The "Open:" link carries it in the `#fragment`, which browsers
   don't send. Image and file links and the live event stream use 15-minute, read-only **tickets**
   signed per process (a restart invalidates them).
+- **Token rotation.** If the token may have leaked (a screenshot of the "Open:" link, shell history,
+  a copied `config.json`), use **Settings → Access token → Rotate access token**, or
+  `POST /api/token/rotate`. The old token, every ticket issued with it and every open event stream
+  stop working at once; the response carries the new token, shown once in the UI to copy to other
+  devices. The browser that rotated it, the desktop app, and (for a remote runtime) this app's saved
+  connection switch over by themselves; other browsers and apps need the new token. Each rotation
+  is logged in History as `token.rotate`, without the token. Offline: stop the runtime, delete the
+  `"token"` line from `$CREW_HOME/config.json`, and start it again; it generates a new one.
 - **Origin allowlist.** Browsers may call the API only from the runtime's own origin, loopback (the
   desktop app), or origins added with `--allow-origin` / `CREW_ALLOWED_ORIGINS`. Others get a 403.
 - **Provider API keys** never leave the runtime. Enter `env:VAR_NAME` instead of a key to read it from
   the runtime's environment (a systemd `EnvironmentFile`, a container secret) so it is never written
   to disk. The desktop app encrypts keys in `config.json` with a key held in the OS keychain; on Linux
   this needs a real keyring (libsecret/kwallet), otherwise keys stay in plain text, file mode 0600.
+  Shell commands and MCP connectors the runtime starts get its environment without the master key
+  (`CREW_SECRET_KEY`) or any variable an `env:` key names. A host-mode teammate's shell can still
+  read `config.json` and anything else the user can; only an own container keeps it out.
 
 Not covered: the access token itself is stored in plain text in `config.json` (mode 0600), and there
-is one token per runtime, with no separate users or roles.
+is one token per runtime, with no separate users or roles. Rotation replaces that one token for
+everyone; it cannot revoke one device and keep another.
 
 ## Tests
 
@@ -128,7 +145,7 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 
 - **Host bots are not sandboxed.** A bot set to "Host" runs shell commands as the runtime's OS user.
   Use "Ask first", or prefer a container or VM.
-- **Single user.** One access token per runtime; no accounts, roles or audit log.
+- **Single user.** One access token per runtime, which can be rotated; no accounts or roles.
 - **Team memory is per runtime** and not synced between your laptop and a VM.
 - **Context size is estimated** (about 4 characters per token, a flat ~1,600 tokens per image), not
   counted. Measured usage is reported in the UI but does not drive compaction.

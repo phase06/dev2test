@@ -151,6 +151,52 @@ function RuntimeModal({ onAdd, onClose }: { onAdd: (c: Conn) => Promise<void>; o
   );
 }
 
+type Rotation = { step: 'confirm'; error?: string } | { step: 'busy' } | { step: 'done'; token: string; warning?: string };
+
+/** Rotate a runtime's access token: confirm, then show the new token once so other devices can be updated. */
+export function RotateTokenModal({ conn, name, onRotated, onClose }: { conn: Conn; name: string; onRotated: (token: string) => Promise<void>; onClose: () => void }) {
+  const [state, setState] = useState<Rotation>({ step: 'confirm' });
+  const [copied, setCopied] = useState(false);
+  const rotate = async () => {
+    setState({ step: 'busy' });
+    let token: string;
+    try {
+      token = (await new Client(conn).post<{ token: string }>('/api/token/rotate')).token;
+    } catch (e: any) {
+      return setState({ step: 'confirm', error: e.message });
+    }
+    try {
+      await onRotated(token);
+      setState({ step: 'done', token });
+    } catch (e: any) {
+      setState({ step: 'done', token, warning: `The token was rotated, but this app could not save it (${e.message}). Copy it and reconnect.` });
+    }
+  };
+  if (state.step === 'done')
+    return (
+      <Modal title="New access token" onClose={onClose}>
+        <p className="lede">The new token for “{name}”, shown only this once. Copy it now to update other browsers, devices and apps connected to this runtime. This app already uses it.</p>
+        <div className="token-row">
+          <input readOnly value={state.token} aria-label="New access token" onFocus={(e) => e.target.select()} />
+          <button className="btn" onClick={() => navigator.clipboard.writeText(state.token).then(() => setCopied(true), () => setCopied(false))}>{copied ? 'Copied' : 'Copy'}</button>
+        </div>
+        {state.warning && <div className="note error">{state.warning}</div>}
+        <footer className="page-foot"><button className="btn primary" onClick={onClose}>Done</button></footer>
+      </Modal>
+    );
+  return (
+    <Modal title="Rotate access token" onClose={onClose}>
+      <p className="lede">The current token for “{name}” stops working right away, along with its file links and live connections. Other browsers and connected apps that use it will need the new token.</p>
+      <p className="lede">{conn.id === 'home' ? 'This app switches to the new token by itself.' : `This app saves the new token in its connection to “${name}”.`}</p>
+      {state.step === 'confirm' && state.error && <div className="note error">{state.error}</div>}
+      <footer className="page-foot">
+        <button className="btn primary" disabled={state.step === 'busy'} onClick={rotate}>{state.step === 'busy' ? 'Rotating…' : 'Rotate token'}</button>
+        <button className="btn" onClick={onClose}>Cancel</button>
+      </footer>
+    </Modal>
+  );
+}
+
 function Appearance() {
   const [pref, setPref, mode] = useTheme();
   return (
@@ -176,7 +222,7 @@ function Appearance() {
   );
 }
 
-export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; remotes: Conn[]; saveRemotes: (l: Conn[]) => Promise<void>; homeId: string }) {
+export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { rt: Runtime; remotes: Conn[]; saveRemotes: (l: Conn[]) => Promise<void>; homeId: string; onRotateToken: () => void }) {
   const [editing, setEditing] = useState<Provider | null | 'new'>(null);
   const [adding, setAdding] = useState(false);
   const [mcp, setMcp] = useState<McpServerCfg[]>(rt.config?.mcpServers ?? []);
@@ -188,6 +234,8 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
   const [budgetNote, setBudgetNote] = useState('');
   const [limit, setLimit] = useState(String(rt.config?.monthlyLimit ?? ''));
   const [limitNote, setLimitNote] = useState('');
+  const [keep, setKeep] = useState(String(rt.config?.historyMonths ?? ''));
+  const [keepNote, setKeepNote] = useState('');
   useEffect(() => {
     setMcp(rt.config?.mcpServers ?? []);
     setName(rt.info?.name ?? '');
@@ -200,6 +248,13 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
     if (!confirm(`Remove provider ${p.name}?`)) return;
     await rt.client.put('/api/config', { providers: rt.config!.providers.filter((x) => x.id !== p.id) });
     await rt.reload();
+  };
+  const keepValid = keep === '' || (Number.isInteger(Number(keep)) && Number(keep) >= 0);
+  const saveKeep = () => {
+    const n = Number(keep);
+    const shrinks = n > 0 && (!rt.config!.historyMonths || rt.config!.historyMonths > n);
+    if (shrinks && !confirm(`Delete run history older than ${n} month${n > 1 ? 's' : ''} now? This can't be undone.`)) return;
+    rt.client.put('/api/config', { historyMonths: n }).then(() => (setKeepNote('Saved.'), rt.reload()), (e) => setKeepNote(e.message));
   };
   const saveMcp = async () => {
     setMcpNote('Starting servers…');
@@ -253,6 +308,12 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
       </section>
 
       <section>
+        <h3>Access token</h3>
+        <p className="lede">Anyone with the token for “{rt.info?.name}” can use it. If it may have leaked (a screenshot of the “Open:” link, shell history, a copied config file), rotate it. There is one token per runtime, with no separate users or roles.</p>
+        <div className="page-foot"><button className="btn sm" onClick={onRotateToken}>Rotate access token</button></div>
+      </section>
+
+      <section>
         <h3>Spending</h3>
         <p className="lede">
           This month on “{rt.info?.name}”: <strong>{usd(rt.spend?.total ?? 0)}</strong>
@@ -287,6 +348,20 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
         <div className="page-foot">
           <button className="btn sm primary" disabled={Number(budget) < 1000} onClick={() => rt.client.put('/api/config', { contextTokens: Number(budget) }).then(() => (setBudgetNote('Saved.'), rt.reload()), (e) => setBudgetNote(e.message))}>Save context budget</button>
           <small>{budgetNote}</small>
+        </div>
+      </section>
+
+      <section>
+        <h3>History</h3>
+        <p className="lede">Every run and settings change is logged in monthly files on this runtime, including the start of each tool call's arguments, which can hold sensitive data. Months outside this window are deleted.</p>
+        <div className="grid2">
+          <Field label="Keep run history for N months" hint="Empty keeps everything. 1 keeps only the current month.">
+            <input type="number" min={0} step={1} value={keep} placeholder="Everything" onChange={(e) => setKeep(e.target.value)} />
+          </Field>
+        </div>
+        <div className="page-foot">
+          <button className="btn sm primary" disabled={!keepValid} onClick={saveKeep}>Save history retention</button>
+          <small>{keepNote}</small>
         </div>
       </section>
 

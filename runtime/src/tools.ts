@@ -2,11 +2,16 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Agent } from 'undici';
 import type { Bot, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
-import { db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
+import { childEnv, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
 import { mcpClients } from './mcp';
+import { usingEnvProxy } from './proxy';
+import { Blocked, checkDestination, privateRefusal, publicLookup, publicOnly, startPublicProxy, webUrl } from './reach';
 
 export interface ToolCtx {
   bot: Bot;
@@ -20,8 +25,8 @@ export interface Tool {
   def: ToolDef;
   /** Risky tools need approval under the "ask" policy and are removed under "readonly". */
   risky?: boolean;
-  /** Output comes from outside (web, browser, connectors) and may carry injected instructions. */
-  untrusted?: boolean;
+  /** Output comes from outside (web, browser, connectors) and may carry injected instructions. Decided per call when a function. */
+  untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
   run: (args: any, ctx: ToolCtx) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
@@ -102,7 +107,7 @@ async function runShell(command: string, ctx: ToolCtx, timeoutSec: number): Prom
   const win = process.platform === 'win32';
   const child = spawn(win ? 'powershell.exe' : 'bash', win ? ['-NoProfile', '-Command', command] : ['-lc', command], {
     cwd: ctx.ws,
-    env: { ...process.env, CREW_BOT: ctx.bot.name },
+    env: { ...childEnv(), CREW_BOT: ctx.bot.name },
     detached: !win,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -128,10 +133,22 @@ function htmlToText(html: string) {
 
 // --- Browser (optional: needs the `playwright` package on the runtime host) ---
 let browserP: Promise<any> | undefined;
-const pages = new Map<string, any>();
-async function pageFor(botId: string) {
-  let page = pages.get(botId);
-  if (page && !page.isClosed()) return page;
+/** A teammate's browser page. A container teammate's connects through a proxy that reaches public addresses only and lists what it refused. */
+interface Tab {
+  page: any;
+  publicOnly: boolean;
+  blocked: string[];
+  proxy?: Server;
+}
+const tabs = new Map<string, Tab>();
+async function tabFor(bot: Bot): Promise<Tab> {
+  const tab = tabs.get(bot.id);
+  if (tab && !tab.page.isClosed() && tab.publicOnly === publicOnly(bot)) return tab;
+  if (tab) {
+    // Closed, or the teammate's isolation changed: the old page and proxy must not keep the old reach.
+    await tab.page.context().close().catch(() => {});
+    tab.proxy?.close();
+  }
   browserP ??= (async () => {
     let pw: any;
     try {
@@ -143,17 +160,36 @@ async function pageFor(botId: string) {
   })();
   browserP.catch(() => (browserP = undefined));
   const browser = await browserP;
-  page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
-  pages.set(botId, page);
-  return page;
+  const blocked: string[] = [];
+  const proxy = publicOnly(bot) ? await startPublicProxy((target) => blocked.push(target)) : undefined;
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    ...(proxy && { proxy: { server: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}` } }),
+  });
+  const next: Tab = { page: await context.newPage(), publicOnly: publicOnly(bot), blocked, proxy };
+  tabs.set(bot.id, next);
+  return next;
 }
 export async function closeBrowser() {
   const b = await browserP?.catch(() => null);
   await b?.close().catch(() => {});
 }
 
+/** Shell commands that reach the network: their output is outside content. */
+const FETCH_COMMANDS = ['curl', 'wget', 'git clone', 'git fetch', 'git pull', 'git ls-remote', 'git submodule', 'gh', 'http', 'https', 'xh', 'aria2c', 'lynx', 'w3m', 'nc', 'ncat', 'netcat', 'ssh', 'scp', 'sftp', 'rsync', 'ftp', 'Invoke-WebRequest', 'iwr', 'Invoke-RestMethod', 'irm'];
+/** Fetches from inside a script, e.g. `python -c` or `node -e`, matched anywhere in the command. */
+const FETCH_CALLS = ['urlopen', 'requests\\.(?:get|post)\\b', 'fetch\\(', 'https?\\.get\\('];
+const FETCH_RE = new RegExp(
+  `(?:^|[|;&\`({"']|\\$\\()\\s*(?:(?:sudo|xargs|env|nohup|time|command|exec|timeout(?:\\s+[\\d.]+[smhd]?)?|\\w+=\\S*)\\s+(?:-\\S+\\s+)*)*(?:\\S*/)?(?:${FETCH_COMMANDS.map((w) => w.replace(' ', '\\s+')).join('|')})(?:\\.exe)?(?![\\w.:/-])` +
+    `|\\b(?:${FETCH_CALLS.join('|')})`,
+  'im',
+);
+export const fetchesRemote = (command: string) => FETCH_RE.test(command);
+
 const shell: Tool = {
   risky: true,
+  // A container with the network off cannot fetch anything.
+  untrusted: (a, ctx) => !(ctx.bot.isolation === 'container' && !db.config.sandbox.network) && fetchesRemote(String(a.command)),
   def: {
     name: 'shell',
     description:
@@ -281,6 +317,9 @@ const saveRoutine: Tool = {
   },
 };
 
+/** Connections for container teammates' web_fetch: a name is checked on the addresses actually dialled. */
+const publicAgent = new Agent({ connect: { lookup: publicLookup } });
+
 const webFetch: Tool = {
   untrusted: true,
   def: {
@@ -289,14 +328,26 @@ const webFetch: Tool = {
     parameters: obj({ url: str('http(s) URL.') }, ['url']),
   },
   run: async (a, ctx) => {
-    const r = await fetch(String(a.url), {
-      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30000)]),
-      headers: { 'user-agent': 'Mozilla/5.0 (compatible; CrewBot/0.1)' },
-      redirect: 'follow',
-    });
-    const body = await r.text();
-    const text = /html/i.test(r.headers.get('content-type') || '') ? htmlToText(body) : body;
-    return clip(`HTTP ${r.status}\n\n${text}`);
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(30000)]);
+    // Behind an env proxy the proxy resolves and connects, so a name could still be rebound after checkDestination.
+    const dispatcher = publicOnly(ctx.bot) && !usingEnvProxy ? publicAgent : undefined;
+    let url = await checkDestination(String(a.url), ctx.bot);
+    // Redirects are followed here, so each hop is checked like the first URL.
+    for (let hops = 0; ; hops++) {
+      const r = await fetch(url, { signal, headers: { 'user-agent': 'Mozilla/5.0 (compatible; CrewBot/0.1)' }, redirect: 'manual', dispatcher } as RequestInit).catch((e) => {
+        throw e?.cause instanceof Blocked ? privateRefusal(url.href) : e;
+      });
+      const location = r.status >= 300 && r.status < 400 && r.headers.get('location');
+      if (location) {
+        await r.body?.cancel();
+        if (hops === 10) throw new Error(`Too many redirects from ${a.url}`);
+        url = await checkDestination(new URL(location, url).href, ctx.bot);
+        continue;
+      }
+      const body = await r.text();
+      const text = /html/i.test(r.headers.get('content-type') || '') ? htmlToText(body) : body;
+      return clip(`HTTP ${r.status}\n\n${text}`);
+    }
   },
 };
 
@@ -318,37 +369,51 @@ const browser: Tool = {
     ),
   },
   run: async (a, ctx) => {
-    const page = await pageFor(ctx.bot.id);
-    const summary = async () => `${await page.title()} — ${page.url()}\n\n${clip(await page.innerText('body').catch(() => ''), 6000)}`;
-    switch (a.action) {
-      case 'goto':
-        await page.goto(String(a.url), { waitUntil: 'domcontentloaded', timeout: 45000 });
-        return summary();
-      case 'text':
-        return summary();
-      case 'click':
-        await page.click(String(a.selector), { timeout: 15000 });
-        await page.waitForLoadState('domcontentloaded').catch(() => {});
-        return summary();
-      case 'type':
-        await page.fill(String(a.selector), String(a.text ?? ''), { timeout: 15000 });
-        if (a.submit) {
-          await page.press(String(a.selector), 'Enter');
-          await page.waitForLoadState('domcontentloaded').catch(() => {});
-        }
-        return summary();
-      case 'screenshot': {
-        const rel = `screenshots/shot-${Date.now()}.png`;
-        const file = inWs(ctx.ws, rel);
-        await fs.mkdir(path.dirname(file), { recursive: true });
-        await page.screenshot({ path: file });
-        return { text: `Saved screenshot to ${rel}`, images: [rel] };
-      }
-      default:
-        throw new Error(`Unknown browser action: ${a.action}`);
-    }
+    if (a.action === 'goto') webUrl(String(a.url));
+    const tab = await tabFor(ctx.bot);
+    if (a.action === 'goto') tab.blocked.length = 0;
+    const outcome = await browse(tab.page, a, ctx).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    );
+    // A request the proxy refused fails the call, even when the page around it loaded.
+    const blocked = tab.blocked.splice(0);
+    if (blocked.length) throw new Blocked(privateRefusal(blocked[0]).message + (blocked.length > 1 ? ` So were ${blocked.length - 1} other requests.` : ''));
+    if ('error' in outcome) throw outcome.error;
+    return outcome.value;
   },
 };
+
+async function browse(page: any, a: any, ctx: ToolCtx): Promise<string | ToolOutput> {
+  const summary = async () => `${await page.title()} — ${page.url()}\n\n${clip(await page.innerText('body').catch(() => ''), 6000)}`;
+  switch (a.action) {
+    case 'goto':
+      await page.goto(String(a.url), { waitUntil: 'domcontentloaded', timeout: 45000 });
+      return summary();
+    case 'text':
+      return summary();
+    case 'click':
+      await page.click(String(a.selector), { timeout: 15000 });
+      await page.waitForLoadState('domcontentloaded').catch(() => {});
+      return summary();
+    case 'type':
+      await page.fill(String(a.selector), String(a.text ?? ''), { timeout: 15000 });
+      if (a.submit) {
+        await page.press(String(a.selector), 'Enter');
+        await page.waitForLoadState('domcontentloaded').catch(() => {});
+      }
+      return summary();
+    case 'screenshot': {
+      const rel = `screenshots/shot-${Date.now()}.png`;
+      const file = inWs(ctx.ws, rel);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await page.screenshot({ path: file });
+      return { text: `Saved screenshot to ${rel}`, images: [rel] };
+    }
+    default:
+      throw new Error(`Unknown browser action: ${a.action}`);
+  }
+}
 
 const askTeammate: Tool = {
   def: {

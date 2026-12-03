@@ -44,24 +44,60 @@ Last reviewed: 2026-12-03.
 - [ ] Delete the fully merged branches on GitHub: `eval-solo-tasks`, `hardening`,
       `harness-caching-images-compaction`, `spending-limits` (Claude sessions can't delete branches;
       do it from the branches page or locally).
-- [ ] Check "Automatically delete head branches" in repo settings (the PR #7 branch disappeared
-      after merging, so it may already be on).
-- [ ] Consider requiring the `ci` check before merging (branch protection on main).
+- [x] "Automatically delete head branches" is on (head branches of PR #7 and #8 vanished on merge).
+- [ ] Consider requiring the CI check (job name `test`) before merging (branch protection on main).
 
 ## Next up (proposed 2026-11-23)
 
 - [x] Spending limits: runtime, teammate and routine monthly limits; cost per reply (branch `spending-limits`).
 - [x] Harden remote runtimes: tickets instead of the token in URLs, origin allowlist, built-in TLS
       and no plain HTTP off loopback, `env:` key references, keys encrypted at rest on desktop.
-- [ ] Remaining: the runtime access token is plain text in config.json; one token, no users/roles;
-      no token rotation command.
+- [x] Token rotation: Settings → Access token or `POST /api/token/rotate` (new token, new ticket key,
+      open event streams closed, logged); offline, delete `token` from config.json and restart.
+- [ ] Declined for now (2026-12-03): hashing the token at rest (config.json is 0600 beside the data it
+      guards, and the desktop and `--token` need the plain value); users and roles (multi-user product
+      feature, not hardening). Rotation can't revoke one device and keep another.
 - [x] Prompt-injection defence: untrusted wrapping of web/browser/connector output, and approval for
       acting after it (per conversation; per-teammate setting).
-- [ ] Remaining: content fetched via the shell (curl, git clone) or read from downloaded files isn't
-      marked untrusted; a summary of untrusted content loses the wrapper; unattended routines that read
-      the web will wait for approval unless the check is turned off for that teammate.
+- [x] Shell commands that download (curl, wget, git clone/fetch/pull, gh, ssh, HTTPie, inline
+      urlopen/requests/fetch, ...) are untrusted; summarisers see untrusted results, and teammates' replies
+      once the conversation holds outside content, wrapped, and never record their instructions as goals.
+- [ ] Remaining: downloads the command table misses (a script that fetches when run, `git -C x pull`);
+      a downloaded file read in a different conversation. Fix options (2026-12-03): route container
+      traffic through a runtime proxy and taint on any request (complete for containers; partial on the
+      host via proxy env vars); remember which workspace files a download wrote and taint reading them.
+- [ ] Unattended routines that read the web wait for approval (kept: auto-deny breaks the routine,
+      auto-allow is the hole). Nobody sees the request until they open the app: consider a desktop
+      notification for pending approvals.
 - [x] Run history and settings change log (append-only monthly JSONL, History page, export).
-- [ ] Remaining: no retention policy (files grow until deleted by hand); not tamper-evident (no hash chain or signing).
+- [x] Retention: Settings → History keeps N months (unset keeps all); pruned at start, on change and
+      at month rollover, each deletion logged.
+- [ ] Not tamper-evident. Declined for now: a hash chain stored beside the files can be recomputed by
+      anyone who can edit them; real tamper evidence means shipping records off the machine.
+
+## Container isolation (adversarial review, 2026-12-03)
+
+Verdict: one container per teammate is the right design. It costs ~1 MB and ~0.2 s once per
+teammate, and it was the only option that blocked every cross-teammate and host-secret attack.
+
+- [x] Container commands report real exit codes and wait for long commands (`setsid -w`).
+- [x] One network per teammate (no reaching another teammate's dev server).
+- [x] A settings change no longer kills commands running in the container.
+- [x] Shells and MCP connectors no longer get `CREW_SECRET_KEY` or `env:`-referenced keys.
+- [x] web_fetch and the browser refuse `file:` for everyone and, for container teammates, this machine
+      and private networks (checked at connect time, across redirects and every browser request).
+- [ ] A process planted in one conversation watches the same teammate's later conversations (the
+      container lives until the runtime stops). Option: restart the container at the start of each
+      conversation (~0.2 s), at the cost of background processes such as dev servers.
+- [ ] A clean shutdown leaves stopped containers; a crash leaves them running (unverified).
+- [ ] Container teammates still reach services the host exposes on 0.0.0.0 via the gateway (needs
+      firewall rules).
+- [ ] ~30 network-on container teammates per Docker host exhaust Docker's default address pools.
+- [ ] Turning the network off waits until the teammate's running commands finish.
+- [ ] "Network off" doesn't cover web_fetch and the browser (they run on the host); public sites stay
+      reachable. URL-check gaps: DNS rebinding through an env proxy, NAT64/6to4 and documentation
+      ranges, WebRTC from a page; the redirect test skips on machines without a public-range address.
+- [ ] Podman: the per-teammate network uses `isolate=true`, untested (no Podman here).
 
 ## Spending limits: known limits
 

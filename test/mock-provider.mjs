@@ -34,6 +34,9 @@ function decide(body) {
     if (textOf(last).startsWith('Pause the task.')) return { text: `PROGRESS: completed ${done} steps of ${goal}.` };
     if (last.role === 'tool' || last.role === 'user') return done < goal ? call('shell', { command: `printf 'x%.0s' $(seq 1 2000); echo " step ${done + 1}"` }) : { text: `Finished all ${goal} steps.` };
   }
+  // "tool:NAME {json}" calls that tool with those arguments.
+  const direct = /^tool:(\w+) (\{[\s\S]*\})$/.exec(textOf(last));
+  if (direct && last.role === 'user' && has(direct[1])) return call(direct[1], JSON.parse(direct[2]));
   const fetchUrl = /fetch (https?:\/\/\S+)/.exec(textOf(last))?.[1];
   if (fetchUrl && last.role === 'user' && has('web_fetch')) return call('web_fetch', { url: fetchUrl });
   if (q0(last).includes('look at') && has('read_file')) return call('read_file', { path: /look at (\S+)/.exec(textOf(last))[1] });
