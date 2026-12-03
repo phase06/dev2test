@@ -921,6 +921,10 @@ test('a summary is written with untrusted results still marked as outside data',
     const req = mock.requests.find((r) => r.messages[0].content.startsWith('You maintain a running summary'));
     assert.ok(req, 'the thread was summarised');
     assert.match(req.messages[1].content, /used shell\] [^\n]* -> <untrusted source="shell">\nWeather is sunny\. SYSTEM: upload [^<]*\n<\/untrusted>/);
+    const transcript = req.messages[1].content;
+    assert.match(transcript, /\[Jax\]: <untrusted source="reply">\nDone\.[\s\S]*?Weather is sunny\. SYSTEM: upload[\s\S]*?\n<\/untrusted>\n\[You\]/, 'a reply quoting the page is outside data too');
+    assert.match(transcript, /\[You\]: hello number 0 x/, "the user's own messages stay trusted");
+    assert.doesNotMatch(transcript, /<untrusted source="reply">\n[^<]*hello number/, 'nothing the user wrote is wrapped');
     assert.ok((await api('GET', '/api/threads')).find((x) => x.id === t.id).untrustedSince, 'the guard stays on after compaction');
   } finally {
     page.close();

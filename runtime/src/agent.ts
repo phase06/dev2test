@@ -250,8 +250,13 @@ async function compact(bot: Bot, thread: Thread, provider: Provider, signal: Abo
   }
   const chunk = live.slice(0, live.length - keep);
   if (!chunk.length) return;
+  // Once outside content is in the conversation, a teammate's reply may quote it, so replies from then
+  // on are outside data too. The user's own messages stay trusted, so their goals survive the summary.
+  const tainted = (m: Message) =>
+    m.author.type === 'bot' && !!thread.untrustedSince && (m.ts >= thread.untrustedSince || m.parts.some((p) => p.type === 'tool' && p.untrusted));
   const lines = chunk.flatMap((m) =>
     m.parts.map((p) => {
+      if (p.type === 'text' && tainted(m)) return `[${m.author.name}]: ${wrapUntrusted('reply', p.text.slice(0, 4000))}`;
       if (p.type !== 'tool') return `[${m.author.name}${p.type === 'note' ? ' (note)' : ''}]: ${p.text.slice(0, 4000)}`;
       const result = (p.result ?? '').slice(0, 400);
       return `[${m.author.name} used ${p.name}] ${p.args.slice(0, 400)} -> ${p.untrusted ? wrapUntrusted(p.name, result) : result}`;

@@ -60,11 +60,12 @@ Last reviewed: 2026-12-03.
 - [x] Prompt-injection defence: untrusted wrapping of web/browser/connector output, and approval for
       acting after it (per conversation; per-teammate setting).
 - [x] Shell commands that download (curl, wget, git clone/fetch/pull, gh, ssh, HTTPie, inline
-      urlopen/requests/fetch, ...) are untrusted; summarisers see untrusted results wrapped and are told
-      never to record their instructions as goals.
+      urlopen/requests/fetch, ...) are untrusted; summarisers see untrusted results, and teammates' replies
+      once the conversation holds outside content, wrapped, and never record their instructions as goals.
 - [ ] Remaining: downloads the command table misses (a script that fetches when run, `git -C x pull`);
-      a downloaded file read in a different conversation; a bot's own reply quoting untrusted content
-      reaches the summariser unwrapped.
+      a downloaded file read in a different conversation. Fix options (2026-12-03): route container
+      traffic through a runtime proxy and taint on any request (complete for containers; partial on the
+      host via proxy env vars); remember which workspace files a download wrote and taint reading them.
 - [ ] Unattended routines that read the web wait for approval (kept: auto-deny breaks the routine,
       auto-allow is the hole). Nobody sees the request until they open the app: consider a desktop
       notification for pending approvals.
