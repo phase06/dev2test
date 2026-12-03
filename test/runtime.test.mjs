@@ -3,6 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -431,6 +432,156 @@ test("a host teammate's shell and connectors don't get the master key or referen
     c2.kill();
     await exited;
     fs.rmSync(home2, { recursive: true, force: true });
+  }
+});
+
+// ---------- what web_fetch and the browser may open (they run on the host, outside any container) ----------
+const hasPlaywright = (() => {
+  try {
+    createRequire(import.meta.url).resolve('playwright');
+    return true;
+  } catch {
+    return false;
+  }
+})();
+/** An address of this machine outside the private ranges, standing in for a public server. */
+const publicLookingAddress = Object.values(os.networkInterfaces())
+  .flat()
+  .find((i) => i.family === 'IPv4' && !i.internal && !/^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(i.address))?.address;
+const BLOCKED = (url) => new RegExp(`^Error: Blocked: ${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} points at this machine or a private network, which container teammates can't reach\\.`);
+
+/** Have `bot` call `tool` with `args` in a new conversation; return the tool part. */
+async function useTool(bot, tool, args) {
+  const th = await api('POST', '/api/threads', { members: [bot.id] });
+  await api('POST', `/api/threads/${th.id}/messages`, { text: `tool:${tool} ${JSON.stringify(args)}` });
+  const reply = await until(async () => (await msgs(th.id)).find((m) => m.author.type === 'bot' && m.status !== 'streaming'), `${tool} reply`, 60000);
+  return reply.parts.find((p) => p.type === 'tool');
+}
+/** A server that records the paths it was asked for. */
+async function server(host, handler = (req, res) => res.end(`SERVED ${req.url}`)) {
+  const http = await import('node:http');
+  const s = http.createServer((req, res) => (s.hits.push(req.url), handler(req, res)));
+  s.hits = [];
+  await new Promise((r) => s.listen(0, host, r));
+  s.url = `http://${host}:${s.address().port}`;
+  return s;
+}
+const teammates = async () => {
+  const mk = (name, isolation) => api('POST', '/api/bots', { name, providerId: 'mock', model: 'mock-large', policy: 'ask', isolation, tools: { browser: true } });
+  return { box: await mk('Cora', 'container'), hostBot: await mk('Hank', 'host') };
+};
+const dismiss = (...bots) => Promise.all(bots.map((b) => api('DELETE', `/api/bots/${b.id}`)));
+
+test('the browser and web_fetch refuse file: and other non-web URLs for every teammate', async () => {
+  const { box, hostBot } = await teammates();
+  try {
+    for (const bot of [box, hostBot]) {
+      for (const url of [`file://${path.join(home, 'config.json')}`, 'FILE:///etc/hostname', 'view-source:file:///etc/hostname', 'chrome://version/']) {
+        const r = await useTool(bot, 'browser', { action: 'goto', url });
+        assert.equal(r.status, 'error', `${bot.name} ${url}`);
+        assert.match(r.result, /^Error: Blocked: .* is not a web address/, `${bot.name} ${url}`);
+      }
+      const r = await useTool(bot, 'web_fetch', { url: `file://${path.join(home, 'config.json')}` });
+      assert.equal(r.status, 'error');
+      assert.match(r.result, /^Error: Blocked: .* is not a web address/);
+    }
+  } finally {
+    await dismiss(box, hostBot);
+  }
+});
+
+test("web_fetch: a container teammate cannot reach this machine or a private network; a host teammate can", async () => {
+  const { box, hostBot } = await teammates();
+  const local = await server('127.0.0.1');
+  const port = local.address().port;
+  try {
+    for (const url of [
+      `${local.url}/a`,
+      `http://localhost:${port}/b`,
+      `http://[::ffff:127.0.0.1]:${port}/c`,
+      `http://2130706433:${port}/d`,
+      `http://[::1]:${port}/e`,
+      'http://169.254.169.254/latest/meta-data/',
+      'http://10.1.2.3/',
+      'http://192.168.0.1/',
+    ]) {
+      const r = await useTool(box, 'web_fetch', { url });
+      assert.equal(r.status, 'error', url);
+      assert.match(r.result, BLOCKED(new URL(url).href), url);
+    }
+    assert.deepEqual(local.hits, [], 'nothing reached the local server');
+    const ok = await useTool(hostBot, 'web_fetch', { url: `${local.url}/mine` });
+    assert.equal(ok.status, 'done');
+    assert.match(ok.result, /SERVED \/mine/);
+  } finally {
+    local.close();
+    await dismiss(box, hostBot);
+  }
+});
+
+test('a public address that redirects to this machine or to a file is refused, in web_fetch and the browser', { skip: !publicLookingAddress && 'this machine has no address outside the private ranges' }, async () => {
+  const { box, hostBot } = await teammates();
+  const local = await server('127.0.0.1');
+  const pub = await server(publicLookingAddress, (req, res) => {
+    res.writeHead(302, { location: req.url === '/to-file' ? `file://${path.join(home, 'config.json')}` : `${local.url}/secret` });
+    res.end();
+  });
+  try {
+    const r = await useTool(box, 'web_fetch', { url: `${pub.url}/to-local` });
+    assert.equal(r.status, 'error');
+    assert.match(r.result, BLOCKED(`${local.url}/secret`));
+    const f = await useTool(hostBot, 'web_fetch', { url: `${pub.url}/to-file` });
+    assert.equal(f.status, 'error');
+    assert.match(f.result, /^Error: Blocked: file:.* is not a web address/);
+    if (hasPlaywright) {
+      const b = await useTool(box, 'browser', { action: 'goto', url: `${pub.url}/to-local` });
+      assert.equal(b.status, 'error');
+      assert.match(b.result, BLOCKED(`${local.url}/secret`));
+      const bf = await useTool(hostBot, 'browser', { action: 'goto', url: `${pub.url}/to-file` });
+      assert.doesNotMatch(bf.result, /"token"/, 'the host teammate does not end up reading the file');
+    }
+    assert.ok(pub.hits.length >= 2, 'the public server was reached');
+    assert.deepEqual(local.hits, [], 'nothing reached the local server');
+  } finally {
+    local.close();
+    pub.close();
+    await dismiss(box, hostBot);
+  }
+});
+
+test("browser: a container teammate cannot load pages, subresources, scripted requests or links on this machine; a host teammate can", { skip: !hasPlaywright && 'Playwright is not installed' }, async () => {
+  const { box, hostBot } = await teammates();
+  const local = await server('127.0.0.1', (req, res) => (res.writeHead(200, { 'content-type': 'text/html' }), res.end(`<p>LOCAL PAGE ${req.url}</p>`)));
+  const page = (html) => `data:text/html,${encodeURIComponent(html)}`;
+  try {
+    let r = await useTool(box, 'browser', { action: 'goto', url: `${local.url}/direct` });
+    assert.equal(r.status, 'error');
+    assert.match(r.result, BLOCKED(`${local.url}/direct`));
+    r = await useTool(box, 'browser', { action: 'goto', url: `http://localhost:${local.address().port}/by-name` });
+    assert.equal(r.status, 'error');
+    assert.match(r.result, BLOCKED(`http://localhost:${local.address().port}/by-name`));
+
+    // A synchronous request finishes before the page is ready, so this goto is what reports it.
+    r = await useTool(box, 'browser', { action: 'goto', url: page(`<script>const x = new XMLHttpRequest(); x.open('GET', '${local.url}/xhr', false); try { x.send() } catch {}</script><p>hi</p>`) });
+    assert.equal(r.status, 'error');
+    assert.match(r.result, BLOCKED(`${local.url}/xhr`));
+
+    r = await useTool(box, 'browser', { action: 'goto', url: page(`<a href="${local.url}/link">go</a>`) });
+    assert.equal(r.status, 'done');
+    r = await useTool(box, 'browser', { action: 'click', selector: 'a' });
+    assert.equal(r.status, 'error');
+    assert.match(r.result, BLOCKED(`${local.url}/link`));
+
+    await useTool(box, 'browser', { action: 'goto', url: page(`<img src="${local.url}/pixel.png"><p>hi</p>`) });
+    await sleep(500);
+    assert.deepEqual(local.hits, [], 'nothing reached the local server');
+
+    r = await useTool(hostBot, 'browser', { action: 'goto', url: `${local.url}/mine` });
+    assert.equal(r.status, 'done');
+    assert.match(r.result, /LOCAL PAGE \/mine/);
+  } finally {
+    local.close();
+    await dismiss(box, hostBot);
   }
 });
 

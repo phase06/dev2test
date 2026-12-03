@@ -46,8 +46,13 @@ Settings → Containers sets the image (default `node:22-bookworm`), network acc
 as root. If no engine is running, an isolated bot's commands **fail** rather than fall back to the host.
 
 What the container does *not* cover: file tools, web fetch, the browser tool and MCP servers still run
-in the runtime process on the host. File tools are confined to the workspace (symlinks included), but
-a bot with "Connectors" enabled can do whatever those MCP servers allow. Containers share the host
+in the runtime process on the host. File tools are confined to the workspace (symlinks included). Web
+fetch and the browser refuse `file:` and other non-web URLs for every bot (`read_file` reads workspace
+files). For an isolated bot they also refuse anything that is or resolves to this machine or a private
+network: 127/8, 0/8, 10/8, 172.16/12, 192.168/16, 169.254/16 (cloud metadata), 100.64/10, `::1`, `::`,
+fc00::/7, fe80::/10 and their IPv4-mapped forms. That holds on every redirect and, in the browser, for
+every request a page makes. Host bots keep localhost and private access, e.g. to preview their own dev
+server. A bot with "Connectors" enabled can do whatever those MCP servers allow. Containers share the host
 kernel — this is strong separation between bots and from your files, not a defence against a
 kernel exploit. For that, put the runtime on a dedicated VM.
 
