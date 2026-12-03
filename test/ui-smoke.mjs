@@ -117,8 +117,9 @@ try {
 
   // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.
   const expectTheme = async (theme, bg, when) => {
-    const got = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor]);
-    if (got[0] !== theme || got[1] !== bg) errors.push(`${when}: expected ${theme} on ${bg}, got ${got.join(' on ')}`);
+    const got = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, document.querySelector('.side-nav svg')?.getAttribute('viewBox')]);
+    const icons = theme === 'pixel' ? '0 0 16 16' : '0 0 24 24';
+    if (got[0] !== theme || got[1] !== bg || got[2] !== icons) errors.push(`${when}: expected ${theme} on ${bg} with ${icons} icons, got ${got.join(' / ')}`);
   };
   const openGroupChat = async () => {
     await page.getByRole('button', { name: /^Q3 launch/ }).click();

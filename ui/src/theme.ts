@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 
 export const THEMES = [
   { id: 'crew', name: 'Crew', note: 'Warm paper and rounded corners. The default.' },
@@ -16,6 +16,7 @@ export type ThemePref = { theme: ThemeId; mode: Mode };
 const KEY = 'crew.theme';
 const dark = matchMedia('(prefers-color-scheme: dark)');
 let applied: ThemePref = { theme: 'crew', mode: 'system' };
+const listeners = new Set<() => void>();
 
 export function readPref(): ThemePref {
   let raw: any = null;
@@ -32,7 +33,13 @@ export function applyTheme(pref: ThemePref) {
   applied = pref;
   document.documentElement.dataset.theme = pref.theme;
   document.documentElement.dataset.mode = resolveMode(pref.mode);
+  listeners.forEach((l) => l());
 }
+const onApply = (cb: () => void) => {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+};
+export const useThemeId = () => useSyncExternalStore(onApply, () => applied.theme);
 dark.addEventListener('change', () => applyTheme(applied));
 const onSystemChange = (cb: () => void) => {
   dark.addEventListener('change', cb);
@@ -40,12 +47,11 @@ const onSystemChange = (cb: () => void) => {
 };
 
 export function useTheme() {
-  const [pref, setPref] = useState(readPref);
+  const pref = useSyncExternalStore(onApply, () => applied);
   const systemDark = useSyncExternalStore(onSystemChange, () => dark.matches);
   const set = (next: ThemePref) => {
     try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* private mode */ }
     applyTheme(next);
-    setPref(next);
   };
   return [pref, set, resolveMode(pref.mode, systemDark)] as const;
 }
