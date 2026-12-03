@@ -1,9 +1,9 @@
 # TODO
 
 Open work, roughly in priority order. Update this file as items close.
-Last reviewed: 2026-11-20.
+Last reviewed: 2026-12-03.
 
-## Blocking the paid eval baseline (branch `eval-solo-tasks`)
+## Blocking the paid eval baseline (`eval/`, on main)
 
 - [x] Keep Claude thinking blocks across tool calls (raw blocks replayed verbatim, `drop_block`).
 - [x] Effort per teammate; refusal handling; server-side fallbacks on the Claude API.
@@ -19,7 +19,8 @@ Last reviewed: 2026-11-20.
 - [ ] **Docker running** in the session for container-isolated cases (it stops when the session restarts).
 - [ ] **Grading sign-off.** Pilot a few cases, user reviews the judge's grades in `report.html`.
 - [ ] **Cost estimate from the pilot**, user go-ahead, then the full baseline run.
-- [ ] Open a PR for `eval-solo-tasks` and merge.
+- [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
+- [ ] **Seed tasks are the bottleneck**: nothing after "Approve the runner" can start without them.
 
 ## Revisit later
 
@@ -38,9 +39,14 @@ Last reviewed: 2026-11-20.
 
 ## Repo housekeeping
 
-- [ ] Delete the merged branch `harness-caching-images-compaction` on GitHub (this session's
-      GitHub access refuses branch deletion; do it from the PR page or locally).
-- [ ] Consider enabling "Automatically delete head branches" in repo settings.
+- [x] CI on pull requests and pushes to main (`.github/workflows/ci.yml`): typecheck, build,
+      runtime tests, eval case validation, UI and desktop smoke tests.
+- [ ] Delete the fully merged branches on GitHub: `eval-solo-tasks`, `hardening`,
+      `harness-caching-images-compaction`, `spending-limits` (Claude sessions can't delete branches;
+      do it from the branches page or locally).
+- [ ] Check "Automatically delete head branches" in repo settings (the PR #7 branch disappeared
+      after merging, so it may already be on).
+- [ ] Consider requiring the `ci` check before merging (branch protection on main).
 
 ## Next up (proposed 2026-11-23)
 
@@ -82,7 +88,10 @@ Last reviewed: 2026-11-20.
 
 ## Untested
 
-- [ ] Installers (`npm run dist`), Podman, the default container image `node:22-bookworm`,
+- [x] Installers: `installers.yml` built and launched the Linux, Windows and macOS apps (run of
+      2026-12-02, commit 3eefef1); the Linux unpacked build of the later theme/avatar work passed
+      `test/package-smoke.mjs` locally. Still unchecked: installing the AppImage/NSIS/DMG by hand.
+- [ ] Podman, the default container image `node:22-bookworm`,
       non-root container mode, `deploy/Dockerfile`, `deploy/crew-runtime.service`.
 - [ ] Browser tool with real Playwright; cron scheduler firing on its own.
 - [ ] Everything against a real model provider (all tests use scripted mocks).
