@@ -80,10 +80,27 @@ try {
 
   await addBot('Reviewer', 'Autonomous');
   // Delegation from a DM.
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('delegate this to Rex');
   await page.getByText('Ask Rex').waitFor();
   await page.getByText(/Done\. Result:\s*It is 4\./).waitFor();
+
+  // Robot avatars: Randomize changes the robot, keeps the color, and is saved on the runtime.
+  const adaBot = async () => (await (await fetch(`${local.url}/api/bots`, { headers: { authorization: `Bearer ${local.token}` } })).json()).find((b) => b.name === 'Ada');
+  const adaBefore = await adaBot();
+  await page.locator('.chat-head .member').first().click();
+  const look = () => page.locator('.page-head .avatar.robot').innerHTML();
+  const oldLook = await look();
+  for (let i = 0; i < 3 && (await look()) === oldLook; i++) await page.getByRole('button', { name: 'Randomize avatar' }).click();
+  if ((await look()) === oldLook) errors.push('Randomize avatar did not change the robot');
+  await page.locator('.page').evaluate((el) => el.scrollTo(0, 0));
+  await shot('robot-avatars');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByText('Saved.').waitFor();
+  const adaAfter = await adaBot();
+  if (!adaAfter.avatar || adaAfter.avatar === adaBefore.avatar || adaAfter.color !== adaBefore.color)
+    errors.push(`randomize saved ${JSON.stringify({ before: [adaBefore.avatar, adaBefore.color], after: [adaAfter.avatar, adaAfter.color] })}`);
+  if ((await page.locator('.side .avatar.robot svg').count()) < 2) errors.push('sidebar teammates are not robots');
 
   // Group chat with an @mention handoff.
   await page.getByRole('button', { name: 'New group chat' }).click();
@@ -91,17 +108,68 @@ try {
   await page.getByRole('dialog').getByText('Ada').click();
   await page.getByRole('dialog').getByText('Rex').click();
   await page.getByRole('button', { name: 'Create' }).click();
-  await page.getByPlaceholder(/^Message the team/).waitFor();
+  const composer = page.getByPlaceholder(/^Message the team/);
+  await composer.waitFor();
+  await composer.click();
+  await page.keyboard.type('@r');
+  const picker = page.getByRole('listbox', { name: 'Teammates' });
+  await picker.getByRole('option', { name: /Rex/ }).waitFor();
+  if (await picker.getByRole('option', { name: /Ada/ }).count()) errors.push('mention menu for "@r" lists Ada');
+  await shot('mention-menu');
+  await page.keyboard.press('Enter');
+  await picker.waitFor({ state: 'hidden' });
+  if ((await composer.inputValue()) !== '@Rex ') errors.push(`mention insert gave ${JSON.stringify(await composer.inputValue())}`);
+  await page.keyboard.type('@');
+  await picker.waitFor();
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+  await page.keyboard.type('a');
+  await picker.getByRole('option', { name: /Ada/ }).waitFor();
+  await page.getByRole('heading', { name: 'Q3 launch' }).click();
+  await picker.waitFor({ state: 'hidden' });
+  await composer.fill('');
   await send('Team, time for a handoff on the launch plan');
   await page.getByText(/looks good/).waitFor();
   await shot('group-chat');
+
+  // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.
+  const expectTheme = async (theme, bg, when) => {
+    const got = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, document.querySelector('.side-nav svg')?.getAttribute('viewBox')]);
+    const icons = theme === 'pixel' ? '0 0 16 16' : '0 0 24 24';
+    if (got[0] !== theme || got[1] !== bg || got[2] !== icons) errors.push(`${when}: expected ${theme} on ${bg} with ${icons} icons, got ${got.join(' / ')}`);
+  };
+  const openGroupChat = async () => {
+    await page.getByRole('button', { name: /^Q3 launch/ }).click();
+    await page.getByText(/looks good/).waitFor();
+  };
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByText('Agent Desktop', { exact: true }).click();
+  await page.getByRole('button', { name: 'Light', exact: true }).click();
+  await expectTheme('pixel', 'rgb(246, 245, 239)', 'Agent Desktop, Light');
+  await shot('pixel-settings-light');
+  await openGroupChat();
+  await shot('pixel-group-chat-light');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Dark', exact: true }).click();
+  await expectTheme('pixel', 'rgb(16, 18, 26)', 'Agent Desktop, Dark');
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Dark', exact: true, pressed: true }).waitFor();
+  await expectTheme('pixel', 'rgb(16, 18, 26)', 'after reload');
+  await shot('pixel-settings-dark');
+  await openGroupChat();
+  await shot('pixel-group-chat-dark');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByText('Crew', { exact: true }).click();
+  await page.getByRole('button', { name: 'System', exact: true }).click();
+  await expectTheme('crew', 'rgb(251, 250, 248)', 'back to Crew, System');
 
   // Images in tool results, and token usage on the reply.
   const bots = await (await fetch(`${local.url}/api/bots`, { headers: { authorization: `Bearer ${local.token}` } })).json();
   const adaId = bots.find((b) => b.name === 'Ada').id;
   fs.copyFileSync(new URL('../docs/team-memory.png', import.meta.url), path.join(tmp, 'my-laptop', 'workspaces', adaId, 'chart.png'));
   await page.getByRole('button', { name: 'Team', exact: true }).click();
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('look at chart.png');
   await page.getByText('I can see 1 image(s).').waitFor();
   await page.locator('img.shot').first().waitFor();
@@ -115,7 +183,7 @@ try {
   await page.getByRole('button', { name: 'Save team memory' }).click();
   await page.getByText('Saved', { exact: true }).waitFor();
   await shot('team-memory');
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('what do you recall?');
   await page.getByText(/We ship on Fridays/).waitFor();
 
@@ -150,7 +218,7 @@ try {
   await page.getByText(/Copied to build-vm/).waitFor();
   await page.locator('.rt-current').click();
   await page.locator('.rt-menu').getByText('build-vm').click();
-  await page.getByRole('button', { name: /^A Ada/ }).click();
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('run the build');
   await page.getByText(/hello-from-Ada/).first().waitFor(); // copied bots are autonomous: no approval on the VM
   await page.getByRole('button', { name: 'Team', exact: true }).click();

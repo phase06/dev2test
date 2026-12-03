@@ -1,5 +1,7 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { Bot, BotStatus } from './api';
+import { useThemeId } from './theme';
+import { Robot } from './robot';
 
 const PATHS: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
@@ -18,7 +20,40 @@ const PATHS: Record<string, string> = {
   list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
 };
 
+// Agent Desktop's 8×8 pixel set: plus, x, stop and play are its own icons; the rest are drawn on the same grid.
+const BITMAPS: Record<string, string[]> = {
+  plus: ['........', '...##...', '...##...', '.######.', '.######.', '...##...', '...##...', '........'],
+  x: ['........', '##....##', '.##..##.', '..####..', '..####..', '.##..##.', '##....##', '........'],
+  stop: ['........', '.######.', '.######.', '.######.', '.######.', '.######.', '.######.', '........'],
+  play: ['.#......', '.###....', '.#####..', '.######.', '.#####..', '.###....', '.#......', '........'],
+  send: ['....#...', '....##..', '....###.', '########', '########', '....###.', '....##..', '....#...'],
+  chevron: ['.##.....', '..##....', '...##...', '....##..', '...##...', '..##....', '.##.....', '........'],
+  trash: ['..####..', '########', '.#....#.', '.#....#.', '.#....#.', '.#....#.', '.######.', '........'],
+  clock: ['..####..', '.#....#.', '#..#...#', '#..#...#', '#..###.#', '#......#', '.#....#.', '..####..'],
+  users: ['.....##.', '.##..##.', '.##.....', '......##', '.####..#', '######.#', '######..', '........'],
+  gear: ['.....#..', '########', '.....#..', '..#.....', '########', '..#.....', '......#.', '########'],
+  server: ['########', '#.#....#', '########', '........', '########', '#.#....#', '########', '........'],
+  chat: ['########', '#......#', '#......#', '#......#', '########', '##......', '#.......', '........'],
+  link: ['........', '.##..##.', '#......#', '#.####.#', '#......#', '.##..##.', '........', '........'],
+  list: ['#.######', '........', '........', '#.######', '........', '........', '#.######', '........'],
+};
+const PIXEL_PATHS = Object.fromEntries(
+  Object.entries(BITMAPS).map(([name, rows]) => [
+    name,
+    rows.map((row, y) => [...row.matchAll(/#+/g)].map((m) => `M${m.index! * 2} ${y * 2}h${m[0].length * 2}v2h${-m[0].length * 2}z`).join('')).join(''),
+  ]),
+);
+
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; size?: number }) {
+  const pixel = useThemeId() === 'pixel' && PIXEL_PATHS[name];
+  if (pixel) {
+    const s = Math.max(16, Math.round(size / 16) * 16);
+    return (
+      <svg width={s} height={s} viewBox="0 0 16 16" fill="currentColor" shapeRendering="crispEdges" aria-hidden>
+        <path d={pixel} />
+      </svg>
+    );
+  }
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d={PATHS[name]} />
@@ -27,11 +62,22 @@ export function Icon({ name, size = 16 }: { name: keyof typeof PATHS | string; s
 }
 
 export function Avatar({ bot, name, size = 28, status }: { bot?: Bot; name?: string; size?: number; status?: BotStatus }) {
-  const label = bot?.name || name || '?';
+  const pixel = useThemeId() === 'pixel';
+  const dot = status && status !== 'idle' && <span className={`avatar-dot ${status}`} title={status === 'approval' ? 'Needs your approval' : 'Working'} />;
+  if (bot) {
+    const s = pixel ? Math.max(16, Math.round(size / 16) * 16) : size;
+    return (
+      <span className="avatar robot" style={{ width: s, height: s, '--c': bot.color } as CSSProperties} aria-hidden>
+        <Robot seed={bot.avatar || bot.id || bot.name} color={bot.color} pixel={pixel} />
+        {dot}
+      </span>
+    );
+  }
+  const label = name || '?';
   return (
-    <span className="avatar" style={{ width: size, height: size, background: bot?.color || 'var(--avatar-neutral)', fontSize: size * 0.42 }}>
+    <span className="avatar" style={{ width: size, height: size, background: 'var(--avatar-neutral)', fontSize: size * 0.42 }}>
       {label[0]?.toUpperCase()}
-      {status && status !== 'idle' && <span className={`avatar-dot ${status}`} title={status === 'approval' ? 'Needs your approval' : 'Working'} />}
+      {dot}
     </span>
   );
 }

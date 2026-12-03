@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { usd, type Bot, type Message, type Part, type Runtime, type Thread } from './api';
 import { Markdown } from './md';
 import { Avatar, Icon } from './ui';
@@ -120,6 +120,17 @@ function MessageRow({ m, rt, bot }: { m: Message; rt: Runtime; bot?: Bot }) {
   );
 }
 
+function mentionAt(text: string, caret: number, members: Bot[]): { start: number; matches: Bot[] } | null {
+  const m = /(^|\s)@([^@\n]*)$/.exec(text.slice(0, caret));
+  if (!m) return null;
+  const q = m[2].toLowerCase();
+  const matches = members.filter((b) => {
+    const name = b.name.toLowerCase();
+    return name.startsWith(q) || name.split(/\s+/).some((w) => w.startsWith(q));
+  });
+  return matches.length ? { start: m.index + m[1].length, matches } : null;
+}
+
 export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void }) {
   const [msgs, setMsgs] = useState<Message[] | null>(null);
   const [draft, setDraft] = useState('');
@@ -129,6 +140,13 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
   const input = useRef<HTMLTextAreaElement>(null);
   const members = thread.members.map((id) => rt.bots.find((b) => b.id === id)).filter(Boolean) as Bot[];
   const busy = rt.status.threads.includes(thread.id);
+  const [caret, setCaret] = useState(0);
+  const [pick, setPick] = useState(0);
+  const [closed, setClosed] = useState(false);
+  const listId = useId();
+  const caretAfter = useRef<number | null>(null);
+  const menu = thread.kind === 'group' && !closed ? mentionAt(draft, caret, members) : null;
+  const active = menu ? Math.min(pick, menu.matches.length - 1) : 0;
 
   useEffect(() => {
     setMsgs(null);
@@ -192,6 +210,21 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
     }
   };
 
+  const insert = (b: Bot) => {
+    if (!menu) return;
+    const at = menu.start + b.name.length + 2;
+    caretAfter.current = at;
+    setDraft(draft.slice(0, menu.start) + '@' + b.name + ' ' + draft.slice(caret));
+    setCaret(at);
+    input.current?.focus();
+  };
+
+  useLayoutEffect(() => {
+    if (caretAfter.current === null) return;
+    input.current?.setSelectionRange(caretAfter.current, caretAfter.current);
+    caretAfter.current = null;
+  }, [draft]);
+
   const kind = { dm: 'Direct message', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
   return (
     <div className="chat">
@@ -238,14 +271,56 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
         <div className="composer">
           {err && <div className="note error">{err}</div>}
           <div className="composer-box">
+            {menu && (
+              <div className="mention-menu" role="listbox" id={listId} aria-label="Teammates">
+                {menu.matches.map((b, i) => (
+                  <div key={b.id} id={`${listId}-${i}`} role="option" aria-selected={i === active} className={i === active ? 'on' : ''} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setPick(i)} onClick={() => insert(b)}>
+                    <Avatar bot={b} size={20} />
+                    <span>{b.name}</span>
+                    <small>{b.role}</small>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               ref={input}
               rows={1}
               value={draft}
               placeholder={thread.kind === 'group' ? 'Message the team — @mention to address someone' : `Message ${members[0]?.name ?? ''}`}
-              onChange={(e) => setDraft(e.target.value)}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={!!menu}
+              aria-controls={menu ? listId : undefined}
+              aria-activedescendant={menu ? `${listId}-${active}` : undefined}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setCaret(e.target.selectionStart);
+                setPick(0);
+                setClosed(false);
+              }}
+              onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+              onBlur={() => setClosed(true)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (e.nativeEvent.isComposing) return;
+                if (menu) {
+                  const n = menu.matches.length;
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setPick((active + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    insert(menu.matches[active]);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setClosed(true);
+                    return;
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   void send();
                 }
@@ -254,13 +329,6 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
             {busy && <button className="btn sm" onClick={() => rt.client.post(`/api/threads/${thread.id}/stop`)}><Icon name="stop" size={12} /> Stop</button>}
             <button className="btn primary sm" disabled={!draft.trim()} onClick={send} aria-label="Send"><Icon name="send" size={14} /></button>
           </div>
-          {thread.kind === 'group' && (
-            <div className="mention-chips">
-              {members.map((b) => (
-                <button key={b.id} onClick={() => { setDraft((d) => `${d}${d && !d.endsWith(' ') ? ' ' : ''}@${b.name} `); input.current?.focus(); }}>@{b.name}</button>
-              ))}
-            </div>
-          )}
         </div>
       )}
     </div>

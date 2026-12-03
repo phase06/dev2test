@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Client, PRESETS, usd, type Conn, type McpServerCfg, type Price, type Provider, type Runtime } from './api';
 import { Field, Icon, Modal } from './ui';
+import { MODES, THEMES, useTheme } from './theme';
 
 function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provider | null; onClose: () => void }) {
   const [p, setP] = useState<Provider>(initial ?? { id: '', name: 'xAI', kind: PRESETS[0].kind, baseUrl: PRESETS[0].baseUrl, apiKey: '', models: [] });
@@ -150,6 +151,31 @@ function RuntimeModal({ onAdd, onClose }: { onAdd: (c: Conn) => Promise<void>; o
   );
 }
 
+function Appearance() {
+  const [pref, setPref, mode] = useTheme();
+  return (
+    <section>
+      <h3>Appearance</h3>
+      <p className="lede">Saved on this device only. Everything below is stored on the runtime.</p>
+      <div className="radio-cards two">
+        {THEMES.map((t) => (
+          <label key={t.id} className={pref.theme === t.id ? 'on' : ''}>
+            <input type="radio" name="theme" checked={pref.theme === t.id} onChange={() => setPref({ ...pref, theme: t.id })} />
+            <span className="theme-swatch" data-theme={t.id} data-mode={mode}><i /><i /><i /><i /><i /></span>
+            <strong>{t.name}</strong>
+            <span>{t.note}</span>
+          </label>
+        ))}
+      </div>
+      <div className="chips" style={{ marginTop: 12 }}>
+        {MODES.map((m) => (
+          <button key={m.id} className={`chip ${pref.mode === m.id ? 'on' : ''}`} aria-pressed={pref.mode === m.id} onClick={() => setPref({ ...pref, mode: m.id })}>{m.name}</button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; remotes: Conn[]; saveRemotes: (l: Conn[]) => Promise<void>; homeId: string }) {
   const [editing, setEditing] = useState<Provider | null | 'new'>(null);
   const [adding, setAdding] = useState(false);
@@ -189,6 +215,8 @@ export function Settings({ rt, remotes, saveRemotes, homeId }: { rt: Runtime; re
   return (
     <div className="page">
       <header className="page-head"><div><h1>Settings</h1><span>For the runtime “{rt.info?.name}” · {rt.info?.platform} · v{rt.info?.version}</span></div></header>
+
+      <Appearance />
 
       <section>
         <div className="row-head"><h3>Model providers</h3><button className="btn sm" onClick={() => setEditing('new')}><Icon name="plus" size={12} /> Add provider</button></div>
