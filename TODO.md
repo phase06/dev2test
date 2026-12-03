@@ -44,24 +44,35 @@ Last reviewed: 2026-12-03.
 - [ ] Delete the fully merged branches on GitHub: `eval-solo-tasks`, `hardening`,
       `harness-caching-images-compaction`, `spending-limits` (Claude sessions can't delete branches;
       do it from the branches page or locally).
-- [ ] Check "Automatically delete head branches" in repo settings (the PR #7 branch disappeared
-      after merging, so it may already be on).
-- [ ] Consider requiring the `ci` check before merging (branch protection on main).
+- [x] "Automatically delete head branches" is on (head branches of PR #7 and #8 vanished on merge).
+- [ ] Consider requiring the CI check (job name `test`) before merging (branch protection on main).
 
 ## Next up (proposed 2026-11-23)
 
 - [x] Spending limits: runtime, teammate and routine monthly limits; cost per reply (branch `spending-limits`).
 - [x] Harden remote runtimes: tickets instead of the token in URLs, origin allowlist, built-in TLS
       and no plain HTTP off loopback, `env:` key references, keys encrypted at rest on desktop.
-- [ ] Remaining: the runtime access token is plain text in config.json; one token, no users/roles;
-      no token rotation command.
+- [x] Token rotation: Settings → Access token or `POST /api/token/rotate` (new token, new ticket key,
+      open event streams closed, logged); offline, delete `token` from config.json and restart.
+- [ ] Declined for now (2026-12-03): hashing the token at rest (config.json is 0600 beside the data it
+      guards, and the desktop and `--token` need the plain value); users and roles (multi-user product
+      feature, not hardening). Rotation can't revoke one device and keep another.
 - [x] Prompt-injection defence: untrusted wrapping of web/browser/connector output, and approval for
       acting after it (per conversation; per-teammate setting).
-- [ ] Remaining: content fetched via the shell (curl, git clone) or read from downloaded files isn't
-      marked untrusted; a summary of untrusted content loses the wrapper; unattended routines that read
-      the web will wait for approval unless the check is turned off for that teammate.
+- [x] Shell commands that download (curl, wget, git clone/fetch/pull, gh, ssh, HTTPie, inline
+      urlopen/requests/fetch, ...) are untrusted; summarisers see untrusted results wrapped and are told
+      never to record their instructions as goals.
+- [ ] Remaining: downloads the command table misses (a script that fetches when run, `git -C x pull`);
+      a downloaded file read in a different conversation; a bot's own reply quoting untrusted content
+      reaches the summariser unwrapped.
+- [ ] Unattended routines that read the web wait for approval (kept: auto-deny breaks the routine,
+      auto-allow is the hole). Nobody sees the request until they open the app: consider a desktop
+      notification for pending approvals.
 - [x] Run history and settings change log (append-only monthly JSONL, History page, export).
-- [ ] Remaining: no retention policy (files grow until deleted by hand); not tamper-evident (no hash chain or signing).
+- [x] Retention: Settings → History keeps N months (unset keeps all); pruned at start, on change and
+      at month rollover, each deletion logged.
+- [ ] Not tamper-evident. Declined for now: a hash chain stored beside the files can be recomputed by
+      anyone who can edit them; real tamper evidence means shipping records off the machine.
 
 ## Spending limits: known limits
 
