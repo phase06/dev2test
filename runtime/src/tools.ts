@@ -20,8 +20,8 @@ export interface Tool {
   def: ToolDef;
   /** Risky tools need approval under the "ask" policy and are removed under "readonly". */
   risky?: boolean;
-  /** Output comes from outside (web, browser, connectors) and may carry injected instructions. */
-  untrusted?: boolean;
+  /** Output comes from outside (web, browser, connectors) and may carry injected instructions. Decided per call when a function. */
+  untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
   run: (args: any, ctx: ToolCtx) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
@@ -152,8 +152,21 @@ export async function closeBrowser() {
   await b?.close().catch(() => {});
 }
 
+/** Shell commands that reach the network: their output is outside content. */
+const FETCH_COMMANDS = ['curl', 'wget', 'git clone', 'git fetch', 'git pull', 'git ls-remote', 'git submodule', 'gh', 'http', 'https', 'xh', 'aria2c', 'lynx', 'w3m', 'nc', 'ncat', 'netcat', 'ssh', 'scp', 'sftp', 'rsync', 'ftp', 'Invoke-WebRequest', 'iwr', 'Invoke-RestMethod', 'irm'];
+/** Fetches from inside a script, e.g. `python -c` or `node -e`, matched anywhere in the command. */
+const FETCH_CALLS = ['urlopen', 'requests\\.(?:get|post)\\b', 'fetch\\(', 'https?\\.get\\('];
+const FETCH_RE = new RegExp(
+  `(?:^|[|;&\`({"']|\\$\\()\\s*(?:(?:sudo|xargs|env|nohup|time|command|exec|timeout(?:\\s+[\\d.]+[smhd]?)?|\\w+=\\S*)\\s+(?:-\\S+\\s+)*)*(?:\\S*/)?(?:${FETCH_COMMANDS.map((w) => w.replace(' ', '\\s+')).join('|')})(?:\\.exe)?(?![\\w.:/-])` +
+    `|\\b(?:${FETCH_CALLS.join('|')})`,
+  'im',
+);
+export const fetchesRemote = (command: string) => FETCH_RE.test(command);
+
 const shell: Tool = {
   risky: true,
+  // A container with the network off cannot fetch anything.
+  untrusted: (a, ctx) => !(ctx.bot.isolation === 'container' && !db.config.sandbox.network) && fetchesRemote(String(a.command)),
   def: {
     name: 'shell',
     description:
