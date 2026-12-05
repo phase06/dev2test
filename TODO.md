@@ -1,7 +1,7 @@
 # TODO
 
 Open work, roughly in priority order. Update this file as items close.
-Last reviewed: 2026-12-03.
+Last reviewed: 2026-12-05.
 
 ## Blocking the paid eval baseline (`eval/`, on main)
 
@@ -16,7 +16,8 @@ Last reviewed: 2026-12-03.
 - [ ] **Approve the runner** (`--approve-harness`, user's decision) and do the free mock-provider dry run.
 - [ ] **API key.** Decide which key pays (see "Claude plan API credits" below), then save it through
       the session's secure credential form. Never in chat or the repo.
-- [ ] **Docker running** in the session for container-isolated cases (it stops when the session restarts).
+- [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before
+      container-isolated cases (it stops when the session restarts). CI runners have it.
 - [ ] **Grading sign-off.** Pilot a few cases, user reviews the judge's grades in `report.html`.
 - [ ] **Cost estimate from the pilot**, user go-ahead, then the full baseline run.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
@@ -41,9 +42,7 @@ Last reviewed: 2026-12-03.
 
 - [x] CI on pull requests and pushes to main (`.github/workflows/ci.yml`): typecheck, build,
       runtime tests, eval case validation, UI and desktop smoke tests.
-- [ ] Delete the fully merged branches on GitHub: `eval-solo-tasks`, `hardening`,
-      `harness-caching-images-compaction`, `spending-limits` (Claude sessions can't delete branches;
-      do it from the branches page or locally).
+- [x] Merged branches deleted; only `main` remains on GitHub (checked 2026-12-05).
 - [x] "Automatically delete head branches" is on (head branches of PR #7 and #8 vanished on merge).
 - [ ] Consider requiring the CI check (job name `test`) before merging (branch protection on main).
 
@@ -127,7 +126,11 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 - [x] Installers: `installers.yml` built and launched the Linux, Windows and macOS apps (run of
       2026-12-02, commit 3eefef1); the Linux unpacked build of the later theme/avatar work passed
       `test/package-smoke.mjs` locally. Still unchecked: installing the AppImage/NSIS/DMG by hand.
-- [ ] Podman, the default container image `node:22-bookworm`,
-      non-root container mode, `deploy/Dockerfile`, `deploy/crew-runtime.service`.
-- [ ] Browser tool with real Playwright; cron scheduler firing on its own.
+- [x] Browser tool with real Playwright: the runtime tests drive it, in CI since PR #9.
+- [ ] Default container image `node:22-bookworm`: exercised by the container review's probes
+      (2026-12-03), but the container tests use `debian:bookworm-slim` as root.
+- [ ] Non-root container mode: no test covers it, and the cloud session runs as root, so `--user`
+      maps to root there.
+- [ ] Podman, `deploy/Dockerfile`, `deploy/crew-runtime.service`.
+- [ ] Cron scheduler firing on its own.
 - [ ] Everything against a real model provider (all tests use scripted mocks).
