@@ -373,6 +373,7 @@ function info(rec: PluginRecord): PluginInfo {
     skills: p.skills.map(skillInfo),
     agents: p.agents.map(({ name, description }) => ({ name, description })),
     rules: p.rules.map(({ name, description, always }) => ({ name, description, always })),
+    hooks: [],
     ignored: p.ignored,
   };
 }

@@ -123,6 +123,12 @@ export interface Thread {
   members: string[];
   /** Set on a subagent's thread (kind 'internal', one member): the conversation that started it. */
   parentId?: string;
+  /** How a subagent was started, so that resuming it gives it the same role and no more rights. */
+  setup?: SubagentSetup;
+  /** A background subagent that has not reported yet. */
+  background?: boolean;
+  /** What each teammate's sessionStart hooks returned here, by bot id. An entry means they have run. */
+  sessions?: Record<string, { context?: string; env?: Record<string, string> }>;
   createdAt: number;
   updatedAt: number;
   hops: number;
@@ -132,6 +138,15 @@ export interface Thread {
   untrustedSince?: number;
   /** The user chose "Allow for this conversation" on an untrusted-content approval. */
   guardOff?: boolean;
+}
+
+export interface SubagentSetup {
+  /** "plugin:name" of the plugin subagent it runs as. Unset: general purpose. */
+  type?: string;
+  providerId: string;
+  model: string;
+  effort?: Effort;
+  readonly?: boolean;
 }
 
 export type ToolStatus = 'pending' | 'approval' | 'running' | 'done' | 'error' | 'denied';
@@ -155,6 +170,8 @@ export type Part =
       untrusted?: boolean;
       /** Approval was required because the conversation contains untrusted content. */
       guard?: boolean;
+      /** Why a plugin's hook asked for approval or blocked the call, for the user. */
+      hook?: string;
       /** The user's answer when approval was asked. */
       decision?: 'approve' | 'deny' | 'always' | 'conversation';
     };
@@ -164,11 +181,17 @@ export interface Message {
   threadId: string;
   ts: number;
   author: { type: 'user' | 'bot' | 'system'; id?: string; name: string };
+  /** Set when Crew posted this by itself: neither a person nor a teammate wrote it. */
+  auto?: AutoSource;
+  /** A plugin's hook kept this message from the models, for this reason. */
+  blocked?: string;
   parts: Part[];
   status: 'streaming' | 'done' | 'error' | 'stopped';
   error?: string;
   /** Index into `parts` where each model call of this run began. */
   stepStarts?: number[];
+  /** Messages that arrived during this run, each with the model call (index into `stepStarts`) that first saw it. */
+  joined?: { id: string; step: number }[];
   /** Earlier steps of this run, folded into a summary: parts before `upTo` are no longer sent to the model. */
   runSummary?: { text: string; upTo: number };
   /** Fallback when summarising failed: tool outputs before this part index are no longer sent. */
@@ -186,6 +209,12 @@ export interface Message {
   /** Provider content that must be replayed verbatim: Anthropic thinking blocks, or Responses API output items. */
   raw?: { kind: 'anthropic' | 'openai'; steps: (unknown[] | null)[] };
 }
+
+export type AutoSource =
+  /** A plugin's stop hook asked the teammate to go on. */
+  | { by: 'hook'; plugin: string }
+  /** A background subagent finished. */
+  | { by: 'subagent'; threadId: string; status: 'done' | 'error' | 'stopped'; untrusted?: boolean };
 
 /** Token usage, summed over every model call in a run. `input` excludes cache reads and writes. */
 export interface Usage {
@@ -257,6 +286,8 @@ export interface PluginRecord {
   /** Commit installed, for git sources. */
   commit?: string;
   installedAt: number;
+  /** The user let this plugin's hooks run. Off until then: hooks are the plugin's own commands. */
+  hooksOn?: boolean;
 }
 
 /** A skill as listed to the user. `/name` and `/plugin:name` in a message both load it. */
@@ -277,7 +308,11 @@ export interface PluginInfo extends PluginRecord {
   skills: SkillInfo[];
   agents: { name: string; description: string }[];
   rules: { name: string; description: string; always: boolean }[];
-  /** Parts of the plugin Crew does not run, e.g. "hooks", "MCP servers". */
+  /** Commands it runs at points of a teammate's work, when `hooksOn`. */
+  hooks: { event: string; command: string }[];
+  /** How its last failed hook failed, since the runtime started. */
+  hookError?: string;
+  /** Parts of the plugin Crew does not run, e.g. "MCP servers". */
   ignored: string[];
 }
 
