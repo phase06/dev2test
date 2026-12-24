@@ -105,9 +105,8 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 - [x] Background and resumable subagents; plugin hooks in Cursor's and Claude Code's formats, off by default.
 - [x] The hooks of the real advisor, ralph-loop and continual-learning plugins, against the scripted provider
       on Windows (with a small stand-in for `jq`).
-- [ ] Hooks in a container are untested (no Docker here), and so are hooks on Linux and macOS.
+- [ ] Hooks on macOS are untested. CI runs them on Linux, on the host and in a container.
 - [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
-- [ ] The read-only plugins mount in a container is untested (no Docker on the machine it was built on).
 - [ ] A container teammate's shell can read plugins it doesn't have on; a host teammate's shell can
       change installed plugin files, including a hook that later runs for another teammate.
 - [ ] In a group, a teammate without a plugin still sees a message that the plugin's hook blocks for another.

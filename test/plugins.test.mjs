@@ -1462,6 +1462,57 @@ test("a container teammate's hooks never run on the host", async () => {
   assert.match((await p.info()).hookError, /no container engine/);
 });
 
+test("a container teammate's hooks run inside its container", async (ctx) => {
+  if (!(await api('GET', '/api/info')).sandbox.available) return ctx.skip('no container engine on this machine');
+  const { sandbox } = await api('GET', '/api/config');
+  await api('PUT', '/api/config', { sandbox: { image: 'debian:bookworm-slim', network: false, asRoot: false } });
+  // This image has no node, so these hooks are bash.
+  const command = (name) => `bash "\${CURSOR_PLUGIN_ROOT}/hooks/${name}.sh"`;
+  const p = await hooked({}, {
+    more: {
+      'hooks/hooks.json': { version: 1, hooks: {
+        preToolUse: [{ command: command('deny'), matcher: '^Write$' }],
+        beforeShellExecution: [{ command: command('hang'), matcher: '^echo hang$', timeout: 2, failClosed: true }],
+        stop: [{ command: command('stop') }],
+      } },
+      'hooks/deny.sh': `cat > /workspace/deny.json
+{ grep ^ID= /etc/os-release; pwd; echo "$CREW_BOT"; touch "$CURSOR_PLUGIN_ROOT/planted" 2>/dev/null && echo writable || echo read-only; } > /workspace/where.txt
+echo '{"permission":"deny","agent_message":"NO-WRITE"}'
+`,
+      'hooks/hang.sh': 'sleep 321 & sleep 321\n',
+      'hooks/stop.sh': 'cat > stop.json\ncp "$CURSOR_TRANSCRIPT_PATH" seen.jsonl\n',
+    },
+  });
+  const bot = await newBot({ plugins: [p.name], isolation: 'container' });
+  const file = (name) => fs.readFileSync(wsOf(bot, name), 'utf8');
+  try {
+    const t = await dm(bot);
+    // The first command can mean pulling the image, which takes a while on a fresh machine.
+    await send(t, play(one('shell', { command: 'true' }), 'warm'));
+    await finished(t, 'the container', 120000);
+    await idle();
+
+    const [wrote, hung] = tools(await settle(t, play(writeNote(), one('shell', { command: 'echo hang' }), 'ok')));
+    assert.equal(wrote.status, 'denied');
+    assert.match(wrote.result, /NO-WRITE/);
+    assert.equal(fs.existsSync(wsOf(bot, 'note.txt')), false);
+    assert.deepEqual(file('where.txt').trim().split('\n'), ['ID=debian', `/crew/plugins/${p.name}`, bot.name, 'read-only']);
+    assert.equal(JSON.parse(file('deny.json')).tool_input.file_path, '/workspace/note.txt');
+    assert.equal(hung.status, 'denied');
+    assert.match(hung.hook, /timed out after 2s/);
+
+    const stop = JSON.parse(file('stop.json'));
+    assert.deepEqual([stop.status, stop.workspace_roots, stop.transcript_path], ['completed', ['/workspace'], `/workspace/.cursor/transcripts/${t}.jsonl`]);
+    assert.match(file('seen.jsonl'), /"role":"assistant"/);
+
+    const left = async () => tools(await settle(t, play(one('shell', { command: "cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c '[s]leep 321'; true" }), 'ok')))[0].result;
+    await until(async () => /^0\n/.test(await left()), 'the timed-out hook to be killed inside the container', 30000);
+  } finally {
+    await api('DELETE', `/api/bots/${bot.id}`);
+    await api('PUT', '/api/config', { sandbox });
+  }
+});
+
 test('a command that starts with ./ is the plugin\'s file, also where hooks run in the workspace', async () => {
   const p = await hooked({}, { more: { 'hooks/hooks.json': { hooks: { stop: [{ command: './hooks/s.sh "a b"' }] } }, 'hooks/s.sh': '#!/bin/bash\ncat > input.json\nprintf %s "$1" > arg.txt\n' } });
   fs.chmodSync(path.join(p.root, 'hooks', 's.sh'), 0o755);
