@@ -25,13 +25,15 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Local or remote | Built-in local runtime; connect remote VMs from Settings; switch in the top-left menu; copy a bot across. |
 | Any model | OpenAI-compatible (xAI/Grok, OpenAI, OpenRouter, Ollama, LM Studio, vLLM, gateways) or Anthropic-compatible. Per-bot provider + model. Keys stay on the runtime. |
 | Teamwork | Group chats with a lead and `@mention` hand-offs; `ask_teammate` delegation from any chat (visible as its own thread). |
+| Skills and plugins | Installs plugins in the Cursor or Claude Code format from GitHub, a git URL or a folder on the runtime (Settings → Plugins), turned on per teammate. Type `/` in a chat to pick a skill. See [Skills and plugins](#skills-and-plugins). |
+| Subagents | A teammate can split work with the `task` tool: up to 8 subagents at once, two levels deep, each in its own read-only thread. They share the teammate's workspace, permissions, approvals and spending limits, and Stop stops them all. |
 | Routines | Saved prompts run on a cron schedule or on demand; bots can save routines themselves. |
 | Memory | Per-bot `MEMORY.md` (written by the bot, editable by you) plus a shared, read-mostly `TEAM.md` per runtime that every bot reads. Only bots marked "Team memory writer" can append to it. |
 | Long threads & long tasks | Past a context budget (Settings → Context, default 32k tokens, estimated) older messages fold into a rolling thread summary, and older *steps of a running task* fold into a summary the bot writes itself. If that summary fails, old tool outputs are cleared instead. The full history stays visible in the UI. |
 | Prompt caching | Prompts are built to be byte-stable across a run: a two-part system prompt (stable first, memory/summary second), no clock time, a fixed tool order. Anthropic-format providers get explicit `cache_control` breakpoints; OpenAI-compatible providers rely on their automatic prefix caching. Token usage, including cache hits, is shown on each reply. |
 | Images | `read_file` on a PNG/JPEG/GIF/WebP, browser screenshots and MCP image results are shown to the model during the run that produced them. Models that reject images get the request retried without them, and are remembered. |
 | Claude 5 models | Thinking blocks are kept and replayed exactly as received (the API requires this in tool loops), with `drop_block` so blocks invalidated by Crew's own history edits are dropped rather than failing the request. Opus 5.5's short notes between tool calls show in the chat. Each teammate has an **effort** setting (Opus 5.5 defaults to medium). Requests Claude declines are shown as declined, and on the Claude API are retried on a fallback model (toggle per provider). Beta features a model or gateway rejects are switched off for that model automatically. |
-| Isolation | Per bot: **Own container** (Docker or Podman; only that bot's workspace is mounted) or **Host**. New bots default to a container when an engine is running. |
+| Isolation | Per bot: **Own container** (Docker or Podman; only that bot's workspace is mounted, plus the installed plugins read-only) or **Host**. New bots default to a container when an engine is running. |
 | Connectors | Stdio MCP servers configured per runtime. |
 | Controls | Ask-first / Autonomous / Read-only per bot, inline approvals, Stop. |
 | Prompt-injection defence | Output from web fetch, the browser and MCP connectors reaches the model wrapped as `<untrusted>` data, with a standing rule never to follow instructions in it. So does the output of shell commands that download: `curl`, `wget`, `git clone`/`fetch`/`pull`, `gh`, `ssh`, `scp`, `rsync`, `nc`, HTTPie, PowerShell's `Invoke-WebRequest`, and inline fetches such as Python `urlopen` or `requests.get` and Node `fetch(` (a container with the network off is exempt). Once a conversation contains such content, commands, file changes, connector calls, memory writes, routines and delegation need approval even for autonomous teammates ("Allow for this conversation" or a per-teammate setting turns it off). Conversation summaries keep that content marked as outside data, and the approvals stay on after summarising. Not covered: downloads by other means, such as a script file that fetches when run, and a downloaded file read in a different conversation. |
@@ -41,7 +43,7 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 ### Container isolation
 
 Each isolated bot gets one long-lived container named `crew-<bot id>` with its workspace at
-`/workspace`. Shell commands run there; timeouts and Stop kill the whole process tree inside it.
+`/workspace` and the installed plugins at `/crew/plugins`, read-only. Shell commands run there; timeouts and Stop kill the whole process tree inside it.
 Settings → Containers sets the image (default `node:22-bookworm`), network access and whether to run
 as root. If no engine is running, an isolated bot's commands **fail** rather than fall back to the host.
 
@@ -55,6 +57,26 @@ every request a page makes. Host bots keep localhost and private access, e.g. to
 server. A bot with "Connectors" enabled can do whatever those MCP servers allow. Containers share the host
 kernel — this is strong separation between bots and from your files, not a defence against a
 kernel exploit. For that, put the runtime on a dedicated VM.
+
+### Skills and plugins
+
+To use [pstack](https://github.com/cursor/plugins/tree/main/pstack): **Settings → Plugins → Add plugin**,
+paste `https://github.com/cursor/plugins/tree/main/pstack`, and turn it on for a teammate. Then start a
+message to that teammate with `/poteto-mode`. A link to a whole marketplace, such as `cursor/plugins`,
+lists its plugins to choose from. Installing needs `git` on the runtime.
+
+- **Skills** (`SKILL.md`) load when you write `/name` or `/plugin:name`. The teammate can also load a
+  plugin's skills itself; skills marked `disable-model-invocation` are not listed in its prompt. Nearly
+  all of pstack's are marked, so start with the slash command.
+- **Subagents** a plugin defines can be used by name in the `task` tool. Cursor model names such as
+  `claude-opus-5-5-xhigh-fast` are matched to a model and effort on your providers. A model you don't
+  have gives the teammate an error listing the ones you do.
+- **Rules** marked always-apply go in the system prompt; the others are listed for the teammate to read.
+- **Skills in a workspace** (`skills/`, `.cursor/skills/`, `.agents/skills/`, `.claude/skills/`) load only
+  when you write their slash command, because a cloned repository could have planted them.
+
+Crew never runs a plugin's hooks or MCP servers, and installing one runs none of its code; Settings lists
+what was left out. A plugin's text still steers the teammate that uses it, so install only ones you trust.
 
 ## Run it
 
@@ -146,6 +168,10 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 - **Host bots are not sandboxed.** A bot set to "Host" runs shell commands as the runtime's OS user.
   Use "Ask first", or prefer a container or VM.
 - **Single user.** One access token per runtime, which can be rotated; no accounts or roles.
+- **Plugins:** a container teammate's shell can read every installed plugin, not only the ones it has on,
+  and a host teammate's shell can change their files. Subagents have no background mode and can't be
+  resumed. Scripts inside a plugin need the tools they were written for: pstack's bash scripts won't run
+  for a host teammate on Windows.
 - **Team memory is per runtime** and not synced between your laptop and a VM.
 - **Context size is estimated** (about 4 characters per token, a flat ~1,600 tokens per image), not
   counted. Measured usage is reported in the UI but does not drive compaction.

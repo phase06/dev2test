@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Client, PRESETS, usd, type Conn, type McpServerCfg, type Price, type Provider, type Runtime } from './api';
 import { Field, Icon, Modal } from './ui';
+import { Plugins } from './Plugins';
 import { MODES, THEMES, useTheme } from './theme';
 
 function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provider | null; onClose: () => void }) {
@@ -368,7 +369,7 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
       {sb && (
         <section>
           <div className="row-head"><h3>Containers</h3><small className={rt.info?.sandbox.available ? '' : 'bad'}>{rt.info?.sandbox.available ? `${rt.info.sandbox.engine} ${rt.info.sandbox.version} is running` : 'No Docker or Podman found on this runtime'}</small></div>
-          <p className="lede">Teammates set to “Own container” each get a private container with only their workspace mounted. Changes here rebuild containers on next use; workspaces are kept.</p>
+          <p className="lede">Teammates set to “Own container” each get a private container with only their workspace and, read-only, the installed plugins mounted. Changes here rebuild containers on next use; workspaces are kept.</p>
           <Field label="Image" hint="Needs bash and coreutils. Anything installed outside /workspace is lost when the container is rebuilt, so bake tools into the image.">
             <input value={sb.image} onChange={(e) => setSb({ ...sb, image: e.target.value })} />
           </Field>
@@ -377,6 +378,8 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
           <div className="page-foot"><button className="btn sm primary" onClick={() => rt.client.put('/api/config', { sandbox: sb }).then(() => (setSbNote('Saved.'), rt.reload()), (e) => setSbNote(e.message))}>Save container settings</button><small>{sbNote}</small></div>
         </section>
       )}
+
+      <Plugins rt={rt} />
 
       <section>
         <div className="row-head"><h3>Connectors (MCP servers)</h3><button className="btn sm" onClick={() => setMcp([...mcp, { name: '', command: '', enabled: true }])}><Icon name="plus" size={12} /> Add server</button></div>

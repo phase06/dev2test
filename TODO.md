@@ -1,7 +1,7 @@
 # TODO
 
 Open work, roughly in priority order. Update this file as items close.
-Last reviewed: 2026-12-05.
+Last reviewed: 2026-12-24.
 
 ## Blocking the paid eval baseline (`eval/`, on main)
 
@@ -98,6 +98,26 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       ranges, WebRTC from a page; the redirect test skips on machines without a public-range address.
 - [ ] Podman: the per-teammate network uses `isolate=true`, untested (no Podman here).
 
+## Skills, plugins and subagents (branch `agent-skills`)
+
+- [x] Install Cursor and Claude Code plugins; skills, rules and subagents per teammate; `task` tool.
+- [x] Real pstack 0.15.51 installed from GitHub and driven through the UI against the scripted provider.
+- [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
+- [ ] The read-only plugins mount in a container is untested (no Docker on the machine it was built on).
+- [ ] A container teammate's shell can read plugins it doesn't have on; a host teammate's shell can
+      change installed plugin files.
+- [ ] A subagent may use any model on any configured provider (spending limits still apply, and a model
+      without a price is refused when a limit is set).
+- [ ] A source URL with credentials is stored as typed in `plugins.json` (0600); the API and logs hide them.
+- [ ] GitHub tree links take a branch or tag without a slash, not a commit SHA.
+- [ ] Not built: plugin hooks and MCP servers, background or resumable subagents.
+
+## Tests on Windows
+
+- [ ] Eight tests fail on Windows without Docker, before and after the plugin work. At least one sends bash
+      syntax that PowerShell does not run; the rest are not diagnosed. When "in-run compaction" fails, its run keeps going and can
+      also fail a later test that counts requests (the `reasoning_effort` ones).
+
 ## Spending limits: known limits
 
 - [ ] Costs are estimates from reported tokens × prices; the built-in Claude table (2026-11) will drift.
@@ -108,7 +128,7 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 
 ## Harness gaps (not started)
 
-- [ ] Run independent tool calls in parallel (currently sequential).
+- [ ] Run independent tool calls in parallel (only `task` calls are; the rest are sequential).
 - [ ] Count tokens instead of estimating (~4 chars/token) for compaction.
 - [ ] Optional 1-hour prompt-cache TTL for slow conversations.
 - [ ] Planning/to-do tool for long tasks; delegation deeper than one level.

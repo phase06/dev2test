@@ -1,6 +1,6 @@
 import templates from './templates.json';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Bot, Config, Connection, Ledger, Routine, RuntimeInfo, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
+import type { Bot, Config, Connection, Ledger, PluginInfo, Routine, RuntimeInfo, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
 
 export type Spend = Ledger & { monthlyLimit?: number; unpricedBots: string[] };
 
@@ -99,6 +99,7 @@ export interface Runtime {
   bots: Bot[];
   threads: Thread[];
   routines: Routine[];
+  plugins: PluginInfo[];
   spend: Spend | null;
   status: StatusSnapshot;
   reload: () => Promise<void>;
@@ -114,6 +115,7 @@ const empty = {
   bots: [] as Bot[],
   threads: [] as Thread[],
   routines: [] as Routine[],
+  plugins: [] as PluginInfo[],
   spend: null as Spend | null,
   ticketAt: 0,
   status: { bots: {}, threads: [] } as StatusSnapshot,
@@ -129,16 +131,17 @@ export function useRuntime(conn: Conn): Runtime {
 
   const reload = useCallback(async () => {
     try {
-      const [info, config, bots, threads, routines, spend] = await Promise.all([
+      const [info, config, bots, threads, routines, plugins, spend] = await Promise.all([
         client.get<RuntimeInfo>('/api/info'),
         client.get<UiConfig>('/api/config'),
         client.get<Bot[]>('/api/bots'),
         client.get<Thread[]>('/api/threads'),
         client.get<Routine[]>('/api/routines'),
+        client.get<PluginInfo[]>('/api/plugins').catch(() => []), // a remote runtime can be older than this UI
         client.get<Spend>('/api/spend'),
         client.freshTicket(),
       ]);
-      if (alive.current === client) setState((s) => ({ ...s, loading: false, online: true, error: '', info, config, bots, threads, routines, spend }));
+      if (alive.current === client) setState((s) => ({ ...s, loading: false, online: true, error: '', info, config, bots, threads, routines, plugins, spend }));
     } catch (e: any) {
       if (alive.current === client) setState((s) => ({ ...s, loading: false, online: false, error: e.message }));
     }

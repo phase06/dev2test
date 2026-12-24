@@ -74,6 +74,7 @@ main { min-width: 0; display: flex; flex-direction: column; height: 100vh; overf
 .side-empty { color: var(--muted); font-size: 12px; padding: 2px 8px; margin: 0; }
 .row { display: flex; align-items: center; border-radius: calc(8px * var(--round)); padding-right: 4px; }
 .row:hover { background: var(--line); } .row.on { background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+.row.sub { margin-left: 18px; }
 .row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 8px; text-align: left; }
 .row-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .row-text strong, .row-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
@@ -128,7 +129,9 @@ textarea { resize: vertical; line-height: 1.45; }
 .list li:first-child { border-top: 0; } .list li.off { opacity: .6; }
 .list li > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .list li small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list li small.wrap { white-space: normal; } .list strong small { font-weight: 400; }
 .list .empty { color: var(--muted); }
+.pick-list { max-height: 45vh; overflow-y: auto; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 5px 12px; border-radius: calc(99px * var(--round)); border: 1px solid var(--line-strong); background: var(--panel); font-size: 13px; }
 .chip.on { border-color: var(--accent); background: var(--accent-soft); }
@@ -187,6 +190,7 @@ textarea { resize: vertical; line-height: 1.45; }
 .tool { border: 1px solid var(--line); border-radius: calc(8px * var(--round)); background: var(--panel); margin: 6px 0; overflow: hidden; }
 .tool.approval { border-color: var(--warn); } .tool.error { border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
 .tool-head { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 10px; text-align: left; font-size: 13px; }
+.tool-top { display: flex; align-items: center; } .tool-top .tool-head { flex: 1; min-width: 0; } .tool-top .btn { flex: none; margin: 4px 6px 4px 0; }
 .chev { color: var(--muted); display: grid; transition: transform .12s; } .chev.open { transform: rotate(90deg); }
 .tool-label { font-weight: 550; flex: none; }
 .tool-detail { flex: 1; min-width: 0; color: var(--muted); font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -230,13 +234,14 @@ textarea { resize: vertical; line-height: 1.45; }
 .composer-box textarea { border: 0 !important; background: none !important; resize: none; outline: none; padding: 4px 6px !important; min-height: 28px; max-height: 200px; field-sizing: content; }
 .composer-box .btn.primary { padding: 6px 9px; }
 .mention-menu { position: absolute; left: 0; min-width: 200px; max-width: min(360px, 100%); bottom: calc(100% + 6px); z-index: 20; max-height: 240px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: calc(10px * var(--round)); box-shadow: var(--shadow); padding: 4px; }
+.mention-menu.skill { max-width: min(560px, 100%); } .mention-menu.skill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mention-menu.skill small { flex: 1 1 0; }
 .mention-menu [role=option] { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-radius: calc(6px * var(--round)); cursor: pointer; }
 .mention-menu [role=option].on { background: var(--side); }
 .mention-menu small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-note { padding: 14px 24px; text-align: center; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); }
 
 /* ---- modal / gate ---- */
-.modal-back { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); display: grid; place-items: center; z-index: 50; padding: 20px; }
+.modal-back { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; z-index: 50; padding: 20px; }
 .modal { background: var(--bg); border-radius: calc(14px * var(--round)); box-shadow: var(--shadow); width: 100%; max-width: 560px; max-height: 90vh; display: flex; flex-direction: column; }
 .modal header { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--line); }
 .modal-body { padding: 18px 20px 20px; overflow-y: auto; }

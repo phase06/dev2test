@@ -1,9 +1,10 @@
 // Per-bot container isolation. Each isolated bot gets one long-lived container (Docker or Podman)
-// with only its own workspace mounted, and its shell commands run there via `exec`.
+// with only its own workspace and (read-only) the installed plugins mounted, and its shell commands run there via `exec`.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { Bot } from './types';
 import { HOME, db, wsDir } from './store';
+import { CONTAINER_PLUGINS, PLUGINS_DIR } from './plugins';
 
 let engine: string | null = null;
 let version = '';
@@ -76,7 +77,8 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
   const ws = wsDir(bot.id);
   const name = containerName(bot.id);
   const network = cfg.network ? name : 'none';
-  const hash = crypto.createHash('sha1').update(JSON.stringify([cfg.image, network, cfg.asRoot, ws])).digest('hex').slice(0, 12);
+  const plugins = `${PLUGINS_DIR}:${CONTAINER_PLUGINS}:ro`;
+  const hash = crypto.createHash('sha1').update(JSON.stringify([cfg.image, network, cfg.asRoot, ws, plugins])).digest('hex').slice(0, 12);
 
   const ins = await eng(['inspect', '-f', '{{index .Config.Labels "crew.cfg"}} {{.State.Running}}', name]);
   if (ins.ok) {
@@ -103,7 +105,7 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
   const args = [
     'run', '-d', '--name', name, '--init',
     '--label', `crew.bot=${bot.id}`, '--label', `crew.cfg=${hash}`, '--label', `crew.rt=${rtLabel}`,
-    '-v', `${ws}:/workspace`, '-w', '/workspace', '--network', network,
+    '-v', `${ws}:/workspace`, '-v', plugins, '-w', '/workspace', '--network', network,
     '--security-opt', 'no-new-privileges', '--pids-limit', '1024',
   ];
   if (!cfg.asRoot && process.getuid) args.push('--user', `${process.getuid()}:${process.getgid!()}`, '-e', 'HOME=/tmp');
