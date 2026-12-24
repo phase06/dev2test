@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useId, useState } from 'react';
 import type { PluginInfo, PluginInstall, Runtime } from './api';
 import { Field, Icon, Modal } from './ui';
 
@@ -8,10 +8,22 @@ const SUGGESTED = [
 ];
 
 const contents = (p: PluginInfo) =>
-  ([[p.skills.length, 'skill'], [p.agents.length, 'subagent'], [p.rules.length, 'rule']] as const)
+  ([[p.skills.length, 'skill'], [p.agents.length, 'subagent'], [p.rules.length, 'rule'], [p.hooks.length, 'hook']] as const)
     .filter(([n]) => n > 0)
     .map(([n, what]) => `${n} ${what}${n === 1 ? '' : 's'}`)
     .join(', ') || 'Nothing Crew can use';
+
+/** Every command a plugin's hooks run, what running them means, and the switch that lets them. */
+function Hooks({ plugin, on, onChange }: { plugin: PluginInfo; on: boolean; onChange: (on: boolean) => void }) {
+  const about = useId();
+  return (
+    <div className="hooks">
+      <dl>{plugin.hooks.map((h, i) => <Fragment key={i}><dt>{h.event}</dt><dd><code>{h.command}</code></dd></Fragment>)}</dl>
+      <p className="lede" id={about}>These are the plugin's own commands, and updating the plugin can change them. Crew runs them on the computer of every teammate that uses the plugin, without asking each time. For a teammate set to Host, that is this runtime's computer.</p>
+      <label className="check"><input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} aria-describedby={about} />Let these hooks run</label>
+    </div>
+  );
+}
 
 type Step = { at: 'source' } | { at: 'choose'; source: string; from: { name: string; description: string }[] } | { at: 'installed'; plugin: PluginInfo };
 
@@ -89,6 +101,7 @@ function PluginModal({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
 function EnableModal({ rt, plugin, onClose }: { rt: Runtime; plugin: PluginInfo; onClose: () => void }) {
   const uses = (id: string) => !!rt.bots.find((b) => b.id === id)?.plugins?.includes(plugin.name);
   const [picked, setPicked] = useState(() => rt.bots.map((b) => b.id).filter(uses));
+  const [hooksOn, setHooksOn] = useState(!!plugin.hooksOn);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const save = async () => {
@@ -101,6 +114,7 @@ function EnableModal({ rt, plugin, onClose }: { rt: Runtime; plugin: PluginInfo;
         const others = (b.plugins ?? []).filter((n) => n !== plugin.name);
         await rt.client.put(`/api/bots/${b.id}`, { plugins: on ? [...others, plugin.name] : others });
       }
+      if (hooksOn !== !!plugin.hooksOn) await rt.client.put(`/api/plugins/${encodeURIComponent(plugin.name)}`, { hooksOn });
       await rt.reload();
       onClose();
     } catch (e: any) {
@@ -121,6 +135,7 @@ function EnableModal({ rt, plugin, onClose }: { rt: Runtime; plugin: PluginInfo;
         ))}
       </div>
       {!rt.bots.length && <p className="note">No teammates on this runtime yet.</p>}
+      {plugin.hooks.length > 0 && <><span className="field-label">Hooks</span><Hooks plugin={plugin} on={hooksOn} onChange={setHooksOn} /></>}
       {err && <div className="note error">{err}</div>}
       <footer className="page-foot"><button className="btn primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Done'}</button></footer>
     </Modal>
@@ -130,8 +145,9 @@ function EnableModal({ rt, plugin, onClose }: { rt: Runtime; plugin: PluginInfo;
 export function Plugins({ rt }: { rt: Runtime }) {
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState('');
+  const [shown, setShown] = useState('');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const run = async (p: PluginInfo, doing: 'update' | 'remove', fn: () => Promise<string>) => {
+  const run = async (p: PluginInfo, doing: 'update' | 'change' | 'remove', fn: () => Promise<string>) => {
     setBusy(p.name);
     setNote(null);
     try {
@@ -146,10 +162,17 @@ export function Plugins({ rt }: { rt: Runtime }) {
   const update = (p: PluginInfo) =>
     run(p, 'update', async () => {
       const now = await rt.client.post<PluginInfo>(`/api/plugins/${encodeURIComponent(p.name)}/update`);
-      return now.commit && now.commit === p.commit ? `${p.title} is up to date.` : `${p.title} was updated.`;
+      if (now.commit && now.commit === p.commit) return `${p.title} is up to date.`;
+      const changed = now.hooksOn && JSON.stringify(now.hooks) !== JSON.stringify(p.hooks);
+      return `${p.title} was updated.${changed ? ' Its hooks changed and are still on.' : ''}`;
+    });
+  const allowHooks = (p: PluginInfo, hooksOn: boolean) =>
+    run(p, 'change', async () => {
+      await rt.client.put(`/api/plugins/${encodeURIComponent(p.name)}`, { hooksOn });
+      return `Hooks of ${p.title} are ${hooksOn ? 'on' : 'off'}.`;
     });
   const remove = (p: PluginInfo) => {
-    if (!confirm(`Remove ${p.title}? Teammates that use it lose its skills, subagents and rules.`)) return;
+    if (!confirm(`Remove ${p.title}? Teammates that use it lose its skills, subagents, rules and hooks.`)) return;
     void run(p, 'remove', async () => {
       await rt.client.del(`/api/plugins/${encodeURIComponent(p.name)}`);
       return `${p.title} was removed.`;
@@ -158,7 +181,7 @@ export function Plugins({ rt }: { rt: Runtime }) {
   return (
     <section>
       <div className="row-head"><h3>Plugins</h3><button className="btn sm" onClick={() => setAdding(true)}><Icon name="plus" size={12} /> Add plugin</button></div>
-      <p className="lede">Skills, subagents and rules for teammates, in the Cursor plugin format. Turn a plugin on for each teammate that should use it.</p>
+      <p className="lede">Skills, subagents, rules and hooks for teammates, in the Cursor plugin format. Turn a plugin on for each teammate that should use it. Its hooks stay off until you let them run here.</p>
       <ul className="list">
         {rt.plugins.map((p) => {
           const from = p.entry ? `${p.source} · ${p.entry}` : p.source;
@@ -169,9 +192,12 @@ export function Plugins({ rt }: { rt: Runtime }) {
                 <small className="wrap">{contents(p)}</small>
                 <small title={from}>{from}</small>
                 {p.ignored.length > 0 && <small className="wrap">Not used by Crew: {p.ignored.join(', ')}</small>}
+                {p.hookError && <small className="wrap bad">Last hook failure: {p.hookError}</small>}
+                {p.hooks.length > 0 && <button className="btn sm" onClick={() => setShown(shown === p.name ? '' : p.name)} aria-expanded={shown === p.name} aria-label={`Hooks of ${p.title}: ${p.hooksOn ? 'on' : 'off'}`}><span className={`chev ${shown === p.name ? 'open' : ''}`}><Icon name="chevron" size={12} /></span>Hooks {p.hooksOn ? 'on' : 'off'}</button>}
               </div>
               <button className="btn sm" disabled={!!busy} onClick={() => update(p)} aria-label={`Update ${p.title}`}>{busy === p.name ? 'Working…' : 'Update'}</button>
               <button className="icon-btn" disabled={!!busy} onClick={() => remove(p)} aria-label={`Remove ${p.title}`}><Icon name="trash" size={14} /></button>
+              {shown === p.name && <Hooks plugin={p} on={!!p.hooksOn} onChange={(on) => { if (!busy) void allowHooks(p, on); }} />}
             </li>
           );
         })}

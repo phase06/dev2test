@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { usd, type Bot, type Message, type Part, type Runtime, type SkillInfo, type Thread } from './api';
+import { usd, type AutoSource, type Bot, type Message, type Part, type Runtime, type SkillInfo, type Thread } from './api';
 import { Markdown } from './md';
 import { Avatar, Icon } from './ui';
 
@@ -24,7 +24,7 @@ function describe(p: ToolPart): { label: string; detail: string } {
     case 'remember': return { label: 'Remember', detail: a.note || '' };
     case 'save_routine': return { label: 'Save routine', detail: `${a.name || ''}${a.cron ? ` · ${a.cron}` : ''}` };
     case 'skill': return { label: 'Skill', detail: a.name || '' };
-    case 'task': return { label: 'Subagent', detail: `${a.description || ''}${a.subagent_type ? ` · ${a.subagent_type}` : ''}` };
+    case 'task': return { label: a.resume ? 'Continue subagent' : 'Subagent', detail: `${a.description || ''}${a.subagent_type ? ` · ${a.subagent_type}` : ''}` };
     default: return { label: p.name.replace(/^mcp__/, '').replace(/__/g, ' · '), detail: p.args.length > 2 ? p.args : '' };
   }
 }
@@ -33,26 +33,35 @@ const STATUS_TEXT: Record<ToolPart['status'], string> = {
   pending: 'queued', approval: 'needs approval', running: 'running…', done: '', error: 'failed', denied: 'denied',
 };
 
+function CardTop({ open, onToggle, label, detail, status, sub, onOpenThread }: { open: boolean; onToggle: () => void; label: string; detail: string; status: string; sub?: Thread; onOpenThread: (id: string) => void }) {
+  return (
+    <div className="tool-top">
+      <button className="tool-head" onClick={onToggle} aria-expanded={open}>
+        <span className={`chev ${open ? 'open' : ''}`}><Icon name="chevron" size={12} /></span>
+        <span className="tool-label">{label}</span>
+        <span className="tool-detail">{detail}</span>
+        {status && <span className="tool-status">{status}</span>}
+      </button>
+      {sub && <button className="btn sm" onClick={() => onOpenThread(sub.id)} title={`Open “${sub.title}”`}>Open</button>}
+    </div>
+  );
+}
+
 function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runtime; botId?: string; onOpenThread: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const { label, detail } = describe(part);
   const asking = part.status === 'approval';
   const sub = rt.threads.find((t) => t.id === part.threadId);
+  // A call that started or continued a background subagent is done long before the subagent is.
+  const inBackground = !!sub && part.status === 'done' && (!!sub.background || rt.status.threads.includes(sub.id));
   // Approvals are known per teammate, not per thread, so this can only say that the subagent may be the one waiting.
-  const subMayAsk = !!sub && part.status === 'running' && rt.status.bots[sub.members[0]] === 'approval';
-  const status = subMayAsk ? 'may need approval' : STATUS_TEXT[part.status];
+  const subMayAsk = !!sub && (part.status === 'running' || inBackground) && rt.status.bots[sub.members[0]] === 'approval';
+  const hookBlocked = part.status === 'denied' && !!part.hook && !part.decision;
+  const status = subMayAsk ? 'may need approval' : inBackground ? 'still working…' : hookBlocked ? 'blocked by plugin' : STATUS_TEXT[part.status];
   const decide = (decision: string) => rt.client.post(`/api/approvals/${part.approvalId}`, { decision }).catch(() => {});
   return (
     <div className={`tool ${subMayAsk ? 'approval' : part.status}`}>
-      <div className="tool-top">
-        <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open || asking}>
-          <span className={`chev ${open || asking ? 'open' : ''}`}><Icon name="chevron" size={12} /></span>
-          <span className="tool-label">{label}</span>
-          <span className="tool-detail">{detail}</span>
-          {status && <span className="tool-status">{status}</span>}
-        </button>
-        {sub && <button className="btn sm" onClick={() => onOpenThread(sub.id)} title={`Open “${sub.title}”`}>Open</button>}
-      </div>
+      <CardTop open={open || asking} onToggle={() => setOpen(!open)} label={label} detail={detail || sub?.title || ''} status={status} sub={sub} onOpenThread={onOpenThread} />
       {(open || asking) && (
         <div className="tool-body">
           <pre>{part.name === 'shell' ? `$ ${detail}` : part.args}</pre>
@@ -64,6 +73,7 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
           <img className="shot" src={rt.client.fileUrl(botId, p)} alt={`Image from ${part.name}: ${p}`} />
         </a>
       ))}
+      {(asking || hookBlocked) && part.hook && <div className="guard-note">{asking ? 'A plugin asks you to check this: ' : 'A plugin blocked this: '}{part.hook}</div>}
       {asking && part.guard && (
         <div className="guard-note">
           This conversation contains content from outside (a web page, the browser or a connector), which could carry instructions
@@ -74,13 +84,28 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
         <div className="approve">
           <button className="btn primary sm" onClick={() => decide('approve')}>Approve</button>
           <button className="btn sm" onClick={() => decide('deny')}>Deny</button>
-          {part.guard ? (
+          {part.hook ? null : part.guard ? (
             <button className="btn ghost sm" onClick={() => decide('conversation')} title="Stop asking because of outside content in this conversation">Allow for this conversation</button>
           ) : (
             <button className="btn ghost sm" onClick={() => decide('always')} title="Switch this teammate to the Autonomous policy">Always allow for this teammate</button>
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+const REPORT_STATUS = { done: 'done', error: 'failed', stopped: 'stopped' };
+
+/** A background subagent's report. It can be very long, so only its first line (past any heading) shows until opened. */
+function Report({ text, auto, rt, onOpenThread }: { text: string; auto: Extract<AutoSource, { by: 'subagent' }>; rt: Runtime; onOpenThread: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const lines = text.split('\n').filter((l) => /[\p{L}\p{N}]/u.test(l));
+  const first = lines.find((l) => !l.startsWith('#')) ?? lines[0] ?? '';
+  return (
+    <div className={`tool ${auto.status}`}>
+      <CardTop open={open} onToggle={() => setOpen(!open)} label="Report" detail={first.replace(/^[\s#>*-]+|\*\*|`/g, '')} status={REPORT_STATUS[auto.status]} sub={rt.threads.find((t) => t.id === auto.threadId)} onOpenThread={onOpenThread} />
+      {open && <div className="tool-body"><Markdown text={text} /></div>}
     </div>
   );
 }
@@ -108,10 +133,11 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
         <div className="msg-meta">
           <strong>{m.author.name}</strong>
           {bot?.role && <span>{bot.role}</span>}
+          {m.auto?.by === 'hook' && <span>Written by a plugin, not by you</span>}
           <time>{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
           {m.usage && <UsageBadge u={m.usage} cost={m.cost} />}
         </div>
-        {m.parts.map((p, i) => (
+        {m.auto?.by === 'subagent' ? <Report text={m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n')} auto={m.auto} rt={rt} onOpenThread={onOpenThread} /> : m.parts.map((p, i) => (
           <Fragment key={(p.type === 'tool' ? p.id : 't') + i}>
             {i === foldAt && i > 0 && (
               <div className="divider small">
@@ -121,6 +147,7 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
             {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
           </Fragment>
         ))}
+        {m.blocked !== undefined && <div className="note error"><strong>Not sent to teammates.</strong> A plugin blocked this message{m.blocked ? `: ${m.blocked}` : '.'}</div>}
         {working && !m.parts.some((p) => p.type === 'tool' && p.status === 'approval') && <div className="typing"><i /><i /><i /></div>}
         {m.status === 'stopped' && <div className="note">Stopped.</div>}
         {m.status === 'error' && <div className={`note ${m.limited ? 'limited' : 'error'}`}>{m.refusal ? <strong>Declined. </strong> : null}{m.error}</div>}
@@ -200,6 +227,8 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
   const menu = closed ? null : menuAt(draft, caret, thread.kind === 'group' ? members : [], skills);
   const active = menu ? Math.min(pick, menu.options.length - 1) : 0;
   const parent = rt.threads.find((t) => t.id === thread.parentId);
+  const subs = rt.threads.filter((t) => t.parentId === thread.id && t.background);
+  const stop = <button className="btn sm" onClick={() => rt.client.post(`/api/threads/${thread.id}/stop`)}><Icon name="stop" size={12} /> {subs.length + Number(busy) > 1 ? 'Stop all' : 'Stop'}</button>;
 
   useEffect(() => {
     setMsgs(null);
@@ -236,7 +265,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [msgs]);
+  }, [msgs, subs.length]);
 
   // Images load after layout; keep the view pinned to the bottom when they do.
   useEffect(() => {
@@ -328,6 +357,15 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
       ) : (
         <div className="composer">
           {err && <div className="note error">{err}</div>}
+          {subs.length > 0 && (
+            <div className="note subs">
+              <span role="status">{subs.length} subagent{subs.length > 1 ? 's' : ''} working in the background{subs.some((t) => rt.status.bots[t.members[0]] === 'approval') && <b> · may need approval</b>}</span>
+              <div>
+                {subs.map((t) => <button key={t.id} className="chip" onClick={() => onOpenThread(t.id)} title={`Open “${t.title}”`}>{t.title}</button>)}
+              </div>
+              {stop}
+            </div>
+          )}
           <div className="composer-box">
             {menu && (
               <div className={`mention-menu ${menu.kind}`} role="listbox" id={listId} aria-label={menu.kind === 'mention' ? 'Teammates' : 'Skills'}>
@@ -384,7 +422,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
                 }
               }}
             />
-            {busy && <button className="btn sm" onClick={() => rt.client.post(`/api/threads/${thread.id}/stop`)}><Icon name="stop" size={12} /> Stop</button>}
+            {busy && !subs.length && stop}
             <button className="btn primary sm" disabled={!draft.trim()} onClick={send} aria-label="Send"><Icon name="send" size={14} /></button>
           </div>
         </div>
