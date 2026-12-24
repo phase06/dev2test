@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { usd, type Bot, type Message, type Part, type Runtime, type Thread } from './api';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { usd, type Bot, type Message, type Part, type Runtime, type SkillInfo, type Thread } from './api';
 import { Markdown } from './md';
 import { Avatar, Icon } from './ui';
 
@@ -23,6 +23,8 @@ function describe(p: ToolPart): { label: string; detail: string } {
     case 'ask_teammate': return { label: `Ask ${a.teammate}`, detail: a.message || '' };
     case 'remember': return { label: 'Remember', detail: a.note || '' };
     case 'save_routine': return { label: 'Save routine', detail: `${a.name || ''}${a.cron ? ` · ${a.cron}` : ''}` };
+    case 'skill': return { label: 'Skill', detail: a.name || '' };
+    case 'task': return { label: 'Subagent', detail: `${a.description || ''}${a.subagent_type ? ` · ${a.subagent_type}` : ''}` };
     default: return { label: p.name.replace(/^mcp__/, '').replace(/__/g, ' · '), detail: p.args.length > 2 ? p.args : '' };
   }
 }
@@ -31,19 +33,26 @@ const STATUS_TEXT: Record<ToolPart['status'], string> = {
   pending: 'queued', approval: 'needs approval', running: 'running…', done: '', error: 'failed', denied: 'denied',
 };
 
-function ToolCard({ part, rt, botId }: { part: ToolPart; rt: Runtime; botId?: string }) {
+function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runtime; botId?: string; onOpenThread: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const { label, detail } = describe(part);
   const asking = part.status === 'approval';
+  const sub = rt.threads.find((t) => t.id === part.threadId);
+  // Approvals are known per teammate, not per thread, so this can only say that the subagent may be the one waiting.
+  const subMayAsk = !!sub && part.status === 'running' && rt.status.bots[sub.members[0]] === 'approval';
+  const status = subMayAsk ? 'may need approval' : STATUS_TEXT[part.status];
   const decide = (decision: string) => rt.client.post(`/api/approvals/${part.approvalId}`, { decision }).catch(() => {});
   return (
-    <div className={`tool ${part.status}`}>
-      <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open || asking}>
-        <span className={`chev ${open || asking ? 'open' : ''}`}><Icon name="chevron" size={12} /></span>
-        <span className="tool-label">{label}</span>
-        <span className="tool-detail">{detail}</span>
-        {STATUS_TEXT[part.status] && <span className="tool-status">{STATUS_TEXT[part.status]}</span>}
-      </button>
+    <div className={`tool ${subMayAsk ? 'approval' : part.status}`}>
+      <div className="tool-top">
+        <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open || asking}>
+          <span className={`chev ${open || asking ? 'open' : ''}`}><Icon name="chevron" size={12} /></span>
+          <span className="tool-label">{label}</span>
+          <span className="tool-detail">{detail}</span>
+          {status && <span className="tool-status">{status}</span>}
+        </button>
+        {sub && <button className="btn sm" onClick={() => onOpenThread(sub.id)} title={`Open “${sub.title}”`}>Open</button>}
+      </div>
       {(open || asking) && (
         <div className="tool-body">
           <pre>{part.name === 'shell' ? `$ ${detail}` : part.args}</pre>
@@ -89,7 +98,7 @@ function UsageBadge({ u, cost }: { u: NonNullable<Message['usage']>; cost?: numb
   );
 }
 
-function MessageRow({ m, rt, bot }: { m: Message; rt: Runtime; bot?: Bot }) {
+function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot?: Bot; onOpenThread: (id: string) => void }) {
   const working = m.status === 'streaming';
   const foldAt = m.runSummary?.upTo ?? m.clearedUpTo;
   return (
@@ -109,7 +118,7 @@ function MessageRow({ m, rt, bot }: { m: Message; rt: Runtime; bot?: Bot }) {
                 <span>{m.runSummary ? `${m.author.name} sees a summary of the steps above` : `Outputs above were cleared from ${m.author.name}'s context`}</span>
               </div>
             )}
-            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} />}
+            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
           </Fragment>
         ))}
         {working && !m.parts.some((p) => p.type === 'tool' && p.status === 'approval') && <div className="typing"><i /><i /><i /></div>}
@@ -120,18 +129,60 @@ function MessageRow({ m, rt, bot }: { m: Message; rt: Runtime; bot?: Bot }) {
   );
 }
 
-function mentionAt(text: string, caret: number, members: Bot[]): { start: number; matches: Bot[] } | null {
-  const m = /(^|\s)@([^@\n]*)$/.exec(text.slice(0, caret));
+/** `insert` replaces what was typed, from the menu's `start` to the caret. */
+type Option = { insert: string; label: string; note: string; bot?: Bot };
+type Menu = { kind: 'mention' | 'skill'; start: number; options: Option[] };
+
+function menuAt(text: string, caret: number, mentionable: Bot[], skills: SkillInfo[]): Menu | null {
+  const before = text.slice(0, caret);
+  const slash = /(^|\s)\/([^\s/]*)$/.exec(before);
+  const m = slash ?? /(^|\s)@([^@\n]*)$/.exec(before);
   if (!m) return null;
+  const start = m.index + m[1].length;
+  const kind = slash ? 'skill' : 'mention';
   const q = m[2].toLowerCase();
-  const matches = members.filter((b) => {
-    const name = b.name.toLowerCase();
-    return name.startsWith(q) || name.split(/\s+/).some((w) => w.startsWith(q));
-  });
-  return matches.length ? { start: m.index + m[1].length, matches } : null;
+  let options: Option[];
+  if (kind === 'mention')
+    options = mentionable
+      .filter((b) => {
+        const name = b.name.toLowerCase();
+        return name.startsWith(q) || name.split(/\s+/).some((w) => w.startsWith(q));
+      })
+      .map((b) => ({ insert: '@' + b.name, label: b.name, note: b.role, bot: b }));
+  else if (/^[^\s/]*\//.test(text.slice(caret))) return null; // the caret is inside a path
+  else {
+    const at = (s: SkillInfo) => (q.includes(':') ? `${s.plugin ?? ''}:${s.name}` : s.name).toLowerCase().indexOf(q);
+    const shared = (s: SkillInfo) => skills.some((o) => o !== s && o.name === s.name);
+    // A workspace skill that shares its name with a plugin's can't be called: /name loads the plugin's.
+    const callable = skills.filter((s) => s.plugin || !shared(s));
+    options = [...callable.filter((s) => at(s) === 0), ...callable.filter((s) => at(s) > 0)].map((s) => {
+      const insert = shared(s) ? `/${s.plugin}:${s.name}` : `/${s.name}`;
+      return { insert, label: insert, note: s.description };
+    });
+  }
+  return options.length ? { kind, start, options } : null;
 }
 
-export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void }) {
+/** Skills `/` can load here: those of every member, without duplicates. */
+function useSkills(rt: Runtime, thread: Thread, members: Bot[]): SkillInfo[] {
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const installed = useMemo(() => JSON.stringify(rt.plugins), [rt.plugins]);
+  const enabled = JSON.stringify(members.map((b) => [b.id, b.plugins]));
+  useEffect(() => {
+    let live = true;
+    if (thread.kind === 'internal') return setSkills([]);
+    void Promise.all(members.map((b) => rt.client.get<SkillInfo[]>(`/api/bots/${b.id}/skills`).catch(() => []))).then((lists) => {
+      const unique = new Map(lists.flat().map((s) => [`${s.plugin ?? ''}:${s.name}`, s]));
+      if (live) setSkills([...unique.values()].sort((a, b) => a.name.localeCompare(b.name)));
+    });
+    return () => {
+      live = false;
+    };
+  }, [rt.client, thread.id, installed, enabled]);
+  return skills;
+}
+
+export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void; onOpenThread: (id: string) => void }) {
   const [msgs, setMsgs] = useState<Message[] | null>(null);
   const [draft, setDraft] = useState('');
   const [err, setErr] = useState('');
@@ -145,8 +196,10 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
   const [closed, setClosed] = useState(false);
   const listId = useId();
   const caretAfter = useRef<number | null>(null);
-  const menu = thread.kind === 'group' && !closed ? mentionAt(draft, caret, members) : null;
-  const active = menu ? Math.min(pick, menu.matches.length - 1) : 0;
+  const skills = useSkills(rt, thread, members);
+  const menu = closed ? null : menuAt(draft, caret, thread.kind === 'group' ? members : [], skills);
+  const active = menu ? Math.min(pick, menu.options.length - 1) : 0;
+  const parent = rt.threads.find((t) => t.id === thread.parentId);
 
   useEffect(() => {
     setMsgs(null);
@@ -210,11 +263,11 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
     }
   };
 
-  const insert = (b: Bot) => {
+  const insert = (o: Option) => {
     if (!menu) return;
-    const at = menu.start + b.name.length + 2;
+    const at = menu.start + o.insert.length + 1;
     caretAfter.current = at;
-    setDraft(draft.slice(0, menu.start) + '@' + b.name + ' ' + draft.slice(caret));
+    setDraft(draft.slice(0, menu.start) + o.insert + ' ' + draft.slice(caret));
     setCaret(at);
     input.current?.focus();
   };
@@ -225,7 +278,11 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
     caretAfter.current = null;
   }, [draft]);
 
-  const kind = { dm: 'Direct message', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
+  useEffect(() => {
+    if (menu) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [listId, active, draft, !menu]);
+
+  const kind = thread.parentId ? 'Subagent' : { dm: 'Direct message', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
   return (
     <div className="chat">
       <header className="chat-head">
@@ -239,6 +296,7 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
           )}
         </div>
         <div className="members">
+          {parent && <button className="btn sm" onClick={() => onOpenThread(parent.id)} title={`Open “${parent.title}”`}>Parent chat</button>}
           {members.map((b) => (
             <button key={b.id} className="member" onClick={() => onEditBot(b.id)} title={`${b.name} — ${b.role}`}>
               <Avatar bot={b} size={24} status={rt.status.bots[b.id]} />
@@ -260,24 +318,24 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
         {msgs?.map((m, i) => (
           <Fragment key={m.id}>
             {thread.summary?.count === i && i > 0 && <div className="divider"><span>Teammates see a summary of everything above this line</span></div>}
-            <MessageRow m={m} rt={rt} bot={rt.bots.find((b) => b.id === m.author.id)} />
+            <MessageRow m={m} rt={rt} bot={rt.bots.find((b) => b.id === m.author.id)} onOpenThread={onOpenThread} />
           </Fragment>
         ))}
       </div>
 
       {thread.kind === 'internal' ? (
-        <div className="composer-note">This thread shows teammates delegating to each other. It's read-only.</div>
+        <div className="composer-note">{thread.parentId ? `This thread shows a subagent working for ${members[0]?.name ?? 'a teammate'}.` : 'This thread shows teammates delegating to each other.'} It's read-only.</div>
       ) : (
         <div className="composer">
           {err && <div className="note error">{err}</div>}
           <div className="composer-box">
             {menu && (
-              <div className="mention-menu" role="listbox" id={listId} aria-label="Teammates">
-                {menu.matches.map((b, i) => (
-                  <div key={b.id} id={`${listId}-${i}`} role="option" aria-selected={i === active} className={i === active ? 'on' : ''} onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setPick(i)} onClick={() => insert(b)}>
-                    <Avatar bot={b} size={20} />
-                    <span>{b.name}</span>
-                    <small>{b.role}</small>
+              <div className={`mention-menu ${menu.kind}`} role="listbox" id={listId} aria-label={menu.kind === 'mention' ? 'Teammates' : 'Skills'}>
+                {menu.options.map((o, i) => (
+                  <div key={o.insert} id={`${listId}-${i}`} role="option" aria-selected={i === active} className={i === active ? 'on' : ''} onMouseDown={(e) => e.preventDefault()} onMouseMove={() => setPick(i)} onClick={() => insert(o)}>
+                    {o.bot && <Avatar bot={o.bot} size={20} />}
+                    <span>{o.label}</span>
+                    <small title={o.note}>{o.note}</small>
                   </div>
                 ))}
               </div>
@@ -303,7 +361,7 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
                 if (menu) {
-                  const n = menu.matches.length;
+                  const n = menu.options.length;
                   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                     e.preventDefault();
                     setPick((active + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
@@ -311,7 +369,7 @@ export function Chat({ rt, thread, onEditBot }: { rt: Runtime; thread: Thread; o
                   }
                   if (e.key === 'Enter' || e.key === 'Tab') {
                     e.preventDefault();
-                    insert(menu.matches[active]);
+                    insert(menu.options[active]);
                     return;
                   }
                   if (e.key === 'Escape') {

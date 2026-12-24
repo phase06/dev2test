@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Client, TEMPLATES, usd, type Bot, type Conn, type Runtime, type UiConfig } from './api';
+import { Client, TEMPLATES, usd, type Bot, type Conn, type PluginInfo, type Runtime, type UiConfig } from './api';
 import { newAvatarSeed } from './robot';
 import { Avatar, Field, Icon } from './ui';
 
@@ -25,11 +25,12 @@ const blank = (rt: Runtime): Draft => ({
   providerId: rt.config?.providers[0]?.id || '', model: rt.config?.providers[0]?.models[0] || '',
   policy: 'ask', isolation: rt.info?.sandbox.available ? 'container' : 'host',
   tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false },
+  plugins: [],
 });
 
 export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; botId: string | null; others: Conn[]; onDone: () => void; onChat: (bot: Bot) => void }) {
   const existing = rt.bots.find((b) => b.id === botId);
-  const withDefaults = (b: Bot): Draft => ({ ...b, isolation: b.isolation ?? 'host', tools: { ...blank(rt).tools, ...b.tools } });
+  const withDefaults = (b: Bot): Draft => ({ ...b, isolation: b.isolation ?? 'host', tools: { ...blank(rt).tools, ...b.tools }, plugins: b.plugins ?? [] });
   const [d, setD] = useState<Draft>(existing ? withDefaults(existing) : blank(rt));
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
@@ -73,8 +74,11 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
       const target = new Client(conn);
       const cfg = await target.get<UiConfig>('/api/config');
       const match = cfg.providers.find((p) => p.id === d.providerId || p.name === provider?.name);
-      await target.post('/api/bots', { ...d, avatar: d.avatar || existing?.id, providerId: match?.id ?? cfg.providers[0]?.id ?? '', policy: 'auto' });
-      setNote(`Copied to ${conn.name}${match ? '' : ' — pick a model provider for it there'}. It starts with a fresh workspace and memory.`);
+      const there = await target.get<PluginInfo[]>('/api/plugins').catch(() => []);
+      const plugins = (d.plugins ?? []).filter((n) => there.some((p) => p.name === n));
+      const missing = (d.plugins ?? []).filter((n) => !plugins.includes(n));
+      await target.post('/api/bots', { ...d, plugins, avatar: d.avatar || existing?.id, providerId: match?.id ?? cfg.providers[0]?.id ?? '', policy: 'auto' });
+      setNote(`Copied to ${conn.name}${match ? '' : ' — pick a model provider for it there'}. It starts with a fresh workspace and memory.${missing.length ? ` Not installed there: ${missing.join(', ')}. Add them in Settings there, then turn them on in its profile.` : ''}`);
     } catch (e: any) {
       setErr(`Copy failed: ${e.message}`);
     }
@@ -226,6 +230,21 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
           ))}
         </div>
       </section>
+
+      {rt.plugins.length > 0 && (
+        <section>
+          <h3>Skills and plugins</h3>
+          <div className="toggles">
+            {rt.plugins.map((p) => (
+              <label key={p.name}>
+                <input type="checkbox" checked={!!d.plugins?.includes(p.name)}
+                  onChange={(e) => set({ plugins: [...(d.plugins ?? []).filter((n) => n !== p.name), ...(e.target.checked ? [p.name] : [])] })} />
+                <span><strong>{p.title}</strong>{p.description}</span>
+              </label>
+            ))}
+          </div>
+        </section>
+      )}
 
       {existing && memory !== null && (
         <section>

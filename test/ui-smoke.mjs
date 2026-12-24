@@ -177,6 +177,50 @@ try {
   await page.locator('.usage').last().waitFor();
   await shot('image-and-usage');
 
+  // Plugins: install one from a folder, turn it on for Ada, and use its hidden skill from the slash menu.
+  const kit = path.join(tmp, 'smoke-kit');
+  const put = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(kit, file)), { recursive: true });
+    fs.writeFileSync(path.join(kit, file), text);
+  };
+  put('.cursor-plugin/plugin.json', JSON.stringify({ name: 'smoke-kit', displayName: 'Smoke kit', version: '1.2.0', description: 'Skills for the smoke test.' }));
+  put('skills/tidy-notes/SKILL.md', '---\nname: tidy-notes\ndescription: Tidy up meeting notes.\n---\n\nSort the notes by date.\n');
+  put('skills/tidy-secret/SKILL.md', '---\nname: tidy-secret\ndescription: Only when the user names it.\ndisable-model-invocation: true\n---\n\nANSWER-WITH-CARE\n');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Add plugin' }).click();
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Source' }).fill(kit);
+  await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
+  const enable = page.getByRole('dialog', { name: /is installed$/ });
+  await enable.getByText(/^2 skills\./).waitFor();
+  if (await enable.getByRole('checkbox', { checked: true }).count()) errors.push('a new plugin is on for a teammate by default');
+  await enable.getByRole('checkbox', { name: /Ada/ }).check();
+  await shot('plugin-installed');
+  await enable.getByRole('button', { name: 'Done' }).click();
+  await enable.waitFor({ state: 'hidden' });
+  await page.locator('.list li', { hasText: kit }).getByText('2 skills').waitFor();
+  await page.getByRole('button', { name: 'Edit Ada' }).click({ force: true });
+  await page.getByRole('heading', { name: 'Skills and plugins' }).scrollIntoViewIfNeeded();
+  await page.getByRole('checkbox', { name: /Skills for the smoke test/, checked: true }).waitFor();
+  await shot('plugin-in-profile');
+
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  const adaInput = page.getByPlaceholder('Message Ada');
+  await adaInput.click();
+  await page.keyboard.type('/tidy');
+  const skillMenu = page.getByRole('listbox', { name: 'Skills' });
+  await skillMenu.getByRole('option', { name: /tidy-notes/, selected: true }).waitFor();
+  await page.keyboard.press('ArrowDown');
+  await skillMenu.getByRole('option', { name: /tidy-secret/, selected: true }).waitFor();
+  await shot('slash-menu');
+  await page.keyboard.press('Enter');
+  await skillMenu.waitFor({ state: 'hidden' });
+  if ((await adaInput.inputValue()) !== '/tidy-secret ') errors.push(`slash menu insert gave ${JSON.stringify(await adaInput.inputValue())}`);
+  await page.keyboard.type('please');
+  await page.keyboard.press('Enter');
+  await page.locator('.msg.user').last().getByText('/tidy-secret please').waitFor();
+  await page.locator('.msg.bot').last().getByText(/Hello from Ada/).waitFor();
+  if (!mock.requests.some((r) => JSON.stringify(r).includes('ANSWER-WITH-CARE'))) errors.push('the skill named with / did not reach the model');
+
   // Team memory.
   await page.getByRole('button', { name: 'Team', exact: true }).click();
   await page.locator('.team-memory textarea').fill('- We ship on Fridays.\n- The CTO is Sam.');

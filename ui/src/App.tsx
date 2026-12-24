@@ -23,6 +23,22 @@ function readToken() {
   return ls.get('crew.token') || '';
 }
 
+/**
+ * The Threads list: everything but DMs. A subagent's thread is listed while it works or is open, and under
+ * a listed parent also while that conversation is open.
+ */
+function threadRows(threads: Thread[], open: Thread | undefined, working: string[]): { t: Thread; sub: boolean }[] {
+  const listed = threads.filter((t) => {
+    if (t.kind === 'dm') return false;
+    if (!t.parentId || t === open || working.includes(t.id)) return true;
+    const parent = threads.find((p) => p.id === t.parentId);
+    return !!open && !!parent && parent.kind !== 'dm' && (open === parent || open.parentId === parent.id);
+  });
+  const withSubs = (t: Thread, sub: boolean): { t: Thread; sub: boolean }[] =>
+    [{ t, sub }, ...listed.filter((c) => c.parentId === t.id).flatMap((c) => withSubs(c, true))];
+  return listed.filter((t) => !listed.some((p) => p.id === t.parentId)).flatMap((t) => withSubs(t, false));
+}
+
 export default function App() {
   const [token, setToken] = useState(readToken);
   const [input, setInput] = useState('');
@@ -86,7 +102,7 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
     setView({ type: 'thread', id: t.id });
   };
   const thread = view.type === 'thread' ? rt.threads.find((t) => t.id === view.id) : undefined;
-  const threads = [...rt.threads].sort((a, b) => b.updatedAt - a.updatedAt);
+  const rows = threadRows([...rt.threads].sort((a, b) => b.updatedAt - a.updatedAt), thread, rt.status.threads);
   const waiting = Object.values(rt.status.bots).filter((s) => s === 'approval').length;
 
   return (
@@ -128,16 +144,16 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
           {!rt.bots.length && !rt.loading && <p className="side-empty">No teammates on this runtime yet.</p>}
 
           <div className="side-head"><span>Threads</span><button className="icon-btn" disabled={rt.bots.length < 2} onClick={() => setGrouping(true)} aria-label="New group chat" title={rt.bots.length < 2 ? 'Add two teammates to start a group chat' : 'New group chat'}><Icon name="users" size={14} /></button></div>
-          {threads.filter((t) => t.kind !== 'dm').map((t) => (
-            <div key={t.id} className={`row ${thread?.id === t.id ? 'on' : ''}`}>
+          {rows.map(({ t, sub }) => (
+            <div key={t.id} className={`row ${sub ? 'sub' : ''} ${thread?.id === t.id ? 'on' : ''}`}>
               <button className="row-main" onClick={() => setView({ type: 'thread', id: t.id })}>
                 <span className="thread-ico"><Icon name={t.kind === 'group' ? 'users' : t.kind === 'routine' ? 'clock' : 'link'} size={14} /></span>
-                <span className="row-text"><strong>{t.title}</strong><small>{rt.status.threads.includes(t.id) ? 'Working…' : t.kind === 'group' ? `${t.members.length} teammates` : t.kind === 'routine' ? 'Routine runs' : 'Delegation'}</small></span>
+                <span className="row-text"><strong>{t.title}</strong><small>{rt.status.threads.includes(t.id) ? 'Working…' : t.kind === 'group' ? `${t.members.length} teammates` : t.kind === 'routine' ? 'Routine runs' : t.parentId ? 'Subagent' : 'Delegation'}</small></span>
               </button>
               <button className="icon-btn hover" onClick={async () => { if (!confirm(`Delete “${t.title}” and its history?`)) return; await rt.client.del(`/api/threads/${t.id}`); if (thread?.id === t.id) setView({ type: 'home' }); }} aria-label={`Delete ${t.title}`}><Icon name="x" size={14} /></button>
             </div>
           ))}
-          {!threads.some((t) => t.kind !== 'dm') && <p className="side-empty">Group chats, routine runs and delegations appear here.</p>}
+          {!rows.length && <p className="side-empty">Group chats, routine runs and delegations appear here.</p>}
         </div>
 
         <nav className="side-nav">
@@ -150,7 +166,7 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
 
       <main onClick={() => menu && setMenu(false)}>
         {!rt.online && !rt.loading && <div className="banner">Can't reach “{conn.name}” ({conn.url}). {rt.error} <button className="btn sm" onClick={rt.reload}>Retry</button></div>}
-        {view.type === 'thread' && thread ? <Chat rt={rt} thread={thread} onEditBot={(id) => setView({ type: 'bot', id })} />
+        {view.type === 'thread' && thread ? <Chat rt={rt} thread={thread} onEditBot={(id) => setView({ type: 'bot', id })} onOpenThread={(id) => setView({ type: 'thread', id })} />
           : view.type === 'bot' ? <BotEditor rt={rt} botId={view.id} others={conns.filter((c) => c.id !== conn.id)} onDone={() => setView({ type: 'home' })} onChat={(b) => void openDm(b)} />
           : view.type === 'routines' ? <Routines rt={rt} onOpenThread={async (id) => { await rt.reload(); setView({ type: 'thread', id }); }} />
           : view.type === 'history' ? <History rt={rt} onOpenThread={(id) => setView({ type: 'thread', id })} />
