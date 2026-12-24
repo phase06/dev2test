@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Bot, Provider, Routine, RuntimeInfo, Thread } from './types';
-import { HOME, db, dropMessages, emit, flush, messages, newId, newToken, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
+import { HOME, db, emit, flush, messages, newId, newToken, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
 import { isEnvRef } from './secrets';
@@ -18,7 +18,8 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
-import { postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
+import { deleteThread, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
+import { installPlugin, listPlugins, publicSource, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
 
@@ -82,11 +83,13 @@ function botFrom(body: any, old?: Bot): Bot {
     guard: typeof body.guard === 'boolean' ? body.guard : old?.guard ?? true,
     isolation: ['host', 'container'].includes(body.isolation) ? body.isolation : old?.isolation || (sandboxInfo().available ? 'container' : 'host'),
     tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false, ...(old?.tools || {}), ...(body.tools || {}) },
+    // A plugin removed while the profile was open is dropped; the rest of the choice stands.
+    plugins: Array.isArray(body.plugins) ? [...new Set<string>(body.plugins)].filter((n) => db.plugins.some((p) => p.name === n)) : old?.plugins,
     createdAt: old?.createdAt || Date.now(),
   };
 }
 
-const changed = (what: 'bots' | 'threads' | 'routines' | 'config') => emit({ type: 'changed', what });
+const changed = (what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins') => emit({ type: 'changed', what });
 
 // ---- Runtime ----
 // Short-lived, read-only tickets for the two URLs a browser can't attach a header to: the event
@@ -225,12 +228,10 @@ on('DELETE', '/api/bots/:id', async ({ params }) => {
   await removeContainer(id);
   db.bots = db.bots.filter((b) => b.id !== id);
   for (const t of db.threads.filter((t) => t.members.includes(id))) {
-    stopThread(t.id);
-    if (t.kind === 'group' && t.members.length > 1) t.members = t.members.filter((m) => m !== id);
-    else {
-      db.threads = db.threads.filter((x) => x !== t);
-      dropMessages(t.id);
-    }
+    if (t.kind === 'group' && t.members.length > 1) {
+      stopThread(t.id);
+      t.members = t.members.filter((m) => m !== id);
+    } else deleteThread(t.id);
   }
   db.routines = db.routines.filter((r) => r.botId !== id);
   save('bots'), save('threads'), save('routines');
@@ -266,6 +267,40 @@ on('PUT', '/api/bots/:id/memory', ({ params, body }) => {
   return { ok: true };
 });
 
+// ---- Plugins ----
+on('GET', '/api/plugins', () => listPlugins());
+/** A source that cannot be used, or does not hold a plugin, is the request's fault, not the runtime's. */
+const refused = (e: Error): never => {
+  throw new HttpError(400, e.message);
+};
+const pluginNamed = (name: string) => need(db.plugins.find((p) => p.name === name), 'Plugin');
+const pluginFields = ({ source, entry, commit }: { source: string; entry?: string; commit?: string }) => ({ source: publicSource(source), ...(entry ? { entry } : {}), ...(commit ? { commit } : {}) });
+on('POST', '/api/plugins', async ({ body }) => {
+  const source = String(body.source ?? '').trim();
+  if (!source) throw new HttpError(400, 'Say where to install the plugin from.');
+  const r = await installPlugin(source, body.entry ? String(body.entry) : undefined).catch(refused);
+  if ('installed' in r) {
+    logChange('plugin.install', r.installed.name, pluginFields(r.installed));
+    changed('plugins');
+  }
+  return r;
+});
+on('POST', '/api/plugins/:name/update', async ({ params }) => {
+  const { name } = pluginNamed(params[0]);
+  const p = await updatePlugin(name).catch(refused);
+  logChange('plugin.update', name, pluginFields(p));
+  changed('plugins');
+  return p;
+});
+on('DELETE', '/api/plugins/:name', async ({ params }) => {
+  const p = pluginNamed(params[0]);
+  await removePlugin(p.name).catch(refused);
+  logChange('plugin.remove', p.name, pluginFields(p));
+  changed('plugins'), changed('bots');
+  return { ok: true };
+});
+on('GET', '/api/bots/:id/skills', ({ params }) => skillsFor(need(db.bots.find((b) => b.id === params[0]), 'Bot')));
+
 // ---- Threads ----
 on('GET', '/api/threads', () => db.threads);
 on('POST', '/api/threads', ({ body }) => {
@@ -283,9 +318,7 @@ on('POST', '/api/threads', ({ body }) => {
   return t;
 });
 on('DELETE', '/api/threads/:id', ({ params }) => {
-  stopThread(params[0]);
-  db.threads = db.threads.filter((t) => t.id !== params[0]);
-  dropMessages(params[0]);
+  deleteThread(params[0]);
   save('threads');
   changed('threads');
   return { ok: true };

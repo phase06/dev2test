@@ -1,15 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Agent } from 'undici';
-import type { Bot, Routine, Thread } from './types';
+import type { Bot, Effort, Provider, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
 import { childEnv, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
 import { mcpClients } from './mcp';
+import { agentsFor, hasPlugins, loadSkill, pluginFile } from './plugins';
+import { bareModel } from './pricing';
 import { usingEnvProxy } from './proxy';
 import { Blocked, checkDestination, privateRefusal, publicLookup, publicOnly, startPublicProxy, webUrl } from './reach';
 
@@ -20,6 +23,8 @@ export interface ToolCtx {
   signal: AbortSignal;
   depth: number;
   delegate: (teammate: string, message: string) => Promise<string>;
+  /** Run a subagent. `started` gets its thread id as soon as the thread exists. */
+  subagent: (args: any, started: (threadId: string) => void) => Promise<string>;
 }
 export interface Tool {
   def: ToolDef;
@@ -27,7 +32,7 @@ export interface Tool {
   risky?: boolean;
   /** Output comes from outside (web, browser, connectors) and may carry injected instructions. Decided per call when a function. */
   untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
-  run: (args: any, ctx: ToolCtx) => Promise<string | ToolOutput>;
+  run: (args: any, ctx: ToolCtx, started: (threadId: string) => void) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
 export interface ToolOutput {
@@ -140,15 +145,20 @@ interface Tab {
   blocked: string[];
   proxy?: Server;
 }
+/** By teammate, or by thread for a subagent: several of one teammate's can run at once. */
 const tabs = new Map<string, Tab>();
-async function tabFor(bot: Bot): Promise<Tab> {
-  const tab = tabs.get(bot.id);
+export async function closeTab(key: string) {
+  const tab = tabs.get(key);
+  tabs.delete(key);
+  await tab?.page.context().close().catch(() => {});
+  tab?.proxy?.close();
+}
+async function tabFor({ bot, thread }: ToolCtx): Promise<Tab> {
+  const key = thread.parentId ? thread.id : bot.id;
+  const tab = tabs.get(key);
   if (tab && !tab.page.isClosed() && tab.publicOnly === publicOnly(bot)) return tab;
-  if (tab) {
-    // Closed, or the teammate's isolation changed: the old page and proxy must not keep the old reach.
-    await tab.page.context().close().catch(() => {});
-    tab.proxy?.close();
-  }
+  // Closed, or the teammate's isolation changed: the old page and proxy must not keep the old reach.
+  if (tab) await closeTab(key);
   browserP ??= (async () => {
     let pw: any;
     try {
@@ -167,7 +177,7 @@ async function tabFor(bot: Bot): Promise<Tab> {
     ...(proxy && { proxy: { server: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}` } }),
   });
   const next: Tab = { page: await context.newPage(), publicOnly: publicOnly(bot), blocked, proxy };
-  tabs.set(bot.id, next);
+  tabs.set(key, next);
   return next;
 }
 export async function closeBrowser() {
@@ -207,11 +217,13 @@ const fileTools: Tool[] = [
     def: {
       name: 'read_file',
       description: 'Read a file from your workspace. Text files return their content; images (PNG, JPEG, GIF, WebP) are shown to you so you can look at charts, screenshots and designs.',
-      parameters: obj({ path: str('Path relative to the workspace.') }, ['path']),
+      parameters: obj({ path: str('Path relative to the workspace, or the full path of a file in one of your plugins.') }, ['path']),
     },
     run: async (a, ctx): Promise<string | ToolOutput> => {
-      const file = inWs(ctx.ws, a.path);
+      const plugin = pluginFile(ctx.bot, String(a.path));
+      const file = plugin ?? inWs(ctx.ws, a.path);
       if (IMAGE_TYPES[path.extname(file).toLowerCase()]) {
+        if (plugin) throw new Error('Images inside a plugin cannot be shown.');
         const { size } = await fs.stat(file);
         if (size > MAX_IMAGE_BYTES)
           throw new Error(`Image is ${(size / 1048576).toFixed(1)} MB; the limit is 5 MB. Make a smaller copy first (e.g. with ImageMagick or Pillow).`);
@@ -224,10 +236,10 @@ const fileTools: Tool[] = [
     def: {
       name: 'list_dir',
       description: 'List files in a workspace directory.',
-      parameters: obj({ path: str('Directory relative to the workspace. Defaults to the workspace root.') }),
+      parameters: obj({ path: str('Directory relative to the workspace, or the full path of a folder in one of your plugins. Defaults to the workspace root.') }),
     },
     run: async (a, ctx) => {
-      const entries = await fs.readdir(inWs(ctx.ws, a.path || '.'), { withFileTypes: true });
+      const entries = await fs.readdir(pluginFile(ctx.bot, String(a.path ?? '')) ?? inWs(ctx.ws, a.path || '.'), { withFileTypes: true });
       return entries.map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') || '(empty)';
     },
   },
@@ -257,10 +269,11 @@ const fileTools: Tool[] = [
     },
     run: async (a, ctx) => {
       const f = inWs(ctx.ws, a.path);
-      const text = await fs.readFile(f, 'utf8');
+      // In one go: subagents share a workspace, and another's edit must not land between read and write.
+      const text = readFileSync(f, 'utf8');
       const n = text.split(a.old_string).length - 1;
       if (n !== 1) throw new Error(`old_string occurs ${n} times; it must occur exactly once.`);
-      await fs.writeFile(f, text.replace(a.old_string, () => a.new_string));
+      writeFileSync(f, text.replace(a.old_string, () => a.new_string));
       return `Edited ${a.path}`;
     },
   },
@@ -370,7 +383,7 @@ const browser: Tool = {
   },
   run: async (a, ctx) => {
     if (a.action === 'goto') webUrl(String(a.url));
-    const tab = await tabFor(ctx.bot);
+    const tab = await tabFor(ctx);
     if (a.action === 'goto') tab.blocked.length = 0;
     const outcome = await browse(tab.page, a, ctx).then(
       (value) => ({ value }),
@@ -425,8 +438,75 @@ const askTeammate: Tool = {
   run: (a, ctx) => ctx.delegate(String(a.teammate), String(a.message)),
 };
 
+const skill: Tool = {
+  def: {
+    name: 'skill',
+    description:
+      'Load a skill: instructions for a kind of work, and the folder with its files. Your auto-usable skills are listed under Skills. Your plugins have others that are not listed: load one of those only when the user or another skill names it.',
+    parameters: obj({ name: str('Skill name, e.g. "how" or "pstack:how".') }, ['name']),
+  },
+  run: async (a, ctx) => loadSkill(ctx.bot, String(a.name)),
+};
+
+/** Every model a subagent of this teammate can run on, its own provider's first. */
+function modelsFor(bot: Bot): { provider: Provider; model: string }[] {
+  const own = db.config.providers.filter((p) => p.id === bot.providerId);
+  return [
+    ...own.map((provider) => ({ provider, model: bot.model })),
+    ...[...own, ...db.config.providers.filter((p) => p.id !== bot.providerId)].flatMap((provider) => (provider.models ?? []).map((model) => ({ provider, model }))),
+  ];
+}
+const modelNames = (bot: Bot, max = 40) => {
+  const all = [...new Set(modelsFor(bot).map((m) => m.model).filter(Boolean))];
+  return all.slice(0, max).join(', ') + (all.length > max ? `, and ${all.length - max} more` : '');
+};
+
+/**
+ * The model a skill asks for, as provider, model and effort. Skills name models the way Cursor does
+ * ("claude-opus-5-5-xhigh-fast"), so besides an exact match this tries the name without vendor, "-fast"
+ * and effort. An empty result means the starter's own model.
+ */
+export function resolveModel(bot: Bot, asked: string): Partial<Pick<Bot, 'providerId' | 'model' | 'effort'>> {
+  const name = asked.trim();
+  if (!name || ['inherit', 'auto', 'inherit-parent'].includes(name.toLowerCase())) return {};
+  const all = modelsFor(bot);
+  const norm = (m: string) => bareModel(m).toLowerCase().replace(/\./g, '-');
+  const bare = norm(name);
+  const slow = bare.replace(/-fast$/, '');
+  const [, family, effort] = /^(.+)-(low|medium|high|xhigh|max)$/.exec(slow) ?? [];
+  const hit = (m?: string) => all.find((x) => norm(x.model) === m);
+  const same = all.find((x) => x.model === name) ?? hit(bare) ?? hit(slow);
+  const found = same ?? hit(family);
+  if (!found) throw new Error(`Model "${name}" is not available. Leave model out to use your own, or pick one of: ${modelNames(bot)}`);
+  return { providerId: found.provider.id, model: found.model, ...(same ? {} : { effort: effort as Effort }) };
+}
+
+const task = (bot: Bot): Tool => ({
+  def: {
+    name: 'task',
+    description: `Start a subagent: another run of you with an empty conversation, for one self-contained piece of work. It shares your workspace and tools but cannot see this conversation, so put everything it needs in the prompt. The call returns its final reply. Several task calls in one step run in parallel.
+Subagent types: ${['generalPurpose (default)', ...agentsFor(bot).map((a) => `${a.plugin}:${a.name}: ${a.description}`)].map((x) => `\n- ${x}`).join('')}
+Models: ${modelNames(bot)}. An effort can be added, e.g. "${bot.model}-high".`,
+    parameters: obj(
+      {
+        description: str('What it does, in 3 to 5 words.'),
+        prompt: str('The complete task.'),
+        subagent_type: str('One of the types above. Leave out for a general-purpose subagent.'),
+        model: str('Leave out to use your own model.'),
+        readonly: { type: 'boolean', description: 'Give it no tools that change things.' },
+      },
+      ['description', 'prompt'],
+    ),
+  },
+  run: (a, ctx, started) => ctx.subagent(a, started),
+});
+
 export function toolsFor(bot: Bot, depth: number): Tool[] {
   const t: Tool[] = [remember, saveRoutine];
+  if (hasPlugins(bot)) {
+    t.push(skill);
+    if (depth < 2) t.push(task(bot)); // a subagent may start subagents, and those may not
+  }
   if (bot.tools.teamMemory) t.push(rememberForTeam);
   if (bot.tools.shell) t.push(shell);
   if (bot.tools.files) t.push(...fileTools);

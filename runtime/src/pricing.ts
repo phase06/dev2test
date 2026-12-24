@@ -27,7 +27,7 @@ export const BUILTIN_PRICES: Record<string, Price> = {
 };
 
 /** Normalise ids like "anthropic/claude-opus-5-5" (OpenRouter) or "anthropic.claude-opus-5-5" (Bedrock). */
-const bareModel = (model: string) => model.split('/').pop()!.replace(/^anthropic\./, '');
+export const bareModel = (model: string) => model.split('/').pop()!.replace(/^anthropic\./, '');
 
 export function priceFor(provider: Provider | undefined, model: string): Price | null {
   return provider?.prices?.[model] ?? provider?.prices?.[bareModel(model)] ?? BUILTIN_PRICES[bareModel(model)] ?? null;
