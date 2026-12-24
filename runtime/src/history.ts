@@ -131,7 +131,7 @@ export function query(o: { type?: 'run' | 'change'; botId?: string; before?: num
 }
 
 /** Settings whose old and new values are worth keeping in the log (security- or cost-relevant). */
-const SHOWN = new Set(['policy', 'isolation', 'guard', 'monthlyLimit', 'effort', 'model', 'providerId', 'tools', 'cron', 'enabled', 'name', 'sandbox', 'allowedOrigins', 'historyMonths', 'plugins']);
+const SHOWN = new Set(['policy', 'isolation', 'guard', 'monthlyLimit', 'effort', 'model', 'providerId', 'tools', 'cron', 'enabled', 'name', 'sandbox', 'allowedOrigins', 'historyMonths', 'plugins', 'hooksOn']);
 
 /** Changed fields between two versions of a setting; values only for fields in SHOWN. */
 export function diff(before: Record<string, any> | undefined, after: Record<string, any>, keys: string[]) {

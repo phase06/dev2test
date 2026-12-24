@@ -119,9 +119,10 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
  * Start a command inside the bot's container. `setsid -w` runs it in its own process group and
  * passes its exit code through; the group id and the waiting setsid's pid go to a pid file so
  * `kill()` can stop everything it spawned. Killing the local `exec` client alone would leave it
- * running inside the container.
+ * running inside the container. With `hook`, it gets a stdin, and a working directory and environment
+ * of its own.
  */
-export async function execInContainer(bot: Bot, command: string): Promise<{ child: ChildProcess; kill: () => void }> {
+export async function execInContainer(bot: Bot, command: string, hook?: { cwd: string; env: Record<string, string> }): Promise<{ child: ChildProcess; kill: () => void }> {
   const { name, box } = await serial(bot.id, async (box) => {
     const name = await prepare(bot, box);
     box.running++;
@@ -130,8 +131,8 @@ export async function execInContainer(bot: Bot, command: string): Promise<{ chil
   const rid = crypto.randomBytes(5).toString('hex');
   const child = spawn(
     engine!,
-    ['exec', '-w', '/workspace', '-e', `CREW_BOT=${bot.name}`, name, 'setsid', '-w', 'bash', '-c', 'echo "$$ $PPID" > /tmp/crew-$0.pid; exec bash -lc "$1"', rid, command],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    ['exec', ...(hook ? ['-i'] : []), '-w', hook?.cwd ?? '/workspace', ...Object.entries({ CREW_BOT: bot.name, ...hook?.env }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), name, 'setsid', '-w', 'bash', '-c', 'echo "$$ $PPID" > /tmp/crew-$0.pid; exec bash -lc "$1"', rid, command],
+    { stdio: [hook ? 'pipe' : 'ignore', 'pipe', 'pipe'] },
   );
   let done = false;
   const release = () => {

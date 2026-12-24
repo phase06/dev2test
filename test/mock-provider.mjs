@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const q0 = (m) => (typeof m.content === 'string' ? m.content : '').toLowerCase();
 
-const SCRIPT = /(?:^|\s)do (\[[\s\S]*?\])(?=\n\n<skill |$)/;
+const SCRIPT = /(?:^|\s)do (\[[\s\S]*?\])(?=\n\n(?:<skill |\[Hook )|$)/;
 
 function decide(body) {
   const sys = body.messages.find((m) => m.role === 'system')?.content || '';

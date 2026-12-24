@@ -83,6 +83,23 @@ export function dropMessages(threadId: string) {
   fs.rmSync(file(`messages/${threadId}.json`), { force: true });
 }
 
+/** A report from a subagent that read outside content. */
+export const outsideReport = (m: Message) => m.auto?.by === 'subagent' && !!m.auto.untrusted;
+
+/**
+ * Whether a message may quote content from outside. Once that is in a conversation, a teammate's reply or a
+ * hook's follow-up may repeat it, so those count from then on. What the user writes never does.
+ */
+export function mayQuoteOutside(thread: Thread, m: Message): boolean {
+  if (outsideReport(m)) return true;
+  if (!thread.untrustedSince || (m.author.type !== 'bot' && m.auto?.by !== 'hook')) return false;
+  return (
+    m.ts >= thread.untrustedSince ||
+    m.parts.some((p) => p.type === 'tool' && p.untrusted) ||
+    !!m.joined?.some((j) => messages(thread.id).some((x) => x.id === j.id && outsideReport(x)))
+  );
+}
+
 type Saveable = 'config' | 'bots' | 'threads' | 'routines' | 'plugins' | 'spend' | `messages/${string}`;
 const dirty = new Set<Saveable>();
 let timer: NodeJS.Timeout | undefined;

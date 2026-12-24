@@ -19,6 +19,8 @@ import { Blocked, checkDestination, privateRefusal, publicLookup, publicOnly, st
 export interface ToolCtx {
   bot: Bot;
   thread: Thread;
+  /** Id of the message this run is writing. */
+  runId: string;
   ws: string;
   signal: AbortSignal;
   depth: number;
@@ -32,6 +34,8 @@ export interface Tool {
   risky?: boolean;
   /** Output comes from outside (web, browser, connectors) and may carry injected instructions. Decided per call when a function. */
   untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
+  /** The connector it belongs to, and its name there. */
+  mcp?: { server: string; tool: string };
   run: (args: any, ctx: ToolCtx, started: (threadId: string) => void) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
@@ -528,6 +532,7 @@ export function toolsFor(bot: Bot, depth: number): Tool[] {
           t.push({
             risky: true,
             untrusted: true,
+            mcp: { server: c.cfg.name, tool: mt.name },
             def: {
               name: `mcp__${c.cfg.name}__${mt.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
               description: mt.description || mt.name,
