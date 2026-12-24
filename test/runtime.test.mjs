@@ -33,13 +33,13 @@ async function until(fn, what, ms = 8000) {
 const msgs = (t) => api('GET', `/api/threads/${t}/messages`);
 const text = (m) => m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('');
 /** Send a message and wait for `n` finished bot replies after it. */
-async function say(threadId, textIn, n = 1) {
+async function say(threadId, textIn, n = 1, ms) {
   const start = (await msgs(threadId)).length;
   await api('POST', `/api/threads/${threadId}/messages`, { text: textIn });
   return until(async () => {
     const bots = (await msgs(threadId)).slice(start).filter((m) => m.author.type === 'bot' && m.status !== 'streaming');
     return bots.length >= n && bots;
-  }, `${n} replies to "${textIn}"`);
+  }, `${n} replies to "${textIn}"`, ms);
 }
 
 let ada, rex;
@@ -310,12 +310,13 @@ test('container isolation', async (t) => {
   const jay = await mk('Jay');
   const sh = async (bot, cmd) => {
     const th = await api('POST', '/api/threads', { members: [bot.id] });
-    const [reply] = await say(th.id, cmd, 1);
+    // Creating a container can mean pulling its image first, which takes a while on a fresh machine.
+    const [reply] = await say(th.id, cmd, 1, 120000);
     return reply.parts.find((p) => p.type === 'tool');
   };
   try {
     await t.test('commands run inside the container, in /workspace', async () => {
-      const r = await until(() => sh(ivy, 'sh: pwd; grep ^ID= /etc/os-release; echo secret > mine.txt; echo $CREW_BOT'), 'first exec', 120000);
+      const r = await sh(ivy, 'sh: pwd; grep ^ID= /etc/os-release; echo secret > mine.txt; echo $CREW_BOT');
       assert.match(r.result, /^\/workspace\nID=debian\nIvy\n+\[exit code: 0\]$/);
       assert.equal(fs.readFileSync(path.join(home, 'workspaces', ivy.id, 'mine.txt'), 'utf8'), 'secret\n');
     });
@@ -361,7 +362,7 @@ test('container isolation', async (t) => {
       const meanwhile = await sh(ivy, 'sh: ls /sys/class/net');
       assert.match(meanwhile.result, /^lo\n+\[exit code: 0\]$/, 'commands keep using the old container while it is busy');
       assert.match((await long).result, /^started\nfinished\n+\[exit code: 0\]$/);
-      const next = await until(() => sh(ivy, 'sh: ls /sys/class/net'), 'the rebuilt container', 120000);
+      const next = await sh(ivy, 'sh: ls /sys/class/net');
       assert.match(next.result, /^eth0\nlo\n+\[exit code: 0\]$/);
     });
     await t.test("one bot cannot reach a server in another bot's container", async () => {
