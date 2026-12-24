@@ -23,6 +23,8 @@ export interface Agent {
   description: string;
   model?: string;
   readonly: boolean;
+  /** Runs in the background unless the call says otherwise. */
+  background: boolean;
   body: string;
 }
 interface Plugin {
@@ -174,7 +176,7 @@ function parse(dir: string, name: string): Plugin {
     skills: [...skills, ...commands].filter((s, i, all) => all.findIndex((x) => x.name === s.name) === i),
     agents: files('agents', /\.md$/).map((f) => {
       const { meta, body } = frontmatter(f);
-      return { plugin: id, name: meta.name || base(f), description: meta.description ?? '', ...(meta.model ? { model: meta.model } : {}), readonly: isTrue(meta.readonly), body };
+      return { plugin: id, name: meta.name || base(f), description: meta.description ?? '', ...(meta.model ? { model: meta.model } : {}), readonly: isTrue(meta.readonly), background: isTrue(meta.is_background), body };
     }),
     rules: files('rules', /\.(mdc|md)$/).map((f) => {
       const { meta, body } = frontmatter(f);
@@ -508,7 +510,7 @@ export function pluginPrompt(bot: Bot): string {
     other.length ? `## Other rules\nRead one with read_file when it applies.${other.map((r) => `\n- ${full(r)}: ${r.description} (${asSeen(bot, r.plugin, r.file)})`).join('')}` : '',
     `## Names used in skills
 Skills are written for Cursor or Claude Code. Here:
-- Task, Agent, "spawn a subagent": the task tool. It returns when the subagent finishes; several calls in one step run in parallel. There is no background mode, resume or cloud environment. For generalPurpose, leave subagent_type out.
+- Task, Agent, "spawn a subagent": the task tool, with run_in_background and resume. To wait for a background subagent, end your turn: its answer is posted here and you get a new turn. There is no cloud environment. For generalPurpose, leave subagent_type out.
 - AskQuestion: ask in your reply and end your turn. Todo list: keep it in your replies.
 - Read, Write, StrReplace, Shell, Grep, Glob: read_file, write_file, edit_file, shell.
 - \`/name\` or "the **name** skill": the skill tool.

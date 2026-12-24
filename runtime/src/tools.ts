@@ -484,8 +484,8 @@ export function resolveModel(bot: Bot, asked: string): Partial<Pick<Bot, 'provid
 const task = (bot: Bot): Tool => ({
   def: {
     name: 'task',
-    description: `Start a subagent: another run of you with an empty conversation, for one self-contained piece of work. It shares your workspace and tools but cannot see this conversation, so put everything it needs in the prompt. The call returns its final reply. Several task calls in one step run in parallel.
-Subagent types: ${['generalPurpose (default)', ...agentsFor(bot).map((a) => `${a.plugin}:${a.name}: ${a.description}`)].map((x) => `\n- ${x}`).join('')}
+    description: `Start a subagent: another run of you with an empty conversation, for one self-contained piece of work. It shares your workspace and tools but cannot see this conversation, so put everything it needs in the prompt. The call returns its final reply and its id. Several task calls in one step run in parallel.
+Subagent types: ${['generalPurpose (default)', ...agentsFor(bot).map((a) => `${a.plugin}:${a.name}: ${a.description}${a.background ? ' (runs in the background by default)' : ''}`)].map((x) => `\n- ${x}`).join('')}
 Models: ${modelNames(bot)}. An effort can be added, e.g. "${bot.model}-high".`,
     parameters: obj(
       {
@@ -494,6 +494,13 @@ Models: ${modelNames(bot)}. An effort can be added, e.g. "${bot.model}-high".`,
         subagent_type: str('One of the types above. Leave out for a general-purpose subagent.'),
         model: str('Leave out to use your own model.'),
         readonly: { type: 'boolean', description: 'Give it no tools that change things.' },
+        run_in_background: {
+          type: 'boolean',
+          description: 'Return at once and let it work on. Its answer is posted in this conversation when it is done, and you then get a new turn. A subagent cannot do this: its own task calls always wait.',
+        },
+        resume: str(
+          'Id of a subagent you started in this conversation: sends it the prompt as its next message, instead of starting a new one. It still knows everything it did, and keeps its type, model and readonly. If it is still running, it sees the prompt at its next step and answers once for both.',
+        ),
       },
       ['description', 'prompt'],
     ),

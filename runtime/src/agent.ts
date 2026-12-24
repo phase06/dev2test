@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { Bot, BotStatus, Message, Part, Routine, StatusSnapshot, Thread, Usage } from './types';
+import type { AutoSource, Bot, BotStatus, Message, Part, Routine, StatusSnapshot, Thread, Usage } from './types';
 import type { Provider } from './types';
 import { chat, ProviderError, type ChatMsg, type ChatResult, type ImageInput, type ToolDef } from './providers';
 import { db, dropMessages, emit, messages, newId, safePath, save, teamMemory, wsDir } from './store';
@@ -14,7 +14,7 @@ import { record, type RunRecord } from './history';
 class LimitReached extends Error {}
 
 const MAX_STEPS = 50;
-const MAX_SUBAGENTS = 8; // `task` calls of one step running at once
+const MAX_SUBAGENTS = 8; // `task` calls of one step running at once, and background subagents of one conversation
 const MAX_HOPS = 12; // bot-to-bot handoffs allowed per human message in a group chat
 const HISTORY = 200; // hard cap on replayed messages, in case summarisation keeps failing
 const KEEP_RECENT = 10; // messages always replayed verbatim
@@ -57,9 +57,10 @@ export function resolveApproval(id: string, decision: Decision) {
   return true;
 }
 
-/** Stop a conversation's run. Its subagents stop with it (see runBot). */
+/** Stop a conversation's run and every subagent below it, also when only a background one is still at work. */
 export function stopThread(threadId: string) {
   for (const r of running.values()) if (r.threadId === threadId) r.abort.abort();
+  for (const t of db.threads) if (t.parentId === threadId) stopThread(t.id);
 }
 
 /** Delete a conversation and its subagents' threads. The caller saves and announces. */
@@ -168,11 +169,14 @@ const liveMessages = (thread: Thread) => messages(thread.id).slice(thread.summar
 /**
  * Skills the user (or a subagent's prompt) called with /name, by message id: added to what the model sees,
  * never to the stored message. Read once per run, so a file that changes meanwhile cannot alter it.
+ * `seen` holds the skills attached so far.
  */
-function attachedSkills(bot: Bot, thread: Thread): Map<string, string> {
-  const seen = new Set<string>();
-  return new Map(liveMessages(thread).filter((m) => m.author.type !== 'bot').map((m) => [m.id, calledSkills(bot, textOf(m), !thread.parentId, seen)]));
+function attachedSkills(bot: Bot, thread: Thread, list = liveMessages(thread), seen = new Set<string>()): Map<string, string> {
+  return new Map(list.filter((m) => m.author.type !== 'bot' && m.auto?.by !== 'subagent').map((m) => [m.id, calledSkills(bot, textOf(m), !thread.parentId, seen)]));
 }
+
+/** A report from a subagent that read outside content. */
+const outsideReport = (m: Message) => m.auto?.by === 'subagent' && !!m.auto.untrusted;
 
 interface CtxOpts {
   sys: [string, string];
@@ -191,14 +195,30 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
     { role: 'system', content: o.sys[1] },
   ];
   const ws = wsDir(bot.id);
-  for (const m of liveMessages(thread)) {
-    if (m.author.type === 'bot' && m.author.id === bot.id) {
+  const live = liveMessages(thread);
+  const mine = (m: Message) => m.author.type === 'bot' && m.author.id === bot.id;
+  // Replayed where one of my runs first saw them, so that every later request has them in the same place.
+  const joined = new Set(live.filter(mine).flatMap((m) => m.joined?.map((j) => j.id) ?? []));
+  const others = (m: Message) => {
+    const said = textOf(m) + (o.skills.get(m.id) ?? '');
+    if (!said) return;
+    const text = outsideReport(m) ? wrapUntrusted('subagent', said) : said;
+    const plain = thread.kind === 'dm' && m.author.type === 'user';
+    out.push({ role: 'user', content: plain ? text : `[${m.author.name}]: ${text}` });
+  };
+  for (const m of live) {
+    if (mine(m)) {
       // Replay my own turn: one assistant message per model call, each followed by its tool results.
       const current = m.id === o.currentId;
       const from = m.runSummary?.upTo ?? 0;
       if (m.runSummary)
         out.push({ role: 'user', content: `[Summary of your earlier steps in this task — their full tool outputs are no longer shown]\n${m.runSummary.text}` });
-      segmentsOf(m).forEach((seg, i) => {
+      const segments = segmentsOf(m);
+      const join = (from: number, to: number) => {
+        for (const j of m.joined ?? []) if (j.step >= from && j.step < to) live.filter((x) => x.id === j.id).forEach(others);
+      };
+      segments.forEach((seg, i) => {
+        join(i, i + 1);
         const idx = m.stepStarts?.[i] ?? m.parts.indexOf(seg[0]);
         if (idx < from) return;
         const text = seg.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('');
@@ -226,12 +246,8 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
           out.push({ role: 'tool', toolCallId: c.id, content, ...(images?.length ? { images } : {}) });
         }
       });
-    } else {
-      const text = textOf(m) + (o.skills.get(m.id) ?? '');
-      if (!text) continue;
-      const plain = thread.kind === 'dm' && m.author.type === 'user';
-      out.push({ role: 'user', content: plain ? text : `[${m.author.name}]: ${text}` });
-    }
+      join(segments.length, Infinity);
+    } else if (!joined.has(m.id)) others(m);
   }
   // Cap the number of images per request, dropping the oldest.
   let budget = MAX_IMAGES;
@@ -289,7 +305,7 @@ async function compact(bot: Bot, thread: Thread, provider: Provider, signal: Abo
   // Once outside content is in the conversation, a teammate's reply may quote it, so replies from then
   // on are outside data too. The user's own messages stay trusted, so their goals survive the summary.
   const tainted = (m: Message) =>
-    m.author.type === 'bot' && !!thread.untrustedSince && (m.ts >= thread.untrustedSince || m.parts.some((p) => p.type === 'tool' && p.untrusted));
+    outsideReport(m) || (m.author.type === 'bot' && !!thread.untrustedSince && (m.ts >= thread.untrustedSince || m.parts.some((p) => p.type === 'tool' && p.untrusted)));
   const lines = chunk.flatMap((m) =>
     m.parts.map((p) => {
       if (p.type === 'text' && tainted(m)) return `[${m.author.name}]: ${wrapUntrusted('reply', p.text.slice(0, 4000))}`;
@@ -384,8 +400,8 @@ function touch(thread: Thread) {
   save('threads');
 }
 
-export function postMessage(thread: Thread, author: Message['author'], text: string, route_ = true): Message {
-  const msg: Message = { id: newId('m'), threadId: thread.id, ts: Date.now(), author, parts: [{ type: 'text', text }], status: 'done' };
+export function postMessage(thread: Thread, author: Message['author'], text: string, route_ = true, auto?: AutoSource): Message {
+  const msg: Message = { id: newId('m'), threadId: thread.id, ts: Date.now(), author, ...(auto ? { auto } : {}), parts: [{ type: 'text', text }], status: 'done' };
   messages(thread.id).push(msg);
   save(`messages/${thread.id}`);
   touch(thread);
@@ -401,6 +417,20 @@ function enqueue<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
     next.catch(() => {}),
   );
   return next;
+}
+
+/** Whether a run of this teammate has had the message: it started after it, or saw it on the way. */
+function answered(thread: Thread, botId: string, msg: Message) {
+  const all = messages(thread.id);
+  const at = all.indexOf(msg);
+  return all.some((m, i) => m.author.id === botId && (i > at || m.joined?.some((j) => j.id === msg.id)));
+}
+
+/** Run a teammate for a message, once its turn comes, unless an earlier run has had the message by then. */
+function wake(thread: Thread, botId: string, msg: Message, cancelled?: AbortSignal) {
+  void enqueue(thread.id, async () => {
+    if (!cancelled?.aborted && !answered(thread, botId, msg)) await runBot(botId, thread.id, 0);
+  });
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -430,7 +460,7 @@ function route(thread: Thread, msg: Message) {
       thread.hops += targets.length;
     }
   }
-  for (const id of targets) void enqueue(thread.id, () => runBot(id, thread.id, 0));
+  for (const id of targets) wake(thread, id, msg);
 }
 
 async function delegate(from: Bot, name: string, message: string): Promise<string> {
@@ -447,58 +477,111 @@ async function delegate(from: Bot, name: string, message: string): Promise<strin
   const t = thread;
   return enqueue(t.id, async () => {
     postMessage(t, { type: 'bot', id: from.id, name: from.name }, message, false);
-    const answer = (await runBot(to.id, t.id, 1)) || '(the teammate returned no text)';
+    const answer = (await runBot(to.id, t.id, 1)).text || '(the teammate returned no text)';
     return t.untrustedSince ? UNTRUSTED_RELAY + answer : answer;
   });
 }
 
 /**
- * The `task` tool: run this teammate again in a thread of its own. The subagent gets the starter's rights
- * or fewer, and the conversation's untrusted state goes both ways, so starting one never skips the guard.
+ * The `task` tool: run this teammate again in a thread of its own, new or resumed. The subagent gets the
+ * starter's rights or fewer, and the conversation's untrusted state goes both ways, so starting one never
+ * skips the guard.
  */
-async function subagent(from: Bot, parent: Thread, depth: number, signal: AbortSignal, a: any, started: (threadId: string) => void): Promise<string> {
+async function subagent(from: Bot, parent: Thread, depth: number, a: any, started: (threadId: string) => void): Promise<string> {
   const prompt = String(a.prompt ?? '').trim();
   if (!prompt) throw new Error('A subagent needs a prompt.');
-  const agent = findAgent(from, String(a.subagent_type ?? ''));
-  let note = '';
-  let model: Partial<Bot> = {};
+  const old = db.threads.find((t) => t.id === String(a.resume ?? '').trim() && t.parentId === parent.id && t.members[0] === from.id && t.setup);
+  if (a.resume && !old) throw new Error(`You have no subagent "${a.resume}" in this conversation. Leave resume out to start a new one.`);
+  const send = (t: Thread) => {
+    if (parent.untrustedSince) markUntrusted(t);
+    if (parent.guardOff) t.guardOff = true;
+    started(t.id);
+    // Not type 'bot': that would replay to the subagent as its own earlier turn.
+    postMessage(t, { type: 'system', name: from.name }, prompt, false);
+  };
+  if (old && (old.background || [...running.values()].some((r) => r.threadId === old.id))) {
+    send(old);
+    return `It is still running and sees this message at its next step. The answer you are already due covers both.\n\n${resumeLine(old)}`;
+  }
+
+  const agent = findAgent(from, old ? (old.setup!.type ?? '') : String(a.subagent_type ?? ''));
   const limited = !!(db.config.monthlyLimit || from.monthlyLimit || routineOf(parent)?.monthlyLimit);
-  const pick = (asked: string) => {
-    const m = resolveModel(from, asked);
-    // The user picks a teammate's model; here the model does, and one without a price would escape the limit.
+  // The user picks a teammate's model; here the model does, and one without a price would escape the limit.
+  const priced = <T extends Partial<Bot>>(m: T): T => {
     if (limited && m.model && m.model !== from.model && !priceFor(db.config.providers.find((p) => p.id === m.providerId), m.model))
-      throw new Error(`Model "${m.model}" has no price set, so the spending limit cannot count it. Leave model out to use your own, or pick another.`);
+      throw new Error(`Model "${m.model}" has no price set, so the spending limit cannot count it. Start a subagent on your own model (leave model out), or pick another.`);
     return m;
   };
-  if (a.model) model = pick(String(a.model));
-  else if (agent?.model)
-    try {
-      model = pick(agent.model);
-    } catch (e: any) {
-      note = `[${agent.name} ran on ${from.model}. ${e.message}]\n\n`;
-    }
-  const bot: Bot = { ...from, ...model, ...(String(a.readonly) === 'true' || agent?.readonly ? { policy: 'readonly' as const } : {}) };
-  const t: Thread = {
-    id: newId('t'),
-    title: `${bot.name} · ${String(a.description || agent?.name || 'Subagent').slice(0, 80)}`,
-    kind: 'internal',
-    members: [bot.id],
-    parentId: parent.id,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    hops: 0,
-    ...(parent.untrustedSince ? { untrustedSince: parent.untrustedSince } : {}),
-    ...(parent.guardOff ? { guardOff: true } : {}),
-  };
-  db.threads.push(t);
+  let note = '';
+  let setup = old?.setup;
+  if (setup) priced(setup);
+  else {
+    let model: Partial<Bot> = {};
+    if (a.model) model = priced(resolveModel(from, String(a.model)));
+    else if (agent?.model)
+      try {
+        model = priced(resolveModel(from, agent.model));
+      } catch (e: any) {
+        note = `[${agent.name} ran on ${from.model}. ${e.message}]\n\n`;
+      }
+    const { providerId, model: name, effort } = { ...from, ...model };
+    setup = { ...(agent ? { type: `${agent.plugin}:${agent.name}` } : {}), providerId, model: name, effort, ...(String(a.readonly) === 'true' || agent?.readonly ? { readonly: true } : {}) };
+  }
+  // Only a top-level run is woken by a report, so below it a subagent always waits for its own.
+  const background = depth === 0 && String(a.run_in_background ?? agent?.background) === 'true';
+  if (background && db.threads.filter((t) => t.parentId === parent.id && t.background).length >= MAX_SUBAGENTS)
+    throw new Error(`${MAX_SUBAGENTS} background subagents are already running here, which is the most. Start this one after one of them has reported.`);
+
+  const t: Thread = old ?? { id: newId('t'), title: '', kind: 'internal', members: [from.id], parentId: parent.id, setup, createdAt: Date.now(), updatedAt: Date.now(), hops: 0 };
+  if (!old) db.threads.push(t);
+  t.title = `${from.name} · ${String(a.description || agent?.name || 'Subagent').slice(0, 80)}`;
+  if (background) t.background = true;
   save('threads');
   emit({ type: 'changed', what: 'threads' });
-  started(t.id);
-  // Not type 'bot': that would replay to the subagent as its own earlier turn.
-  postMessage(t, { type: 'system', name: bot.name }, prompt, false);
-  const answer = note + ((await runBot(bot.id, t.id, depth + 1, { bot, agent, signal })) || '(the subagent returned no text)');
-  await closeTab(t.id);
+  send(t);
+  // The teammate's rights as they are now, or fewer.
+  const bot: Bot = { ...from, providerId: setup.providerId, model: setup.model, effort: setup.effort, ...(setup.readonly || agent?.readonly ? { policy: 'readonly' as const } : {}) };
+  const work = converse(t, bot, agent, depth + 1);
+  if (background) {
+    void work.then((r) => report(t, r.status, note + r.text));
+    return `Started in the background. Its answer is posted here when it is done, and you then get a new turn. Do not wait for it or check on it: go on with other work, or end your turn.\n\n${resumeLine(t)}`;
+  }
+  const answer = `${note}${(await work).text}\n\n${resumeLine(t)}`;
   return t.untrustedSince ? UNTRUSTED_RELAY + answer : answer;
+}
+
+const resumeLine = (t: Thread) => `[Subagent id: ${t.id}. To continue it, call task with this id as resume.]`;
+
+/** Run a subagent until it has had every message sent to it. */
+async function converse(t: Thread, bot: Bot, agent: Agent | undefined, depth: number): Promise<Outcome> {
+  const answers: string[] = [];
+  for (;;) {
+    const { status, text } = await runBot(bot.id, t.id, depth, { bot, agent });
+    if (text) answers.push(text);
+    await closeTab(t.id);
+    if (status === 'stopped' || messages(t.id).every((m) => m.author.type === 'bot' || answered(t, bot.id, m)))
+      return { status, text: answers.join('\n\n') || '(the subagent returned no text)' };
+  }
+}
+
+/** End a background subagent's work: post its answer where it was started, and let its starter go on. */
+function report(t: Thread, status: Outcome['status'], text: string) {
+  delete t.background;
+  save('threads');
+  emit({ type: 'changed', what: 'threads' });
+  const parent = db.threads.find((p) => p.id === t.parentId);
+  if (!parent || !db.threads.includes(t)) return;
+  if (t.untrustedSince) markUntrusted(parent);
+  // Stopping that run also stops the turn this report would start after it.
+  const run = [...running.values()].find((r) => r.threadId === parent.id);
+  const author = { type: 'system' as const, name: `Subagent · ${t.title.replace(/^.*? · /, '')}` };
+  const msg = postMessage(parent, author, `${text}\n\n${resumeLine(t)}`, false, { by: 'subagent', threadId: t.id, status, ...(t.untrustedSince ? { untrusted: true } : {}) });
+  if (status !== 'stopped') wake(parent, t.members[0], msg, run?.abort.signal);
+}
+
+/** On start: report the background subagents that the last shutdown cut off. Starts no run. */
+export function reportCutOff() {
+  for (const t of db.threads.filter((t) => t.background)) report(t, 'stopped', '[The runtime restarted before this subagent finished.]');
 }
 
 /** Tools that don't change the outside world but persist or spread what the model writes. */
@@ -594,20 +677,24 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
   update();
 }
 
-/** `sub` is set for a subagent: the teammate as it may act there, its instructions, and its starter's stop signal. */
-export async function runBot(botId: string, threadId: string, depth: number, sub?: { bot: Bot; agent?: Agent; signal: AbortSignal }): Promise<string> {
+interface Outcome {
+  status: 'done' | 'error' | 'stopped';
+  text: string;
+}
+
+/** `sub` is set for a subagent: the teammate as it may act there, and its instructions. */
+export async function runBot(botId: string, threadId: string, depth: number, sub?: { bot: Bot; agent?: Agent }): Promise<Outcome> {
   const bot = sub?.bot ?? db.bots.find((b) => b.id === botId);
   const thread = db.threads.find((t) => t.id === threadId);
-  if (!bot || !thread) return '';
+  if (!bot || !thread) return { status: 'stopped', text: '' };
   // What started this run, for the history: the last message before it.
   const prev = messages(threadId).at(-1);
   const trigger: RunRecord['trigger'] =
-    sub ? 'subagent' : thread.kind === 'routine' ? 'routine' : thread.kind === 'internal' ? 'teammate' : prev?.author.type === 'bot' ? 'mention' : 'user';
+    sub ? 'subagent' : prev?.auto?.by === 'subagent' ? 'report' : thread.kind === 'routine' ? 'routine' : thread.kind === 'internal' ? 'teammate' : prev?.author.type === 'bot' ? 'mention' : 'user';
   const msg: Message = { id: newId('m'), threadId, ts: Date.now(), author: { type: 'bot', id: bot.id, name: bot.name }, parts: [], status: 'streaming' };
   messages(threadId).push(msg);
   emit({ type: 'message', message: msg });
   const abort = new AbortController();
-  sub?.signal.addEventListener('abort', () => abort.abort(), { once: true, signal: abort.signal });
   running.set(msg.id, { abort, bot, threadId });
   emitStatus();
 
@@ -625,11 +712,12 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       if (abort.signal.aborted) throw e;
       console.error(`Could not summarise "${thread.title}": ${e?.message || e}`); // carry on with the capped window
     });
-    const skills = attachedSkills(bot, thread);
+    const called = new Set<string>();
+    const skills = attachedSkills(bot, thread, undefined, called);
     const sys = systemPrompt(bot, thread, sub?.agent); // frozen for the whole run, so every step hits the cache
     const tools = toolsFor(bot, depth);
     const defs = tools.map((t) => t.def);
-    const ctx: ToolCtx = { bot, thread, ws: wsDir(bot.id), signal: abort.signal, depth, delegate: (n, m) => delegate(bot, n, m), subagent: (a, started) => subagent(bot, thread, depth, abort.signal, a, started) };
+    const ctx: ToolCtx = { bot, thread, ws: wsDir(bot.id), signal: abort.signal, depth, delegate: (n, m) => delegate(bot, n, m), subagent: (a, started) => subagent(bot, thread, depth, a, started) };
     const visionKey = `${provider.id}\u0000${bot.model}`;
     const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
     const call: CallFn = async (messagesIn, toolDefs, toolChoice, onDelta, onNote) => {
@@ -673,6 +761,15 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       msg.parts.push({ type: 'note', text });
       emit({ type: 'message', message: msg });
     };
+    /** Note which messages the next model call is the first to see. */
+    const join = (step: number) => {
+      const all = messages(threadId);
+      const late = all.slice(all.indexOf(msg) + 1).filter((m) => !msg.joined?.some((j) => j.id === m.id));
+      if (!late.length) return;
+      msg.joined = [...(msg.joined ?? []), ...late.map((m) => ({ id: m.id, step }))];
+      for (const [id, text] of attachedSkills(bot, thread, late, called)) skills.set(id, text);
+      emit({ type: 'message', message: msg });
+    };
     msg.stepStarts = [];
     let step = 0;
     for (; step < MAX_STEPS; step++) {
@@ -681,6 +778,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         await compactRun(bot, thread, msg, { sys, skills, currentId: msg.id }, defs, abort.signal, call);
       const stepStart = msg.parts.length;
       msg.stepStarts.push(stepStart);
+      join(msg.stepStarts.length - 1);
       const res = await call(context(), defs, 'auto', onDelta, onNote);
       if (res.stopReason === 'refusal') {
         // A decline can come after partial output; that partial is not a real answer, so drop it.
@@ -755,9 +853,9 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     emitStatus();
   }
   if (msg.status === 'done') route(thread, msg);
-  if (sub && msg.status === 'stopped') return `[The user stopped this subagent before it finished.]\n${textOf(msg)}`.trim();
+  if (msg.status === 'stopped') return { status: 'stopped', text: `${sub ? '[The user stopped this subagent before it finished.]\n' : ''}${textOf(msg)}`.trim() };
   // A delegating teammate gets the reason a delegate stopped, not an empty answer.
-  return msg.status === 'error' ? `[${bot.name} could not finish: ${msg.error}]` : textOf(msg);
+  return msg.status === 'error' ? { status: 'error', text: `[${bot.name} could not finish: ${msg.error}]` } : { status: 'done', text: textOf(msg) };
 }
 
 // ---------- Routines ----------
