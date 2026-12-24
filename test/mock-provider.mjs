@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const q0 = (m) => (typeof m.content === 'string' ? m.content : '').toLowerCase();
 
-const SCRIPT = /(?:^|\s)do (\[[\s\S]*?\])(?=\n\n<skill |$)/;
+const SCRIPT = /(?:^|\s)do (\[[\s\S]*?\])(?=\n\n(?:<skill |\[Hook )|$)/;
 
 function decide(body) {
   const sys = body.messages.find((m) => m.role === 'system')?.content || '';
@@ -17,6 +17,7 @@ function decide(body) {
   const textOf = (m) => (typeof m.content === 'string' ? m.content : (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')) || '';
   const images = body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((c) => c.type === 'image_url') : []));
   if (body.model === 'blind' && images.length) return { status: 400, error: 'image input is not supported by this model' };
+  if (body.model === 'broken') return { status: 400, error: 'this model is broken' };
   if (body.model === 'responses-tools' && body.messages)
     return {
       status: 400,
@@ -29,11 +30,18 @@ function decide(body) {
     return { status: 400, error: "This model only supports reasoning via the Responses API. Use /v1/responses or set reasoning_effort to 'none'." };
   // "do [step, ...]" plays a script, one step per model call: a list of [tool, args] pairs called together,
   // a reply text, or { text, meet: [key, n] } to answer only once n requests wait at that key, or { hang: true }.
+  // { gate: key, text } or { gate: key, tools: [[tool, args], ...] } answers once the test adds key to server.gates.
   const scriptIdx = body.messages.findLastIndex((m) => m.role === 'user' && SCRIPT.test(textOf(m)));
   if (scriptIdx >= 0) {
     const steps = JSON.parse(SCRIPT.exec(textOf(body.messages[scriptIdx]))[1]);
-    const step = steps[body.messages.slice(scriptIdx).filter((m) => m.role === 'assistant').length] ?? 'end of script';
-    if (Array.isArray(step)) return { tools: step.map(([name, args]) => ({ name, args: JSON.stringify(args) })) };
+    const after = body.messages.slice(scriptIdx);
+    // Steps that a summary of the run replaced still count.
+    const folded = Math.max(0, ...after.map((m) => Number(/PROGRESS: completed (\d+) script steps/.exec(textOf(m))?.[1] ?? 0)));
+    const at = folded + after.filter((m) => m.role === 'assistant').length;
+    if (textOf(last).startsWith('Pause the task.')) return { text: `PROGRESS: completed ${at - 1} script steps.` };
+    const step = steps[at] ?? 'end of script';
+    const pairs = Array.isArray(step) ? step : step.tools;
+    if (pairs) return { ...(step.gate ? { gate: step.gate } : {}), tools: pairs.map(([name, args]) => ({ name, args: JSON.stringify(args) })) };
     return typeof step === 'string' ? { text: step } : step;
   }
   // "loop N": call the shell N times with bulky output, surviving in-run summaries.
@@ -69,6 +77,18 @@ function decide(body) {
   return { text: `Hello from ${me} using ${body.model}.` };
 }
 
+/** An Anthropic-format request in the shape decide() reads. */
+const fromAnthropic = (body) => ({
+  ...body,
+  tools: (body.tools ?? []).map((t) => ({ function: t })),
+  messages: [
+    { role: 'system', content: body.system.map((b) => b.text).join('\n\n') },
+    ...body.messages.flatMap((m) =>
+      m.role === 'assistant' ? [{ role: 'assistant', content: '' }] : m.content.map((b) => (b.type === 'tool_result' ? { role: 'tool', content: b.content[0].text } : { role: 'user', content: b.text })),
+    ),
+  ],
+});
+
 export function startMock(port = 0) {
   const server = http.createServer((req, res) => {
     if (req.url.endsWith('/models')) {
@@ -97,12 +117,14 @@ export function startMock(port = 0) {
         res.write(`data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`);
         return res.end('data: [DONE]\n\n');
       }
-      const d = decide(body);
+      const anthropic = req.url.endsWith('/messages');
+      const d = decide(anthropic ? fromAnthropic(body) : body);
       if (d.status) {
         res.writeHead(d.status, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: { message: d.error } }));
       }
       if (d.hang) return;
+      while (d.gate && !server.gates.has(d.gate) && !res.destroyed) await new Promise((r) => setTimeout(r, 10));
       if (d.meet) {
         const [key, n] = d.meet;
         server.met[key] = (server.met[key] ?? 0) + 1;
@@ -110,6 +132,15 @@ export function startMock(port = 0) {
         if (server.met[key] < n) d.text = 'waited alone';
       }
       const calls = d.tools ?? (d.tool ? [d.tool] : []);
+      if (anthropic) {
+        const nr = server.requests.length;
+        const content = [
+          { type: 'thinking', thinking: '', signature: `sig-${nr}` },
+          ...(calls.length ? calls.map((c, i) => ({ type: 'tool_use', id: `toolu_${nr}_${i}`, name: c.name, input: JSON.parse(c.args) })) : [{ type: 'text', text: d.text }]),
+        ];
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ model: body.model, content, stop_reason: calls.length ? 'tool_use' : 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }));
+      }
       if (!body.stream) {
         res.writeHead(200, { 'content-type': 'application/json' });
         const message = calls.length
@@ -141,6 +172,7 @@ export function startMock(port = 0) {
   server.requests = [];
   server.headers = [];
   server.met = {};
+  server.gates = new Set();
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
 }
 

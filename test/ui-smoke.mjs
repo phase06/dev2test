@@ -186,13 +186,16 @@ try {
   put('.cursor-plugin/plugin.json', JSON.stringify({ name: 'smoke-kit', displayName: 'Smoke kit', version: '1.2.0', description: 'Skills for the smoke test.' }));
   put('skills/tidy-notes/SKILL.md', '---\nname: tidy-notes\ndescription: Tidy up meeting notes.\n---\n\nSort the notes by date.\n');
   put('skills/tidy-secret/SKILL.md', '---\nname: tidy-secret\ndescription: Only when the user names it.\ndisable-model-invocation: true\n---\n\nANSWER-WITH-CARE\n');
+  const hookRan = path.join(tmp, 'hook-ran');
+  put('hooks/hooks.json', JSON.stringify({ version: 1, hooks: { stop: [{ command: 'node "${CURSOR_PLUGIN_ROOT}/hooks/ran.mjs"' }] } }));
+  put('hooks/ran.mjs', `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(hookRan)}, 'ran\\n');\n`);
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Add plugin' }).click();
   await page.getByRole('dialog').getByRole('textbox', { name: 'Source' }).fill(kit);
   await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
   const enable = page.getByRole('dialog', { name: /is installed$/ });
-  await enable.getByText(/^2 skills\./).waitFor();
-  if (await enable.getByRole('checkbox', { checked: true }).count()) errors.push('a new plugin is on for a teammate by default');
+  await enable.getByText(/^2 skills, 1 hook\./).waitFor();
+  if (await enable.getByRole('checkbox', { checked: true }).count()) errors.push('a new plugin, or its hooks, are on by default');
   await enable.getByRole('checkbox', { name: /Ada/ }).check();
   await shot('plugin-installed');
   await enable.getByRole('button', { name: 'Done' }).click();
@@ -221,6 +224,22 @@ try {
   await page.locator('.msg.bot').last().getByText(/Hello from Ada/).waitFor();
   if (!mock.requests.some((r) => JSON.stringify(r).includes('ANSWER-WITH-CARE'))) errors.push('the skill named with / did not reach the model');
 
+  // Hooks run only once the user lets them, after seeing their commands.
+  await page.locator('.composer-box').getByRole('button', { name: 'Stop' }).waitFor({ state: 'hidden' });
+  if (fs.existsSync(hookRan)) errors.push('a hook ran before it was allowed');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Hooks of Smoke kit: off' }).click();
+  await page.locator('.hooks').getByText('/hooks/ran.mjs').waitFor();
+  await page.getByRole('checkbox', { name: 'Let these hooks run' }).click();
+  await page.getByRole('button', { name: 'Hooks of Smoke kit: on' }).waitFor();
+  await shot('hooks-on');
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  const replies = await page.locator('.msg.bot').getByText(/Hello from Ada/).count();
+  await send('hello again');
+  await page.locator('.msg.bot').getByText(/Hello from Ada/).nth(replies).waitFor();
+  for (const end = Date.now() + 10_000; !fs.existsSync(hookRan) && Date.now() < end; ) await page.waitForTimeout(100);
+  if (!fs.existsSync(hookRan)) errors.push('an allowed stop hook did not run');
+
   // Team memory.
   await page.getByRole('button', { name: 'Team', exact: true }).click();
   await page.locator('.team-memory textarea').fill('- We ship on Fridays.\n- The CTO is Sam.');
@@ -230,6 +249,31 @@ try {
   await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('what do you recall?');
   await page.getByText(/We ship on Fridays/).waitFor();
+
+  // Background subagents: a strip while they work and the teammate is idle, then a report. The first waits for approval, the second is stopped.
+  const inBackground = (description, steps) =>
+    'do ' + JSON.stringify([[['task', { description, prompt: 'do ' + JSON.stringify(steps), run_in_background: true }]], `Started: ${description}.`]);
+  const strip = page.locator('.subs');
+  const report = (name) => page.locator('.msg.system', { hasText: `Subagent · ${name}` });
+  await send(inBackground('count the files', [[['shell', { command: 'echo counted' }]], 'There are 12 files.']));
+  await page.getByText('Started: count the files.', { exact: true }).waitFor();
+  await strip.getByText('1 subagent working in the background').waitFor();
+  if ((await page.getByRole('button', { name: /^Stop/ }).count()) !== 1) errors.push('there is not exactly one Stop button');
+  await strip.getByText('may need approval').waitFor();
+  await shot('background-subagent');
+  await strip.getByRole('button', { name: 'count the files' }).click();
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Parent chat' }).click();
+  await report('count the files').getByText('done', { exact: true }).waitFor();
+  await strip.waitFor({ state: 'hidden' });
+  await report('count the files').getByRole('button', { name: /^Report/ }).click();
+  await report('count the files').locator('.tool-body').getByText(/There are 12 files/).waitFor();
+  await shot('subagent-report');
+  await send(inBackground('wait forever', [{ hang: true }]));
+  await strip.getByRole('button', { name: 'wait forever' }).waitFor();
+  await strip.getByRole('button', { name: /^Stop/ }).click();
+  await report('wait forever').getByText('stopped', { exact: true }).waitFor();
+  await strip.waitFor({ state: 'hidden' });
 
   // Routine.
   await page.getByRole('button', { name: 'Routines' }).click();

@@ -19,7 +19,7 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
 import { deleteThread, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
-import { installPlugin, listPlugins, publicSource, removePlugin, skillsFor, updatePlugin } from './plugins';
+import { allowHooks, installPlugin, listPlugins, publicSource, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
 
@@ -289,6 +289,14 @@ on('POST', '/api/plugins/:name/update', async ({ params }) => {
   const { name } = pluginNamed(params[0]);
   const p = await updatePlugin(name).catch(refused);
   logChange('plugin.update', name, pluginFields(p));
+  changed('plugins');
+  return p;
+});
+on('PUT', '/api/plugins/:name', async ({ params, body }) => {
+  const { name, hooksOn } = pluginNamed(params[0]);
+  if (typeof body.hooksOn !== 'boolean') throw new HttpError(400, 'Say whether its hooks may run: {"hooksOn": true} or false.');
+  const p = await allowHooks(name, body.hooksOn).catch(refused);
+  logChange('plugin.update', name, diff({ hooksOn: !!hooksOn }, p, ['hooksOn']));
   changed('plugins');
   return p;
 });

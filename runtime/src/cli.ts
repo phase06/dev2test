@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { db, flush, HOME, save } from './store';
 import { createServer, VERSION } from './server';
-import { startScheduler } from './agent';
+import { reportCutOff, startScheduler } from './agent';
 import { stopMcp, syncMcp } from './mcp';
 import { closeBrowser } from './tools';
 import { detectEngine, stopContainers } from './sandbox';
@@ -93,6 +93,7 @@ server.on('listening', () => {
 server.listen(port, host);
 
 prune();
+reportCutOff();
 void syncMcp(db.config.mcpServers);
 void detectEngine();
 startScheduler();

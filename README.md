@@ -26,7 +26,7 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Any model | OpenAI-compatible (xAI/Grok, OpenAI, OpenRouter, Ollama, LM Studio, vLLM, gateways) or Anthropic-compatible. Per-bot provider + model. Keys stay on the runtime. |
 | Teamwork | Group chats with a lead and `@mention` hand-offs; `ask_teammate` delegation from any chat (visible as its own thread). |
 | Skills and plugins | Installs plugins in the Cursor or Claude Code format from GitHub, a git URL or a folder on the runtime (Settings → Plugins), turned on per teammate. Type `/` in a chat to pick a skill. See [Skills and plugins](#skills-and-plugins). |
-| Subagents | A teammate can split work with the `task` tool: up to 8 subagents at once, two levels deep, each in its own read-only thread. They share the teammate's workspace, permissions, approvals and spending limits, and Stop stops them all. |
+| Subagents | A teammate can split work with the `task` tool: up to 8 subagents at once, two levels deep, each in its own read-only thread. They share the teammate's workspace, permissions, approvals and spending limits, and Stop stops them all. A subagent can work in the background and report in the chat when it is done, and the teammate can continue one later. |
 | Routines | Saved prompts run on a cron schedule or on demand; bots can save routines themselves. |
 | Memory | Per-bot `MEMORY.md` (written by the bot, editable by you) plus a shared, read-mostly `TEAM.md` per runtime that every bot reads. Only bots marked "Team memory writer" can append to it. |
 | Long threads & long tasks | Past a context budget (Settings → Context, default 32k tokens, estimated) older messages fold into a rolling thread summary, and older *steps of a running task* fold into a summary the bot writes itself. If that summary fails, old tool outputs are cleared instead. The full history stays visible in the UI. |
@@ -75,8 +75,22 @@ lists its plugins to choose from. Installing needs `git` on the runtime.
 - **Skills in a workspace** (`skills/`, `.cursor/skills/`, `.agents/skills/`, `.claude/skills/`) load only
   when you write their slash command, because a cloned repository could have planted them.
 
-Crew never runs a plugin's hooks or MCP servers, and installing one runs none of its code; Settings lists
-what was left out. A plugin's text still steers the teammate that uses it, so install only ones you trust.
+- **Hooks** are a plugin's own commands that run at points of a teammate's work, such as before a shell
+  command or when a reply ends. They are off until you turn them on for that plugin, in **Settings →
+  Plugins → Hooks**, which lists every command first.
+
+Hooks run where the teammate's shell does: in its container, or on the runtime's computer, as you, for a
+teammate set to Host. A hook can block a call or a message, ask you about a call, change a call's input or
+send the teammate on with more work. It cannot skip an approval. Hooks stay on when you update a plugin.
+Crew tells you when the update changed their commands, but not when it changed a script they call.
+
+Many hooks need programs such as `jq` or `bun` on that computer, and Settings shows the last failure. On
+Windows they run in the bash that comes with Git. While a teammate has hooks on, Crew writes its
+conversations to `.cursor/transcripts/` in its workspace, without tool results or replies that may quote a
+web page.
+
+Installing a plugin runs none of its code, and Crew never runs a plugin's MCP servers. Settings lists what
+was left out. A plugin's text still steers the teammate that uses it, so install only ones you trust.
 
 ## Run it
 
@@ -169,9 +183,9 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   Use "Ask first", or prefer a container or VM.
 - **Single user.** One access token per runtime, which can be rotated; no accounts or roles.
 - **Plugins:** a container teammate's shell can read every installed plugin, not only the ones it has on,
-  and a host teammate's shell can change their files. Subagents have no background mode and can't be
-  resumed. Scripts inside a plugin need the tools they were written for: pstack's bash scripts won't run
-  for a host teammate on Windows.
+  and a host teammate's shell can change their files. Such a teammate could change a hook
+  that later runs for another one. Scripts inside a plugin need the tools they were written for: pstack's
+  bash scripts won't run for a host teammate on Windows.
 - **Team memory is per runtime** and not synced between your laptop and a VM.
 - **Context size is estimated** (about 4 characters per token, a flat ~1,600 tokens per image), not
   counted. Measured usage is reported in the UI but does not drive compaction.
