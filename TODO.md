@@ -44,7 +44,7 @@ Last reviewed: 2026-12-05.
       runtime tests, eval case validation, UI and desktop smoke tests.
 - [x] Merged branches deleted; only `main` remains on GitHub (checked 2026-12-05).
 - [x] "Automatically delete head branches" is on (head branches of PR #7 and #8 vanished on merge).
-- [ ] Consider requiring the CI check (job name `test`) before merging (branch protection on main).
+- [x] A ruleset on `main` requires status checks and blocks deletion and force-pushes (seen 2026-12-24).
 
 ## Next up (proposed 2026-11-23)
 
