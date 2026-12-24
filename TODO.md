@@ -98,25 +98,32 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       ranges, WebRTC from a page; the redirect test skips on machines without a public-range address.
 - [ ] Podman: the per-teammate network uses `isolate=true`, untested (no Podman here).
 
-## Skills, plugins and subagents (branch `agent-skills`)
+## Skills, plugins and subagents (branches `agent-skills`, `plugin-hooks`)
 
 - [x] Install Cursor and Claude Code plugins; skills, rules and subagents per teammate; `task` tool.
 - [x] Real pstack 0.15.51 installed from GitHub and driven through the UI against the scripted provider.
+- [x] Background and resumable subagents; plugin hooks in Cursor's and Claude Code's formats, off by default.
+- [x] The hooks of the real advisor, ralph-loop and continual-learning plugins, against the scripted provider
+      on Windows (with a small stand-in for `jq`).
+- [ ] Hooks in a container are untested (no Docker here), and so are hooks on Linux and macOS.
 - [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
 - [ ] The read-only plugins mount in a container is untested (no Docker on the machine it was built on).
 - [ ] A container teammate's shell can read plugins it doesn't have on; a host teammate's shell can
-      change installed plugin files.
+      change installed plugin files, including a hook that later runs for another teammate.
+- [ ] In a group, a teammate without a plugin still sees a message that the plugin's hook blocks for another.
 - [ ] A subagent may use any model on any configured provider (spending limits still apply, and a model
       without a price is refused when a limit is set).
 - [ ] A source URL with credentials is stored as typed in `plugins.json` (0600); the API and logs hide them.
 - [ ] GitHub tree links take a branch or tag without a slash, not a commit SHA.
-- [ ] Not built: plugin hooks and MCP servers, background or resumable subagents.
+- [ ] Hooks Crew ignores: sessionEnd, afterAgentThought, Tab and workspace events, prompt-type hooks.
+- [ ] Subagents started before the background work was built can't be resumed.
+- [ ] Not built: a plugin's MCP servers.
 
 ## Tests on Windows
 
 - [ ] Eight tests fail on Windows without Docker, before and after the plugin work. At least one sends bash
       syntax that PowerShell does not run; the rest are not diagnosed. When "in-run compaction" fails, its run keeps going and can
-      also fail a later test that counts requests (the `reasoning_effort` ones).
+      also fail a later test that counts requests (the `reasoning_effort` and `/v1/responses` ones).
 
 ## Spending limits: known limits
 
