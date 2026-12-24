@@ -4,7 +4,7 @@ import type { HistoryRecord, RunRecord } from '../../runtime/src/history';
 import { Avatar, Icon } from './ui';
 
 const STATUS: Record<RunRecord['status'], string> = { done: 'Done', error: 'Error', stopped: 'Stopped', limited: 'Paused at limit', declined: 'Declined' };
-const TRIGGER: Record<RunRecord['trigger'], string> = { user: 'You', routine: 'Routine', teammate: 'Delegated', mention: '@mention' };
+const TRIGGER: Record<RunRecord['trigger'], string> = { user: 'You', routine: 'Routine', teammate: 'Delegated', mention: '@mention', subagent: 'Subagent' };
 const when = (ts: number) => new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const dur = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s` : `${Math.round(ms / 60_000)}m`);
 /** Change-record fields that hold a list of names rather than an [old, new] pair. */

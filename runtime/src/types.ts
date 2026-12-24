@@ -111,6 +111,8 @@ export interface Bot {
   /** Where shell commands run: on the runtime host, or in this bot's own container. */
   isolation: 'host' | 'container';
   tools: BotTools;
+  /** Names of installed plugins whose skills, rules and subagents this teammate can use. */
+  plugins?: string[];
   createdAt: number;
 }
 
@@ -119,6 +121,8 @@ export interface Thread {
   title: string;
   kind: 'dm' | 'group' | 'routine' | 'internal';
   members: string[];
+  /** Set on a subagent's thread (kind 'internal', one member): the conversation that started it. */
+  parentId?: string;
   createdAt: number;
   updatedAt: number;
   hops: number;
@@ -145,6 +149,8 @@ export type Part =
       status: ToolStatus;
       approvalId?: string;
       images?: string[];
+      /** The subagent's thread, for a `task` call. */
+      threadId?: string;
       /** The result came from outside (web, browser, connector): sent to the model as untrusted data. */
       untrusted?: boolean;
       /** Approval was required because the conversation contains untrusted content. */
@@ -224,7 +230,7 @@ export interface RuntimeInfo {
 export type ServerEvent =
   | { type: 'message'; message: Message }
   | { type: 'delta'; threadId: string; messageId: string; text: string }
-  | { type: 'changed'; what: 'bots' | 'threads' | 'routines' | 'config' }
+  | { type: 'changed'; what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins' }
   | { type: 'status'; status: StatusSnapshot };
 
 /** Spending this calendar month, USD (runtime/src/pricing.ts). */
@@ -239,3 +245,41 @@ export interface Ledger {
   /** Models whose provider reported no token usage: calls counted, cost unknown. */
   unmetered?: Record<string, number>; // model -> calls
 }
+
+/** An installed plugin, as stored in plugins.json. Its files are in plugins/<name>/ under the data dir. */
+export interface PluginRecord {
+  /** From the plugin's manifest. Also its folder name. */
+  name: string;
+  /** What the user installed from: a git URL, a GitHub tree URL, owner/repo[/path], or a folder on the runtime. */
+  source: string;
+  /** Which plugin of a marketplace source this is. */
+  entry?: string;
+  /** Commit installed, for git sources. */
+  commit?: string;
+  installedAt: number;
+}
+
+/** A skill as listed to the user. `/name` and `/plugin:name` in a message both load it. */
+export interface SkillInfo {
+  name: string;
+  description: string;
+  /** The plugin it comes from. Unset for a skill in the teammate's own workspace. */
+  plugin?: string;
+  /** Teammates may load it on their own when it fits; otherwise only when the user or another skill names it. */
+  auto: boolean;
+}
+
+/** An installed plugin with what Crew found in it. */
+export interface PluginInfo extends PluginRecord {
+  title: string;
+  description: string;
+  version?: string;
+  skills: SkillInfo[];
+  agents: { name: string; description: string }[];
+  rules: { name: string; description: string; always: boolean }[];
+  /** Parts of the plugin Crew does not run, e.g. "hooks", "MCP servers". */
+  ignored: string[];
+}
+
+/** Reply to POST /api/plugins: the installed plugin, or the plugins to pick from when the source is a marketplace. */
+export type PluginInstall = { installed: PluginInfo } | { choose: { name: string; description: string }[] };

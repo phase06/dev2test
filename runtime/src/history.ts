@@ -22,7 +22,7 @@ export interface RunRecord {
   threadKind: Thread['kind'];
   routineId?: string;
   routineName?: string;
-  trigger: 'user' | 'routine' | 'teammate' | 'mention';
+  trigger: 'user' | 'routine' | 'teammate' | 'mention' | 'subagent';
   status: 'done' | 'error' | 'stopped' | 'limited' | 'declined';
   error?: string;
   model?: string;
