@@ -98,17 +98,21 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       ranges, WebRTC from a page; the redirect test skips on machines without a public-range address.
 - [ ] Podman: the per-teammate network uses `isolate=true`, untested (no Podman here).
 
-## Skills, plugins and subagents (branches `agent-skills`, `plugin-hooks`)
+## Skills, plugins and subagents (branches `agent-skills`, `plugin-hooks`, `plugin-servers`)
 
 - [x] Install Cursor and Claude Code plugins; skills, rules and subagents per teammate; `task` tool.
 - [x] Real pstack 0.15.51 installed from GitHub and driven through the UI against the scripted provider.
 - [x] Background and resumable subagents; plugin hooks in Cursor's and Claude Code's formats, off by default.
 - [x] The hooks of the real advisor, ralph-loop and continual-learning plugins, against the scripted provider
       on Windows (with a small stand-in for `jq`).
-- [ ] Hooks on macOS are untested. CI runs them on Linux, on the host and in a container.
+- [x] A plugin's MCP servers (stdio and Streamable HTTP), a copy per teammate, off by default. The real playwright
+      (stdio) and Vonage (HTTP) plugins, against the scripted provider on Windows.
+- [ ] Servers that need a sign-in (OAuth) do not work; 51 of 60 sampled from Cursor's marketplace do need it
+      (2026-12-25), and so does context7 at the URL that Claude Code's plugin for it uses.
+- [ ] Hooks and MCP servers on macOS are untested. CI runs them on Linux, on the host and in a container.
 - [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
 - [ ] A container teammate's shell can read plugins it doesn't have on; a host teammate's shell can
-      change installed plugin files, including a hook that later runs for another teammate.
+      change installed plugin files, including a hook or MCP server that later runs for another teammate.
 - [ ] In a group, a teammate without a plugin still sees a message that the plugin's hook blocks for another.
 - [ ] A subagent may use any model on any configured provider (spending limits still apply, and a model
       without a price is refused when a limit is set).
@@ -116,7 +120,8 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 - [ ] GitHub tree links take a branch or tag without a slash, not a commit SHA.
 - [ ] Hooks Crew ignores: sessionEnd, afterAgentThought, Tab and workspace events, prompt-type hooks.
 - [ ] Subagents started before the background work was built can't be resumed.
-- [ ] Not built: a plugin's MCP servers.
+- [ ] MCP servers Crew ignores: sse and ws, `.mcpb` and `.dxt` bundles, `envFile`; and a plugin's own settings
+      (`${user_config.KEY}`).
 
 ## Tests on Windows
 
