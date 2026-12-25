@@ -98,7 +98,7 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       ranges, WebRTC from a page; the redirect test skips on machines without a public-range address.
 - [ ] Podman: the per-teammate network uses `isolate=true`, untested (no Podman here).
 
-## Skills, plugins and subagents (branches `agent-skills`, `plugin-hooks`, `plugin-servers`)
+## Skills, plugins and subagents (branches `agent-skills`, `plugin-hooks`, `plugin-servers`, `mcp-sign-in`)
 
 - [x] Install Cursor and Claude Code plugins; skills, rules and subagents per teammate; `task` tool.
 - [x] Real pstack 0.15.51 installed from GitHub and driven through the UI against the scripted provider.
@@ -109,8 +109,10 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       (stdio) and Vonage (HTTP) plugins, against the scripted provider on Windows.
 - [x] In a group, a message that any member's hook blocks reaches nobody. GitHub links to a commit or a branch
       with slashes. A source URL that holds a password is encrypted in `plugins.json` like the API keys are.
-- [ ] Servers that need a sign-in (OAuth) do not work; 51 of 60 sampled from Cursor's marketplace do need it
-      (2026-12-25), and so does context7 at the URL that Claude Code's plugin for it uses.
+- [x] Signing in to MCP servers (OAuth, MCP spec of 2026-07-28), once per server for the whole runtime. Tested
+      against a fake sign-in site; 51 of 60 real servers from Cursor's marketplace got as far as the link
+      to sign in, with the registration simulated.
+- [ ] Sign in to a real server and use one of its tools. It takes a user with an account there.
 - [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
 
 Left as they are (2026-12-25), with the reason:
@@ -126,6 +128,10 @@ Left as they are (2026-12-25), with the reason:
   and StopFailure are ignored too; Anthropic's has one use of each.
 - MCP servers Crew ignores: sse, ws, `.mcpb` and `.dxt` bundles, `envFile`, and a plugin's own settings
   (`${user_config.KEY}`). No plugin in those two marketplaces uses them either.
+- Sign-in sites that don't let Crew register need an app that the user creates there. The newer way, a public
+  document that describes Crew (client ID metadata), needs a web address for Crew. 1 of 51 sites offers only that.
+- Crew refuses a sign-in site whose metadata names another site, as the spec demands. Of the 60 servers that hits
+  power-bi, onedrive (Microsoft's shared sign-in) and strava.
 - Subagents started before the background work was built can't be resumed.
 - CI does not test plugins on macOS, only on Linux and Windows. They passed on macOS on 2026-12-25.
 
