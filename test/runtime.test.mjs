@@ -314,6 +314,11 @@ test('MCP connector tools are exposed to bots', async () => {
   assert.equal(tool.result, '5');
 });
 
+test('a workspace with a link that leads nowhere can still be listed', async () => {
+  fs.symlinkSync(path.join(home, 'gone'), path.join(home, 'workspaces', ada.id, 'dangling'), 'junction'); // the kind that Windows lets everyone make
+  assert.ok((await api('GET', `/api/bots/${ada.id}/files`)).some((f) => f.name === 'dangling' && f.size === 0));
+});
+
 test('workspace paths cannot escape through a symlink', async () => {
   fs.symlinkSync(path.join(home, 'config.json'), path.join(home, 'workspaces', ada.id, 'sneaky.json'));
   const r = await fetch(`${base}/api/bots/${ada.id}/file?path=sneaky.json`, { headers: { authorization: `Bearer ${token}` } });
@@ -399,11 +404,13 @@ test('container isolation', async (t) => {
       assert.match(after.result, /^0\n/);
     });
     await t.test('a symlink planted from inside the container cannot be used to read host files', async () => {
-      await sh(ivy, `sh: ln -s ${path.join(home, 'config.json')} link.json; ln -s /etc etcdir`);
-      for (const p of ['link.json', 'etcdir/hostname']) {
-        const r = await fetch(`${base}/api/bots/${ivy.id}/file?path=${p}`, { headers: { authorization: `Bearer ${token}` } });
-        assert.equal(r.status, 400, p);
-      }
+      await sh(ivy, `sh: ln -s '${path.join(home, 'config.json')}' link.json; ln -s ../../config.json near.json; ln -s ../.. up; ln -s /etc etcdir; ln -s mine.txt own.txt`);
+      const get = (p) => fetch(`${base}/api/bots/${ivy.id}/file?path=${p}`, { headers: { authorization: `Bearer ${token}` } });
+      // Windows cannot follow a link out of the folder that a container made there, so nothing is found.
+      for (const p of ['link.json', 'near.json', 'up/config.json', 'etcdir/hostname']) assert.equal((await get(p)).status, WIN ? 404 : 400, p);
+      assert.equal(await (await get('own.txt')).text(), 'secret\n', 'a link that stays inside works');
+      const listed = (await api('GET', `/api/bots/${ivy.id}/files`)).map((f) => f.name);
+      for (const name of ['link.json', 'near.json', 'up', 'etcdir', 'own.txt', 'mine.txt']) assert.ok(listed.includes(name), `${name} is listed`);
     });
     await t.test('a settings change lets running commands finish, then the next command gets a rebuilt container', async () => {
       const flag = path.join(home, 'workspaces', ivy.id, 'started.flag');

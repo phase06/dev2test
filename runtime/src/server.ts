@@ -251,12 +251,20 @@ function wsPath(botId: string, rel: string) {
     throw new HttpError(400, 'Path outside workspace');
   }
 }
+/** 0 for a link that leads nowhere, or that Windows cannot follow because a container made it. */
+function sizeOf(f: string) {
+  try {
+    return fs.statSync(f).size;
+  } catch {
+    return 0;
+  }
+}
 on('GET', '/api/bots/:id/files', ({ params, url }) => {
   const dir = wsPath(params[0], url.searchParams.get('path') || '');
   if (!fs.existsSync(dir)) return [];
   return fs
     .readdirSync(dir, { withFileTypes: true })
-    .map((e) => ({ name: e.name, dir: e.isDirectory(), size: e.isDirectory() ? 0 : fs.statSync(path.join(dir, e.name)).size }))
+    .map((e) => ({ name: e.name, dir: e.isDirectory(), size: e.isDirectory() ? 0 : sizeOf(path.join(dir, e.name)) }))
     .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
 });
 on('GET', '/api/bots/:id/file', ({ params, url, res }) => {

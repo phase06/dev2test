@@ -92,7 +92,8 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 - [ ] A process planted in one conversation watches the same teammate's later conversations (the
       container lives until the runtime stops). Option: restart the container at the start of each
       conversation (~0.2 s), at the cost of background processes such as dev servers.
-- [ ] A clean shutdown leaves stopped containers; a crash leaves them running (unverified).
+- [ ] A clean shutdown leaves stopped containers; a crash leaves them running, with the commands in them (tested,
+      `test/resume.test.mjs`).
 - [ ] Container teammates still reach services the host exposes on 0.0.0.0 via the gateway (needs
       firewall rules).
 - [ ] ~30 network-on container teammates per Docker host exhaust Docker's default address pools.
@@ -147,7 +148,8 @@ Left as they are (2026-12-25), with the reason:
       a connector ended only the outer process on Windows, and the program it had started went on.
 - [ ] A program that a command leaves running on a Windows host (`Start-Process`) outlives Stop and the timeout. The
       reply no longer waits for it. Ending it too would take a job object, which Node does not offer.
-- [ ] The container tests have not run on Windows (no Docker there).
+- [x] The container tests pass on Windows with Docker Desktop (2026-12-26, by hand: GitHub's Windows machines have no
+      Linux containers). They found that one link leading nowhere emptied the list of a workspace's files.
 
 ## Spending limits: known limits
 
@@ -168,7 +170,7 @@ Left as they are (2026-12-25), with the reason:
 - [ ] Known limits of that: a subagent or teammate that a run waited for does not go on by itself (the run is told
       how to continue it); what a plugin's hook added to a message is not repeated; and if Crew goes down while
       the stop hooks of a finished reply run, those hooks and an @mention hand-off in that reply are lost.
-- [ ] Not tested: a container teammate's run across a restart, and power loss (writes are not forced to disk).
+- [ ] Not tested: power loss (writes are not forced to disk).
 
 ## Product features (not started)
 

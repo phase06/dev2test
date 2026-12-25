@@ -1,7 +1,7 @@
 // Work that a restart of the runtime cuts off, and how it goes on. Run `npm run build:runtime` first.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -221,6 +221,50 @@ test('a call that waited for approval is asked for again after a restart, and ha
   assert.deepEqual([tools(run)[0].decision, tools(run)[0].approvalId], [undefined, undefined], 'nobody denied it');
   assert.equal(fs.existsSync(rt.file(rt.rex, 'first.txt')), true);
   await rt.quit();
+});
+
+test('a container teammate goes on after quitting, which ends its command, and after a crash, which does not', async (ctx) => {
+  const rt = await crew();
+  const { available, engine } = (await rt.api('GET', '/api/info')).sandbox;
+  if (!available) return ctx.skip('no container engine on this machine');
+  await rt.api('PUT', '/api/config', { sandbox: { image: 'debian:bookworm-slim', network: false, asRoot: true } });
+  const ivy = await rt.api('POST', '/api/bots', { name: 'Ivy', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'container' });
+  const running = () => execFileSync(engine, ['inspect', '-f', '{{.State.Running}}', `crew-${ivy.id}`]).toString().trim();
+  const work = (s, name) => ['shell', { command: `echo began >> ${name}; sleep ${s}; echo ended >> ${name}` }];
+  const log = (name) => read(rt.file(ivy, name)).trim().split('\n');
+  const begin = async (s, name) => {
+    const t = await rt.chat(ivy);
+    await rt.send(t, play([['shell', { command: 'echo here > /tmp/mark' }]], [work(s, name)], [['shell', { command: 'cat /tmp/mark' }]], 'ok'));
+    await until(() => log(name)[0] === 'began', 'the command to begin', 120000); // it can mean pulling the image
+    return t;
+  };
+  const check = async (t) => {
+    const [run, ...others] = await rt.settled(t);
+    assert.deepEqual([run.status, text(run), others.length], ['done', 'ok', 0]);
+    assert.match(tools(run)[1].result, UNKNOWN);
+    assert.match(tools(run)[2].result, /^here\n/, 'it is the same container');
+  };
+  try {
+    const quit = await begin(8, 'quit.txt');
+    const at = Date.now();
+    await rt.quit();
+    assert.equal(running(), 'false');
+    await rt.start();
+    await check(quit);
+    await sleep(Math.max(0, at + 9000 - Date.now()));
+    assert.deepEqual(log('quit.txt'), ['began']);
+
+    const crash = await begin(4, 'crash.txt');
+    await rt.crash();
+    assert.equal(running(), 'true');
+    await rt.start();
+    await check(crash);
+    await until(() => log('crash.txt').length === 2, 'the command that outlived the crash to end');
+    assert.deepEqual(log('crash.txt'), ['began', 'ended'], 'and it ran once');
+    await rt.quit();
+  } finally {
+    execFileSync(engine, ['rm', '-f', `crew-${ivy.id}`], { stdio: 'ignore' }); // also when the runtime is down
+  }
 });
 
 test('messages that waited their turn are still answered, once each', async () => {

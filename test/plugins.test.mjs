@@ -1566,8 +1566,12 @@ test('in an untrusted conversation the guard stays on after a follow-up, and the
 test("a container teammate's hooks never run on the host", async () => {
   const p = await hooked({ preToolUse: [['', { failClosed: true, matcher: 'Read' }], ['', { matcher: 'Write' }]] });
   const engine = (await api('GET', '/api/info')).sandbox.available;
-  const t = await dm(await newBot({ plugins: [p.name], isolation: 'container' }));
-  const [wrote, read] = tools(await settle(t, play([['write_file', { path: 'a.txt', content: 'x' }], ['read_file', { path: 'a.txt' }]], 'ok')));
+  const { sandbox } = await api('GET', '/api/config');
+  await api('PUT', '/api/config', { sandbox: { ...sandbox, image: 'debian:bookworm-slim' } });
+  const bot = await newBot({ plugins: [p.name], isolation: 'container' });
+  const [wrote, read] = tools(await settle(await dm(bot), play([['write_file', { path: 'a.txt', content: 'x' }], ['read_file', { path: 'a.txt' }]], 'ok')));
+  await api('DELETE', `/api/bots/${bot.id}`); // and its container
+  await api('PUT', '/api/config', { sandbox });
   assert.deepEqual(p.ran(), []);
   if (engine) return; // the script's log is outside the container, so nothing can be there either way
   assert.deepEqual([wrote.status, read.status], ['done', 'denied']);
@@ -2024,6 +2028,8 @@ test("a container teammate's servers never run on the host, nor reach it", async
   const p = await served({ s: s.def, web: { url: `${web.url}/json` } });
   const seen = web.requests.length;
   const engine = (await api('GET', '/api/info')).sandbox.available;
+  const { sandbox } = await api('GET', '/api/config');
+  await api('PUT', '/api/config', { sandbox: { ...sandbox, image: 'debian:bookworm-slim' } });
   const bot = await newBot({ plugins: [p.name], isolation: 'container' });
   const t = await dm(bot);
   await send(t, 'hi');
@@ -2032,6 +2038,7 @@ test("a container teammate's servers never run on the host, nor reach it", async
   assert.match(await p.error(1), /private network/);
   if (!engine) assert.match(await p.error(0), /no container engine/);
   await api('DELETE', `/api/bots/${bot.id}`);
+  await api('PUT', '/api/config', { sandbox });
 });
 
 test("a container teammate's servers run inside its container, and do not keep it from being rebuilt", async (ctx) => {
