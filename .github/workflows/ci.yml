@@ -36,3 +36,21 @@ jobs:
       - run: npm run eval:validate
       - run: npm run test:ui
       - run: xvfb-run -a npm run test:desktop
+
+  # Hooks and plugin files depend on the OS: its shell, its paths, how it ends a process tree.
+  plugins:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:runtime
+      - run: node --test test/plugins.test.mjs
