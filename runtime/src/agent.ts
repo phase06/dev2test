@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AutoSource, Bot, BotStatus, Message, Part, Routine, StatusSnapshot, Thread, Usage } from './types';
+import type { AutoSource, Bot, BotStatus, Message, Part, Routine, StatusSnapshot, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
 import { chat, ProviderError, type ChatMsg, type ChatResult, type ImageInput, type ToolDef } from './providers';
 import { db, dropMessages, emit, mayQuoteOutside, messages, newId, outsideReport, safePath, save, teamMemory, wsDir } from './store';
@@ -26,10 +26,8 @@ const MAX_IMAGES = 20; // images per request; the oldest are dropped beyond this
 const IMAGE_TOKENS = 1600; // rough cost of one image, for the context estimate
 
 type ToolPart = Extract<Part, { type: 'tool' }>;
-interface Approval {
-  id: string;
+interface Approval extends WaitingCall {
   botId: string;
-  threadId: string;
   resolve: (d: Decision) => void;
 }
 
@@ -43,7 +41,11 @@ export function snapshot(): StatusSnapshot {
   for (const b of db.bots) bots[b.id] = 'idle';
   for (const r of running.values()) bots[r.bot.id] = 'working';
   for (const a of approvals.values()) bots[a.botId] = 'approval';
-  return { bots, threads: [...new Set([...running.values()].map((r) => r.threadId))] };
+  return {
+    bots,
+    threads: [...new Set([...running.values()].map((r) => r.threadId))],
+    approvals: [...approvals.values()].map(({ id, threadId, title, bot, tool }) => ({ id, threadId, title, bot, tool })),
+  };
 }
 const emitStatus = () => emit({ type: 'status', status: snapshot() });
 
@@ -668,7 +670,7 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
       part.approvalId = id;
       if (guardAsks) part.guard = true;
       const decision = await new Promise<Decision>((resolve) => {
-        approvals.set(id, { id, botId: ctx.bot.id, threadId: ctx.thread.id, resolve });
+        approvals.set(id, { id, botId: ctx.bot.id, threadId: ctx.thread.id, title: ctx.thread.title, bot: ctx.bot.name, tool: part.name, resolve });
         ctx.signal.addEventListener('abort', () => resolve('deny'), { once: true });
         update();
         emitStatus();

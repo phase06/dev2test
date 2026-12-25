@@ -5,6 +5,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 (async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-desktop-'));
   const app = await _electron.launch({ executablePath: require(path.join(__dirname, '..', 'node_modules', 'electron')), args: ['.', '--no-sandbox'], cwd: path.join(__dirname, '..'), env: { ...process.env, CREW_HOME: home } });
+  let mock;
   try {
     const win = await app.firstWindow();
     await win.getByText('Connect a model').waitFor({ timeout: 20000 });
@@ -22,8 +23,31 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
     }
     await win.reload();
     await win.getByText('Connect a model').waitFor({ timeout: 20000 });
+    // A teammate waits for approval while the window is hidden: a click on the notification brings the window back.
+    const { startMock } = await import('./mock-provider.mjs');
+    mock = await startMock();
+    const api = async (method, p, body) => (await fetch(new URL(p, url), { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
+    await api('PUT', '/api/config', { providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: `http://127.0.0.1:${mock.address().port}/v1`, models: ['mock-large'] }] });
+    const bot = await api('POST', '/api/bots', { name: 'Ada', providerId: 'mock', model: 'mock-large', policy: 'ask', isolation: 'host' });
+    const thread = await api('POST', '/api/threads', { members: [bot.id] });
+    await win.evaluate(() => {
+      const Real = Notification;
+      window.Notification = class extends Real { constructor(...a) { super(...a); window.__note = this; } };
+    });
+    const shown = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
+    if (await shown()) throw new Error('The window did not hide');
+    await api('POST', `/api/threads/${thread.id}/messages`, { text: 'run the build' });
+    for (let i = 0; !(await win.evaluate(() => window.__note?.title)); i++) {
+      if (i > 100) throw new Error('No notification for a waiting approval');
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    await win.evaluate(() => window.__note.onclick());
+    await win.getByRole('button', { name: 'Approve' }).waitFor({ timeout: 10000 });
+    if (!(await shown())) throw new Error('A click on the notification did not show the window');
     console.log('Desktop smoke test passed:', url);
   } finally {
     await app.close().catch(() => {});
+    mock?.close();
   }
 })().catch((e) => { console.error(e.message); process.exit(1); });

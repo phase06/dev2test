@@ -114,7 +114,9 @@ test('"ask" policy blocks a risky tool until approved, and deny is reported to t
   const t = await api('POST', '/api/threads', { members: [rex.id] });
   await api('POST', `/api/threads/${t.id}/messages`, { text: 'write a note' });
   const pending = await until(async () => (await msgs(t.id)).flatMap((m) => m.parts).find((p) => p.status === 'approval'), 'approval');
-  assert.equal((await api('GET', '/api/status')).bots[rex.id], 'approval');
+  const waiting = await api('GET', '/api/status');
+  assert.equal(waiting.bots[rex.id], 'approval');
+  assert.deepEqual(waiting.approvals, [{ id: pending.approvalId, threadId: t.id, title: t.title, bot: 'Rex', tool: pending.name }], 'without its arguments');
   assert.equal(fs.existsSync(path.join(home, 'workspaces', rex.id, 'note.txt')), false);
   await api('POST', `/api/approvals/${pending.approvalId}`, { decision: 'approve' });
   await until(async () => (await msgs(t.id)).at(-1).status === 'done', 'run to finish');

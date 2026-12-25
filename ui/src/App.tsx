@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Client, usd, useRuntime, type Bot, type Conn, type Runtime, type Thread, type UiConfig } from './api';
+import { useAlerts } from './alerts';
 import { Chat } from './Chat';
 import { BotEditor } from './BotEditor';
 import { RotateTokenModal, Settings } from './Settings';
@@ -102,6 +103,10 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
     setView({ type: 'thread', id: t.id });
   };
   const thread = view.type === 'thread' ? rt.threads.find((t) => t.id === view.id) : undefined;
+  useAlerts(rt, conns, thread?.id, (connId, threadId) => {
+    if (connId !== conn.id) switchTo(connId);
+    setView({ type: 'thread', id: threadId });
+  });
   const rows = threadRows([...rt.threads].sort((a, b) => b.updatedAt - a.updatedAt), thread, rt.status.threads);
   const waiting = Object.values(rt.status.bots).filter((s) => s === 'approval').length;
 

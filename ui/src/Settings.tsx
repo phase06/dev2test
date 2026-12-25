@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Client, PRESETS, usd, type Conn, type McpServerCfg, type Price, type Provider, type Runtime } from './api';
+import { alertState, setAlerts } from './alerts';
 import { Field, Icon, Modal } from './ui';
 import { Plugins } from './Plugins';
 import { MODES, THEMES, useTheme } from './theme';
@@ -203,7 +204,7 @@ function Appearance() {
   return (
     <section>
       <h3>Appearance</h3>
-      <p className="lede">Saved on this device only. Everything below is stored on the runtime.</p>
+      <p className="lede">Saved on this device only.</p>
       <div className="radio-cards two">
         {THEMES.map((t) => (
           <label key={t.id} className={pref.theme === t.id ? 'on' : ''}>
@@ -219,6 +220,19 @@ function Appearance() {
           <button key={m.id} className={`chip ${pref.mode === m.id ? 'on' : ''}`} aria-pressed={pref.mode === m.id} onClick={() => setPref({ ...pref, mode: m.id })}>{m.name}</button>
         ))}
       </div>
+    </section>
+  );
+}
+
+function Notifications() {
+  const [state, setState] = useState(alertState);
+  return (
+    <section>
+      <h3>Notifications</h3>
+      <p className="lede">A teammate that waits for your approval does nothing until you answer. Covers every connected runtime while Crew is open{window.crew ? ' or in the tray' : ' in a tab'}. Saved on this device only. Everything below is stored on the runtime.</p>
+      <label className="check"><input type="checkbox" checked={state === 'on'} disabled={state === 'blocked' || state === 'unsupported'} onChange={(e) => void setAlerts(e.target.checked).then(setState)} /> Notify me when a teammate needs my approval</label>
+      {state === 'blocked' && <div className="note">This browser blocks notifications from Crew. Allow them in the browser's settings for this site, then reload.</div>}
+      {state === 'unsupported' && <div className="note">This browser can't show notifications here. They need HTTPS or this computer's own address.</div>}
     </section>
   );
 }
@@ -273,6 +287,7 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
       <header className="page-head"><div><h1>Settings</h1><span>For the runtime “{rt.info?.name}” · {rt.info?.platform} · v{rt.info?.version}</span></div></header>
 
       <Appearance />
+      <Notifications />
 
       <section>
         <div className="row-head"><h3>Model providers</h3><button className="btn sm" onClick={() => setEditing('new')}><Icon name="plus" size={12} /> Add provider</button></div>
