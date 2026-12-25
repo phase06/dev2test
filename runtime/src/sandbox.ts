@@ -9,6 +9,7 @@ import { CONTAINER_PLUGINS, PLUGINS_DIR } from './plugins';
 let engine: string | null = null;
 let version = '';
 let checked = 0;
+let looking: Promise<void> = Promise.resolve();
 
 const sh = (cmd: string, args: string[], timeout = 60000) =>
   new Promise<{ ok: boolean; out: string }>((resolve) =>
@@ -19,13 +20,20 @@ const sh = (cmd: string, args: string[], timeout = 60000) =>
 const eng = (args: string[], timeout?: number) => sh(engine!, args, timeout);
 
 /** Look for a working container engine. Cheap to call often: results are cached for 15 s. */
-export async function detectEngine(force = false) {
-  if (!force && Date.now() - checked < 15000) return;
-  checked = Date.now();
+export function detectEngine(force = false): Promise<void> {
+  if (force || Date.now() - checked >= 15000) {
+    checked = Date.now();
+    looking = lookForEngine();
+  }
+  return looking;
+}
+
+async function lookForEngine() {
   const candidates = process.env.CREW_CONTAINER_ENGINE ? [process.env.CREW_CONTAINER_ENGINE] : ['docker', 'podman'];
   for (const c of candidates) {
     const r = await sh(c, ['version', '--format', '{{.Server.Version}}'], 8000);
-    if (r.ok && r.out) {
+    // Docker on Windows can be set to run Windows containers, and Crew's are Linux ones.
+    if (r.ok && r.out && (await sh(c, ['version', '--format', '{{.Server.Os}}'], 8000)).out !== 'windows') {
       engine = c;
       version = r.out.split('\n')[0];
       return;
@@ -74,7 +82,7 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
   if (!engine)
     // Fail closed: an isolated bot must never silently fall back to the host.
     throw new Error(
-      `${bot.name} is set to run in its own container, but no container engine (Docker or Podman) is running on this runtime. Start one, or switch ${bot.name} to "Host" in its profile.`,
+      `${bot.name} is set to run in its own container, but no container engine (Docker or Podman, with Linux containers) is running on this runtime. Start one, or switch ${bot.name} to "Host" in its profile.`,
     );
   const cfg = db.config.sandbox;
   const ws = wsDir(bot.id);
