@@ -37,8 +37,9 @@ jobs:
       - run: npm run test:ui
       - run: xvfb-run -a npm run test:desktop
 
-  # Hooks and plugin files depend on the OS: its shell, its paths, how it ends a process tree.
-  plugins:
+  # Much depends on the OS: its shell, its paths, how it ends a process tree. Without Playwright and
+  # Linux containers here, the tests of the browser tool and of containers skip.
+  windows:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -49,4 +50,4 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:runtime
-      - run: node --test test/plugins.test.mjs
+      - run: npm test
