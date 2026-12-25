@@ -92,8 +92,10 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 - [ ] A process planted in one conversation watches the same teammate's later conversations (the
       container lives until the runtime stops). Option: restart the container at the start of each
       conversation (~0.2 s), at the cost of background processes such as dev servers.
-- [ ] A clean shutdown leaves stopped containers; a crash leaves them running, with the commands in them (tested,
-      `test/resume.test.mjs`).
+- [x] A crash leaves containers running, with the commands in them. Crew stops them when it starts again, before any
+      teammate goes on, so an old command never works beside the new run (`test/resume.test.mjs`).
+- [ ] Two runtimes on one data folder: nothing prevents it, and they already overwrite each other's files. Now the second
+      one to start also stops the first one's containers. Option: a lock file in the data folder.
 - [ ] Container teammates still reach services the host exposes on 0.0.0.0 via the gateway (needs
       firewall rules).
 - [ ] ~30 network-on container teammates per Docker host exhaust Docker's default address pools.

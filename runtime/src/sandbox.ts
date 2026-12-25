@@ -10,6 +10,8 @@ let engine: string | null = null;
 let version = '';
 let checked = 0;
 let looking: Promise<void> = Promise.resolve();
+/** The containers that a crash of this runtime left running are stopped. */
+let cleared: Promise<void> | undefined;
 
 const sh = (cmd: string, args: string[], timeout = 60000) =>
   new Promise<{ ok: boolean; out: string }>((resolve) =>
@@ -19,7 +21,10 @@ const sh = (cmd: string, args: string[], timeout = 60000) =>
   );
 const eng = (args: string[], timeout?: number) => sh(engine!, args, timeout);
 
-/** Look for a working container engine. Cheap to call often: results are cached for 15 s. */
+/**
+ * Look for a working container engine. Cheap to call often: results are cached for 15 s. The first
+ * time it finds one, it also ends what a crash left running, so nothing may run in a container before.
+ */
 export function detectEngine(force = false): Promise<void> {
   if (force || Date.now() - checked >= 15000) {
     checked = Date.now();
@@ -36,7 +41,7 @@ async function lookForEngine() {
     if (r.ok && r.out && (await sh(c, ['version', '--format', '{{.Server.Os}}'], 8000)).out !== 'windows') {
       engine = c;
       version = r.out.split('\n')[0];
-      return;
+      return (cleared ??= stopLeftovers());
     }
   }
   engine = null;
@@ -47,6 +52,14 @@ export const sandboxInfo = () => ({ available: !!engine, engine: engine || '', v
 
 const rtLabel = crypto.createHash('sha1').update(HOME).digest('hex').slice(0, 12);
 export const containerName = (botId: string) => `crew-${botId}`;
+const LIST_RUNNING = ['ps', '-q', '--filter', `label=crew.rt=${rtLabel}`];
+const STOP = ['stop', '-t', '1'];
+
+/** Otherwise a command from before the crash works beside the run that goes on, on the same files. */
+async function stopLeftovers() {
+  const ids = (await eng(LIST_RUNNING, 5000)).out.match(/^[0-9a-f]{12,}$/gm); // the output can hold warnings too
+  if (ids) await eng([...STOP, ...ids], 20000);
+}
 
 /**
  * What this runtime tracks per isolated bot. Its container and its network are both named
@@ -173,8 +186,8 @@ export async function removeContainer(botId: string) {
 export function stopContainers() {
   if (!engine) return;
   try {
-    const ids = execFileSync(engine, ['ps', '-q', '--filter', `label=crew.rt=${rtLabel}`], { timeout: 5000 }).toString().split('\n').filter(Boolean);
-    if (ids.length) execFileSync(engine, ['stop', '-t', '1', ...ids], { timeout: 20000 });
+    const ids = execFileSync(engine, LIST_RUNNING, { timeout: 5000 }).toString().split('\n').filter(Boolean);
+    if (ids.length) execFileSync(engine, [...STOP, ...ids], { timeout: 20000 });
   } catch {
     /* best effort */
   }
