@@ -7,6 +7,44 @@ const SUGGESTED = [
   { name: 'cursor-team-kit', title: 'Cursor Team Kit', note: 'pstack uses some of its skills', source: 'https://github.com/cursor/plugins/tree/main/cursor-team-kit' },
 ];
 
+/** Signing in to one of a plugin's servers. The user sees where they will sign in, and who gets the access, before they go there. */
+function SignIn({ rt, plugin, server }: { rt: Runtime; plugin: PluginInfo; server: PluginInfo['servers'][number] }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [go, setGo] = useState<{ url: string; site: string; server: string } | null>(null);
+  const path = `/api/plugins/${encodeURIComponent(plugin.name)}/servers/${encodeURIComponent(server.name)}/sign-in`;
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setErr('');
+    try {
+      await fn();
+    } catch (e: any) {
+      setErr(e.message);
+    }
+    setBusy(false);
+  };
+  const start = () => run(async () => setGo(await rt.client.post(path, { at: new URL(rt.conn.url, location.href).href })));
+  const signOut = () => run(async () => { await rt.client.del(path); await rt.reload(); });
+  const label = server.signIn === 'again' ? 'Sign in again' : 'Sign in';
+  return (
+    <div className="sign-in">
+      <div>
+        <span>{server.name}: {server.signIn === 'out' ? 'not signed in' : server.signIn === 'again' ? 'wants more access' : 'signed in'}</span>
+        {server.signIn !== 'in' && !go && <button className="btn sm" disabled={busy} onClick={start} aria-label={`${label} to ${server.name}`}>{busy ? 'Preparing…' : label}</button>}
+        {server.signIn !== 'out' && <button className="btn sm" disabled={busy} onClick={signOut} aria-label={`Sign out of ${server.name}`}>Sign out</button>}
+      </div>
+      {go && (
+        <div className="note">
+          <p>You sign in at <strong>{go.site}</strong>, in your browser. <strong>{go.server}</strong> then gets the access you allow there, for every teammate that uses this plugin.</p>
+          <a className="btn sm primary" href={go.url} target="_blank" rel="noopener noreferrer">Go to {go.site}</a>
+          <button className="btn sm" onClick={() => setGo(null)}>Cancel</button>
+        </div>
+      )}
+      {err && <small className="wrap bad" role="alert">{err}</small>}
+    </div>
+  );
+}
+
 /** What a plugin runs or calls, and only once the user lets it. */
 const KINDS = [
   {
@@ -210,6 +248,7 @@ export function Plugins({ rt }: { rt: Runtime }) {
                 {p.ignored.length > 0 && <small className="wrap">Not used by Crew: {p.ignored.join(', ')}</small>}
                 {p.hookError && <small className="wrap bad">Last hook failure: {p.hookError}</small>}
                 {p.servers?.map((s) => s.error && <small key={s.name} className="wrap bad">MCP server {s.name}: {s.error}</small>)}
+                {p.serversOn && p.servers.map((s) => s.signIn && <SignIn key={`${s.name} ${s.signIn}`} rt={rt} plugin={p} server={s} />)}
                 <div className="allow-btns">
                   {kindsOf(p).map((k) => {
                     const [id, on] = [`${p.name} ${k.key}`, p[k.key] ? 'on' : 'off'];

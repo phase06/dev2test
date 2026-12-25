@@ -132,6 +132,7 @@ textarea { resize: vertical; line-height: 1.45; }
 .list li small.wrap { white-space: normal; overflow-wrap: anywhere; } .list strong small { font-weight: 400; }
 .list .empty { color: var(--muted); }
 .list li:has(.allow) { flex-wrap: wrap; } .list li > .allow { flex: 0 0 100%; } .allow-btns { display: flex; flex-wrap: wrap; gap: 6px; } .allow-btns:not(:empty) { margin-top: 6px; }
+.sign-in { margin-top: 6px; font-size: 12.5px; } .sign-in a.btn { text-decoration: none; } .sign-in > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; } .sign-in .note { margin-top: 6px; } .sign-in .note p { margin: 0 0 8px; overflow-wrap: anywhere; } .sign-in .note .btn { margin-right: 6px; }
 .allow + .field-label { display: block; margin-top: 18px; }
 .allow dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 4px 0 12px; font-size: 12.5px; } .allow dt { color: var(--muted); } .allow dd { margin: 0; overflow-wrap: anywhere; }
 .pick-list { max-height: 45vh; overflow-y: auto; }

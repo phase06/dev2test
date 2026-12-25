@@ -7,15 +7,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startMock } from './mock-provider.mjs';
+import { HTTPS_HERE, startFakeOAuth } from './fake-oauth.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const out = process.argv[2] || fs.mkdtempSync(path.join(os.tmpdir(), 'crew-shots-'));
 fs.mkdirSync(out, { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ui-'));
 const kids = [];
+const oauth = await startFakeOAuth();
 const startRuntime = (name) =>
   new Promise((resolve) => {
-    const c = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0', '--name', name], { env: { ...process.env, CREW_HOME: path.join(tmp, name) }, silent: true });
+    const c = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0', '--name', name], { env: { ...process.env, CREW_HOME: path.join(tmp, name), FAKE_HTTPS: oauth.base }, execArgv: ['--import', `data:text/javascript,${encodeURIComponent(HTTPS_HERE)}`], silent: true });
     kids.push(c);
     c.on('message', (m) => m.ready && resolve({ url: `http://127.0.0.1:${m.port}`, token: m.token }));
   });
@@ -191,14 +193,15 @@ try {
   put('hooks/hooks.json', JSON.stringify({ version: 1, hooks: { stop: [{ command: 'node "${CURSOR_PLUGIN_ROOT}/hooks/ran.mjs"' }] } }));
   put('hooks/ran.mjs', `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(hookRan)}, 'ran\\n');\n`);
   const serverRan = path.join(tmp, 'server-ran');
+  const desk = oauth.add('desk');
   put('fake.json', JSON.stringify({ log: serverRan }));
-  put('.mcp.json', JSON.stringify({ mcpServers: { calc: { command: 'node', args: [fileURLToPath(new URL('./fake-mcp.mjs', import.meta.url)), '${CLAUDE_PLUGIN_ROOT}/fake.json'] }, locked: { type: 'http', url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer ${NOT_SET_HERE}' } } } }));
+  put('.mcp.json', JSON.stringify({ mcpServers: { calc: { command: 'node', args: [fileURLToPath(new URL('./fake-mcp.mjs', import.meta.url)), '${CLAUDE_PLUGIN_ROOT}/fake.json'] }, locked: { type: 'http', url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer ${NOT_SET_HERE}' } }, desk: { type: 'http', url: desk.url } } }));
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Add plugin' }).click();
   await page.getByRole('dialog').getByRole('textbox', { name: 'Source' }).fill(kit);
   await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
   const enable = page.getByRole('dialog', { name: /is installed$/ });
-  await enable.getByText(/^2 skills, 1 hook, 2 MCP servers\./).waitFor();
+  await enable.getByText(/^2 skills, 1 hook, 3 MCP servers\./).waitFor();
   if (await enable.getByRole('checkbox', { checked: true }).count()) errors.push('a new plugin, its hooks or its servers are on by default');
   await enable.getByRole('checkbox', { name: /Ada/ }).check();
   await shot('plugin-installed');
@@ -253,6 +256,26 @@ try {
   await page.getByText('MCP server locked: It needs the variable NOT_SET_HERE, which is not set on this runtime.').waitFor();
   await page.getByRole('button', { name: 'MCP servers of Smoke kit: on' }).click();
   await shot('servers-on');
+
+  // Sign in to a server: Crew says where that is, the user does it in a page of its own, and Settings follows by itself.
+  await page.getByText(/MCP server desk: It needs you to sign in/).waitFor();
+  await page.context().route('https://desk.as.test/**', (route) => {
+    const back = new URL(route.request().url()).searchParams.get('redirect_uri');
+    return route.fulfill({ contentType: 'text/html', body: `<a href="${back}?${new URLSearchParams(desk.approve(route.request().url()))}">Allow</a>` });
+  });
+  await page.getByRole('button', { name: 'Sign in to desk' }).click();
+  await page.getByText(/You sign in at desk\.as\.test, in your browser\. desk\.mcp\.test then gets/).waitFor();
+  await shot('sign-in');
+  const [signIn] = await Promise.all([page.waitForEvent('popup'), page.getByRole('link', { name: 'Go to desk.as.test' }).click()]);
+  await signIn.getByRole('link', { name: 'Allow' }).click();
+  await signIn.getByRole('heading', { name: 'You are signed in to desk' }).waitFor();
+  await signIn.screenshot({ path: path.join(out, 'signed-in-page.png') });
+  await signIn.close();
+  await page.getByRole('button', { name: 'Sign out of desk' }).waitFor();
+  if (await page.getByText(/MCP server desk:/).count()) errors.push('a server the user signed in to still shows its old error');
+  await shot('signed-in');
+  await page.getByRole('button', { name: 'Sign out of desk' }).click();
+  await page.getByRole('button', { name: 'Sign in to desk' }).waitFor();
   await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
 
   // Team memory.
@@ -405,5 +428,6 @@ try {
 } finally {
   await browser.close();
   kids.forEach((k) => k.kill());
+  oauth.close();
   mock.close();
 }
