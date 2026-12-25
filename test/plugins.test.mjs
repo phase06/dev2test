@@ -2023,6 +2023,21 @@ test("Claude Code hooks see a plugin server's tool under Claude Code's name", as
   assert.deepEqual(p.ran().map((r) => [r.event, r.i.tool_name]), [['PreToolUse', theirs], ['PreToolUse', theirs], ['preToolUse', 'MCP:add']]);
 });
 
+test('on Windows a provider key stays hidden from commands when its reference has another case', { skip: process.platform !== 'win32' }, async () => {
+  const { providers } = await api('GET', '/api/config');
+  const t = await dm(await newBot());
+  const seen = async (ref) => {
+    await api('PUT', '/api/config', { providers: providers.map((p) => (p.id === 'two' ? { ...p, apiKey: ref } : p)) });
+    return tools(await say(t, play(one('shell', { command: 'echo "[$env:KIT_KEY]"' }), 'ok')))[0].result;
+  };
+  try {
+    assert.match(await seen('env:OTHER_KEY'), /\[KEY-IN-ENV\]/, 'it is there when no provider uses it');
+    assert.match(await seen('env:kit_Key'), /\[\]/);
+  } finally {
+    await api('PUT', '/api/config', { providers });
+  }
+});
+
 test('a runtime that shuts down takes the servers along', async () => {
   const alive = path.join(tmp, 'alive-at-exit');
   const p = await served({ s: program({ child: alive }).def });
