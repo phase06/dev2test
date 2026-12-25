@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startMock } from './mock-provider.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -189,13 +190,16 @@ try {
   const hookRan = path.join(tmp, 'hook-ran');
   put('hooks/hooks.json', JSON.stringify({ version: 1, hooks: { stop: [{ command: 'node "${CURSOR_PLUGIN_ROOT}/hooks/ran.mjs"' }] } }));
   put('hooks/ran.mjs', `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(hookRan)}, 'ran\\n');\n`);
+  const serverRan = path.join(tmp, 'server-ran');
+  put('fake.json', JSON.stringify({ log: serverRan }));
+  put('.mcp.json', JSON.stringify({ mcpServers: { calc: { command: 'node', args: [fileURLToPath(new URL('./fake-mcp.mjs', import.meta.url)), '${CLAUDE_PLUGIN_ROOT}/fake.json'] }, locked: { type: 'http', url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer ${NOT_SET_HERE}' } } } }));
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Add plugin' }).click();
   await page.getByRole('dialog').getByRole('textbox', { name: 'Source' }).fill(kit);
   await page.getByRole('dialog').getByRole('button', { name: 'Install', exact: true }).click();
   const enable = page.getByRole('dialog', { name: /is installed$/ });
-  await enable.getByText(/^2 skills, 1 hook\./).waitFor();
-  if (await enable.getByRole('checkbox', { checked: true }).count()) errors.push('a new plugin, or its hooks, are on by default');
+  await enable.getByText(/^2 skills, 1 hook, 2 MCP servers\./).waitFor();
+  if (await enable.getByRole('checkbox', { checked: true }).count()) errors.push('a new plugin, its hooks or its servers are on by default');
   await enable.getByRole('checkbox', { name: /Ada/ }).check();
   await shot('plugin-installed');
   await enable.getByRole('button', { name: 'Done' }).click();
@@ -227,18 +231,29 @@ try {
   // Hooks run only once the user lets them, after seeing their commands.
   await page.locator('.composer-box').getByRole('button', { name: 'Stop' }).waitFor({ state: 'hidden' });
   if (fs.existsSync(hookRan)) errors.push('a hook ran before it was allowed');
+  if (fs.existsSync(serverRan)) errors.push('an MCP server ran before it was allowed');
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Hooks of Smoke kit: off' }).click();
-  await page.locator('.hooks').getByText('/hooks/ran.mjs').waitFor();
+  await page.locator('.allow').getByText('/hooks/ran.mjs').waitFor();
   await page.getByRole('checkbox', { name: 'Let these hooks run' }).click();
   await page.getByRole('button', { name: 'Hooks of Smoke kit: on' }).waitFor();
   await shot('hooks-on');
+  await page.getByRole('button', { name: 'MCP servers of Smoke kit: off' }).click();
+  await page.locator('.allow').getByText('http://127.0.0.1:1/mcp, Authorization: Bearer ${NOT_SET_HERE}').waitFor();
+  await page.getByRole('checkbox', { name: 'Let these servers run' }).click();
+  await page.getByRole('button', { name: 'MCP servers of Smoke kit: on' }).waitFor();
   await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   const replies = await page.locator('.msg.bot').getByText(/Hello from Ada/).count();
   await send('hello again');
   await page.locator('.msg.bot').getByText(/Hello from Ada/).nth(replies).waitFor();
   for (const end = Date.now() + 10_000; !fs.existsSync(hookRan) && Date.now() < end; ) await page.waitForTimeout(100);
   if (!fs.existsSync(hookRan)) errors.push('an allowed stop hook did not run');
+  if (!mock.requests.at(-1).tools.some((t) => t.function.name === 'mcp__calc__add')) errors.push('an allowed MCP server gave the teammate no tool');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByText('MCP server locked: It needs the variable NOT_SET_HERE, which is not set on this runtime.').waitFor();
+  await page.getByRole('button', { name: 'MCP servers of Smoke kit: on' }).click();
+  await shot('servers-on');
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
 
   // Team memory.
   await page.getByRole('button', { name: 'Team', exact: true }).click();
