@@ -241,9 +241,22 @@ export interface Routine {
 
 export type BotStatus = 'idle' | 'working' | 'approval';
 
+/** A tool call that waits for the user's answer. Its arguments stay out: this is shown in system notifications. */
+export interface WaitingCall {
+  id: string;
+  threadId: string;
+  /** The conversation's title. */
+  title: string;
+  /** The teammate's name. */
+  bot: string;
+  tool: string;
+}
+
 export interface StatusSnapshot {
   bots: Record<string, BotStatus>;
   threads: string[];
+  /** Missing from runtimes older than this field. */
+  approvals?: WaitingCall[];
 }
 
 export interface RuntimeInfo {

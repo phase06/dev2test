@@ -61,6 +61,17 @@ const send = async (text) => {
 
 try {
   page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, permissions: ['clipboard-read', 'clipboard-write'] })).newPage();
+  // A headless browser shows no notifications, so record what the page asks for.
+  await page.addInitScript(() => {
+    window.__notes = [];
+    let permission = 'default';
+    window.Notification = class {
+      static get permission() { return permission; }
+      static async requestPermission() { return (permission = 'granted'); }
+      constructor(title, { body }) { Object.assign(this, { title, body, closed: false }); window.__notes.push(this); }
+      close() { this.closed = true; }
+    };
+  });
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && !/401|Failed to load resource/.test(m.text()) && errors.push(m.text()));
 
@@ -364,6 +375,48 @@ try {
   await page.getByText(/hello-from-Ada/).first().waitFor(); // copied bots are autonomous: no approval on the VM
   await page.getByRole('button', { name: 'Team', exact: true }).click();
   await shot('remote-team');
+
+  // A teammate on the runtime that isn't on screen waits for approval: a notification leads there, and goes once answered.
+  const notes = () => page.evaluate(() => window.__notes.map(({ title, body, closed }) => ({ title, body, closed })));
+  const localApi = (method, p, body) => fetch(local.url + p, { method, headers: { authorization: `Bearer ${local.token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }).then((r) => r.json());
+  const chat = await localApi('POST', '/api/threads', { members: [adaId] });
+  const askAda = () => localApi('POST', `/api/threads/${chat.id}/messages`, { text: 'run the build' });
+  const noteCount = (n) => page.waitForFunction((n) => window.__notes.length === n, n);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const alerts = page.getByLabel('Notify me when a teammate needs my approval');
+  if (await alerts.isChecked()) errors.push('notifications are on before the browser allowed them');
+  await alerts.click();
+  await page.waitForFunction(() => Notification.permission === 'granted');
+  if (!(await alerts.isChecked())) errors.push('notifications did not turn on');
+  await page.getByRole('heading', { name: 'Notifications' }).scrollIntoViewIfNeeded();
+  await shot('notifications-setting');
+  await askAda();
+  await noteCount(1);
+  const [note] = await notes();
+  if (note.title !== 'Ada needs your approval' || note.body !== 'Wants to use shell · my-laptop') errors.push(`notification says ${JSON.stringify(note)}`);
+  await page.evaluate(() => window.__notes[0].onclick());
+  await page.locator('.rt-current').getByText('my-laptop').waitFor();
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Approve' }).waitFor({ state: 'hidden' });
+  // In the open conversation the buttons are enough. Elsewhere in the app they are not, and an answer from another device counts.
+  await askAda();
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.getByRole('button', { name: 'Approve' }).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+  await askAda();
+  await noteCount(2);
+  if ((await notes())[1].closed) errors.push('the notification closed before the answer');
+  const { approvals } = await localApi('GET', '/api/status');
+  await localApi('POST', `/api/approvals/${approvals[0].id}`, { decision: 'deny' });
+  await page.waitForFunction(() => window.__notes[1].closed);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await alerts.click();
+  await askAda();
+  await page.locator('.side').getByText('Needs your approval').waitFor();
+  if ((await notes()).length !== 2) errors.push('a notification came although they are turned off');
+  await localApi('POST', `/api/approvals/${(await localApi('GET', '/api/status')).approvals[0].id}`, { decision: 'deny' });
+  await page.locator('.rt-current').click();
+  await page.locator('.rt-menu').getByText('build-vm').click();
 
   // Reload: the remote connection is remembered by the home runtime, not the browser.
   await page.reload();

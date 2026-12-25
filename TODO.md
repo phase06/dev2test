@@ -1,7 +1,7 @@
 # TODO
 
 Open work, roughly in priority order. Update this file as items close.
-Last reviewed: 2026-12-24.
+Last reviewed: 2026-12-25.
 
 ## Blocking the paid eval baseline (`eval/`, on main)
 
@@ -61,13 +61,17 @@ Last reviewed: 2026-12-24.
 - [x] Shell commands that download (curl, wget, git clone/fetch/pull, gh, ssh, HTTPie, inline
       urlopen/requests/fetch, ...) are untrusted; summarisers see untrusted results, and teammates' replies
       once the conversation holds outside content, wrapped, and never record their instructions as goals.
-- [ ] Remaining: downloads the command table misses (a script that fetches when run, `git -C x pull`);
-      a downloaded file read in a different conversation. Fix options (2026-12-03): route container
-      traffic through a runtime proxy and taint on any request (complete for containers; partial on the
-      host via proxy env vars); remember which workspace files a download wrote and taint reading them.
-- [ ] Unattended routines that read the web wait for approval (kept: auto-deny breaks the routine,
-      auto-allow is the hole). Nobody sees the request until they open the app: consider a desktop
-      notification for pending approvals.
+- [x] Downloads with options before the git subcommand (`git -C x pull`), inside a loop or an `if`, and
+      PowerShell's `DownloadString` (branch `approval-alerts`).
+- [ ] Remaining: a script that fetches when run. Option (2026-12-03): route container traffic through a
+      runtime proxy and taint on any request (complete for containers; partial on the host via proxy env vars).
+- [ ] Remaining: a downloaded file read in a different conversation. Option (2026-12-03): remember which
+      workspace files a download wrote and taint reading them. Needs the user's decision (2026-12-25): an
+      autonomous teammate that cloned a repository would then ask in every later conversation that reads it.
+- [x] Unattended routines that read the web wait for approval (kept: auto-deny breaks the routine,
+      auto-allow is the hole). A system notification now says so, for every connected runtime (branch
+      `approval-alerts`). Seen working on Windows; the desktop smoke test runs it on Linux in CI; macOS untried.
+- [ ] Nothing reaches the user while Crew is closed, or on a phone. That takes a push service or a chat connector.
 - [x] Run history and settings change log (append-only monthly JSONL, History page, export).
 - [x] Retention: Settings → History keeps N months (unset keeps all); pruned at start, on change and
       at month rollover, each deletion logged.
@@ -113,6 +117,7 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       against a fake sign-in site; 51 of 60 real servers from Cursor's marketplace got as far as the link
       to sign in, with the registration simulated.
 - [ ] Sign in to a real server and use one of its tools. It takes a user with an account there.
+- [ ] Sign in to a server from the desktop app. The browser test covers it only in a browser.
 - [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
 
 Left as they are (2026-12-25), with the reason:

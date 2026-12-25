@@ -1,6 +1,6 @@
 // Electron shell: starts the bundled runtime as a child process (the "local" runtime), shows its UI,
 // and stays in the tray so teammates and routines keep running when the window is closed.
-const { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, shell, dialog, safeStorage } = require('electron');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { fork } = require('node:child_process');
@@ -75,10 +75,13 @@ function startRuntime() {
 }
 
 function showWindow() {
-  if (win) return win.show(), win.focus();
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    return win.show(), win.focus();
+  }
   win = new BrowserWindow({
     width: 1280, height: 840, minWidth: 720, minHeight: 520, title: 'Crew',
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
   });
   win.setMenuBarVisibility(false);
   win.loadURL(`http://127.0.0.1:${home.port}/#token=${home.token}`);
@@ -94,8 +97,12 @@ function showWindow() {
   win.on('closed', () => (win = null));
 }
 
+// Windows shows notifications only for an app it knows by this id. The installer's shortcut carries the first one.
+app.setAppUserModelId(app.isPackaged ? 'dev.crew.app' : process.execPath);
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  ipcMain.on('show', showWindow); // a click on a notification, which may come while the window is hidden
   app.on('second-instance', showWindow);
   app.whenReady().then(async () => {
     try {

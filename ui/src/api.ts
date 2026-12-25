@@ -50,12 +50,12 @@ export class Client {
   }
 
   /** Live events. Reconnects with a fresh ticket when the connection drops. */
-  events(cb: (e: ServerEvent) => void, onState: (up: boolean) => void) {
+  events(cb: (e: ServerEvent) => void, onState: (up: boolean) => void = () => {}, retryMs = 3000) {
     let es: EventSource | undefined;
     let closed = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const again = () => {
-      if (!closed) retry = setTimeout(open, 3000);
+      if (!closed) retry = setTimeout(open, retryMs);
     };
     const open = async () => {
       try {
