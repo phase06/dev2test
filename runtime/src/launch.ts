@@ -15,6 +15,12 @@ export interface Proc {
   group?: boolean;
 }
 
+/** End a process and everything it started. Elsewhere than on Windows it must lead a process group (`detached`). */
+export function endTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGKILL') {
+  if (process.platform === 'win32') execFile('taskkill', ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true }, () => {});
+  else process.kill(-child.pid!, signal);
+}
+
 /** Paths as the teammate's own computer has them, with "/". */
 export function place(bot: Bot) {
   const container = bot.isolation === 'container';
@@ -60,7 +66,7 @@ export async function launch(bot: Bot, command: string, cwd: string, env: Record
   const opts = { cwd, env: { ...childEnv(), ...env }, windowsHide: true };
   if (process.platform !== 'win32') {
     const child = spawn('bash', ['-lc', command], { ...opts, detached: true });
-    return { child, kill: () => process.kill(-child.pid!, 'SIGKILL') };
+    return { child, kill: () => endTree(child) };
   }
   const bash = POWERSHELL_FILE.test(command) ? undefined : await gitBash();
   if (bash) {
@@ -76,5 +82,5 @@ export async function launch(bot: Bot, command: string, cwd: string, env: Record
   const names = new RegExp(`\\$\\{(${Object.keys(env).join('|')})\\}`, 'g');
   const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $input | & ${command.replace(names, '${env:$1}')}; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1`;
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], opts);
-  return { child, kill: () => void execFile('taskkill', ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true }, () => {}) };
+  return { child, kill: () => endTree(child) };
 }

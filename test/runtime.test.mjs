@@ -7,9 +7,11 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startMock } from './mock-provider.mjs';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-test-'));
+const WIN = process.platform === 'win32'; // where a host teammate's shell is PowerShell, and a connector's is cmd
 let mock, child, base, token;
 
 const api = async (method, p, body) => {
@@ -253,8 +255,55 @@ test('Anthropic-format provider: tool round trip, cache breakpoints, usage and i
   assert.deepEqual(img.parts.find((p) => p.type === 'tool').images, ['chart.png']);
 });
 
+/** A file that something writes to while it is alive. */
+async function stopsWriting(file) {
+  const last = () => fs.statSync(file).mtimeMs;
+  await until(async () => { const before = last(); await sleep(600); return last() === before; }, `an end to ${path.basename(file)}`, 6000);
+}
+const BEAT = "require('fs').writeFileSync(process.argv[2], ''); setInterval(() => require('fs').writeFileSync(process.argv[2], ''), 40); setTimeout(() => process.exit(), 20000);";
+
+test('a timeout and Stop end a command together with what it started', async () => {
+  const ws = path.join(home, 'workspaces', ada.id);
+  fs.writeFileSync(path.join(ws, 'beat.cjs'), BEAT);
+  const t = await api('POST', '/api/threads', { members: [ada.id] });
+  const started = Date.now();
+  const [slow] = await say(t.id, 'sh[2]: node beat.cjs timeout.beat; echo after', 1, 30000);
+  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  assert.match(slow.parts.find((p) => p.type === 'tool').result, /\[killed: timed out after 2s\]/);
+  await stopsWriting(path.join(ws, 'timeout.beat'));
+
+  await api('POST', `/api/threads/${t.id}/messages`, { text: 'sh: node beat.cjs stop.beat; echo after' });
+  await until(() => fs.existsSync(path.join(ws, 'stop.beat')), 'the command to run', 15000);
+  await api('POST', `/api/threads/${t.id}/stop`);
+  await until(async () => (await msgs(t.id)).at(-1).status === 'stopped', 'the run to stop', 7000);
+  await stopsWriting(path.join(ws, 'stop.beat'));
+});
+
+test('on Windows a program that a command left running holds up the reply only until the timeout', { skip: !WIN }, async () => {
+  const ws = path.join(home, 'workspaces', ada.id);
+  fs.writeFileSync(path.join(ws, 'linger.cjs'), "setInterval(() => require('fs').existsSync('enough') && process.exit(), 40); setTimeout(() => process.exit(), 40000)");
+  const t = await api('POST', '/api/threads', { members: [ada.id] });
+  const started = Date.now();
+  const [reply] = await say(t.id, 'sh[5]: Start-Process -NoNewWindow node linger.cjs; echo started', 1, 60000);
+  fs.writeFileSync(path.join(ws, 'enough'), '');
+  assert.ok(Date.now() - started < 20000, `took ${Date.now() - started} ms`);
+  assert.match(reply.parts.find((p) => p.type === 'tool').result, /^started\s+\[killed: timed out after 5s\]/);
+});
+
+test('a connector that is removed ends together with what it started', async () => {
+  const beat = path.join(home, 'connector.beat');
+  const cfg = path.join(home, 'connector.json');
+  fs.writeFileSync(cfg, JSON.stringify({ child: beat }));
+  const fake = fileURLToPath(new URL('./fake-mcp.mjs', import.meta.url));
+  await api('PUT', '/api/config', { mcpServers: [{ name: 'beats', command: `node ${fake} ${cfg}`, enabled: true }] });
+  await until(() => fs.existsSync(beat) && fs.existsSync(`${beat}.child`), 'the connector to start');
+  await api('PUT', '/api/config', { mcpServers: [] });
+  await stopsWriting(beat);
+  await stopsWriting(`${beat}.child`);
+});
+
 test('MCP connector tools are exposed to bots', async () => {
-  const fake = new URL('./fake-mcp.mjs', import.meta.url).pathname;
+  const fake = fileURLToPath(new URL('./fake-mcp.mjs', import.meta.url));
   await api('PUT', '/api/config', { mcpServers: [{ name: 'calc', command: `node ${fake}`, enabled: true }] });
   const info = await api('GET', '/api/info');
   assert.deepEqual(info.mcp, [{ name: 'calc', status: 'ready', tools: 1 }]);
@@ -414,20 +463,21 @@ test("a host teammate's shell and connectors don't get the master key or referen
   const ready = await new Promise((resolve) => c2.on('message', (m) => m.ready && resolve(m)));
   const call = async (method, p, body) => (await fetch(`http://127.0.0.1:${ready.port}${p}`, { method, headers: { authorization: `Bearer ${ready.token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) })).json();
   try {
-    const fake = new URL('./fake-mcp.mjs', import.meta.url).pathname;
+    const fake = fileURLToPath(new URL('./fake-mcp.mjs', import.meta.url));
+    const mcpEnvFile = path.join(home2, 'mcp-env.txt');
     await call('PUT', '/api/config', {
       providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: `http://127.0.0.1:${mock.address().port}/v1`, apiKey: 'env:CREW_TEST_REF_KEY', models: ['mock-large'] }],
-      mcpServers: [{ name: 'calc', command: `env > ${path.join(home2, 'mcp-env.txt')}; node ${fake}`, enabled: true }],
+      mcpServers: [{ name: 'calc', command: WIN ? `set > ${mcpEnvFile} & node ${fake}` : `env > ${mcpEnvFile}; node ${fake}`, enabled: true }],
     });
     const bot = await call('POST', '/api/bots', { name: 'Env', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host' });
     const th = await call('POST', '/api/threads', { members: [bot.id] });
-    await call('POST', `/api/threads/${th.id}/messages`, { text: 'sh: env' });
+    await call('POST', `/api/threads/${th.id}/messages`, { text: WIN ? 'sh: Get-ChildItem env: | ForEach-Object { "$($_.Name)=$($_.Value)" }' : 'sh: env' });
     const reply = await until(async () => { const m = (await call('GET', `/api/threads/${th.id}/messages`)).at(-1); return m.author.type === 'bot' && m.status === 'done' && m; }, 'reply');
     const out = reply.parts.find((p) => p.type === 'tool').result;
     assert.match(out, /CREW_BOT=Env/);
     assert.match(out, /CREW_TEST_PLAIN=kept/, 'other variables still reach the shell');
     assert.doesNotMatch(out, /CREW_SECRET_KEY|sk-ref-secret/, 'no master key or referenced key in the shell');
-    const mcpEnv = await until(() => fs.existsSync(path.join(home2, 'mcp-env.txt')) && fs.readFileSync(path.join(home2, 'mcp-env.txt'), 'utf8'), 'connector started');
+    const mcpEnv = await until(() => fs.existsSync(mcpEnvFile) && fs.readFileSync(mcpEnvFile, 'utf8'), 'connector started');
     assert.match(mcpEnv, /CREW_TEST_PLAIN=kept/);
     assert.doesNotMatch(mcpEnv, /CREW_SECRET_KEY|sk-ref-secret/, 'no master key or referenced key in a connector');
   } finally {
@@ -632,7 +682,7 @@ test('in-run compaction folds older steps of a long run into a summary', async (
   mock.requests.length = 0;
   let reply;
   try {
-    [reply] = await say(t.id, 'loop 8');
+    [reply] = await say(t.id, 'loop 8', 1, 30000); // PowerShell takes up to a second to start
   } finally {
     await api('PUT', '/api/config', { contextTokens: 32000 });
   }
@@ -1257,7 +1307,7 @@ test('history: historyMonths deletes older month files when set and at startup; 
   };
   const stop = async ({ child }) => {
     const exited = new Promise((r) => child.on('exit', r));
-    child.kill();
+    child.disconnect(); // as the desktop app does: on Windows kill() leaves no time to save
     await exited;
   };
   const changes = async (rt) => rt.call('GET', '/api/history?type=change&limit=1000');

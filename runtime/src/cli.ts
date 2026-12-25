@@ -101,8 +101,7 @@ startScheduler();
 
 const shutdown = () => {
   flush();
-  stopMcp();
-  const ended = Promise.allSettled([stopServers(), closeBrowser()]);
+  const ended = Promise.allSettled([stopMcp(), stopServers(), closeBrowser()]);
   stopContainers();
   void ended.then(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();

@@ -100,7 +100,7 @@ test('a config.json without a token gets a new one on start (offline rotation)',
   assert.match(again.token, /^[\w-]{32}$/);
   assert.notEqual(again.token, first.token);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).token, again.token, 'written back to config.json');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600); // Windows has no such modes
   assert.equal((await call({ ...again, token: first.token }, 'GET', '/api/bots')).status, 401);
   assert.equal((await call(again, 'GET', '/api/bots')).status, 200);
   await stop(again);
