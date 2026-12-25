@@ -6,6 +6,7 @@ import type { Bot, McpServerCfg } from './types';
 import { childEnv } from './store';
 import type { Proc } from './launch';
 import { Blocked, checkDestination, dispatcherFor } from './reach';
+import type { Auth } from './signin';
 
 const PROTOCOL = '2025-06-18';
 const MAX_MESSAGE = 20e6; // characters: an image of the largest size models take, with room to spare
@@ -260,32 +261,42 @@ async function* textOf(r: Response) {
   }
 }
 
-/** A server at a URL (Streamable HTTP). For a container teammate it must be a public one, as for web_fetch. */
+/** A server at a URL (Streamable HTTP). For a container teammate it must be a public one, as for web_fetch. Without `auth` nobody can sign in to it. */
 export const overHttp =
-  (address: string, headers: Record<string, string>, bot: Pick<Bot, 'isolation'>): Open =>
+  (address: string, headers: Record<string, string>, bot: Pick<Bot, 'isolation'>, auth?: Auth): Open =>
   (on) => {
     const closed = new AbortController();
     let session: string | null = null;
     let version: string | undefined;
 
-    const request = async (method: 'POST' | 'DELETE', signal: AbortSignal, body?: string): Promise<Response> => {
+    const request = async (method: 'POST' | 'DELETE', signal: AbortSignal, body?: string, refused?: string): Promise<Response> => {
+      const token = await auth?.token(refused);
+      let answer: Response;
       try {
         const head = new Headers(headers);
         head.set('content-type', 'application/json');
         head.set('accept', 'application/json, text/event-stream');
         if (version) head.set('mcp-protocol-version', version);
         if (session) head.set('mcp-session-id', session);
+        if (token) head.set('authorization', `Bearer ${token}`);
         let url = await checkDestination(address, bot);
         for (let hops = 0; ; hops++) {
           const r = await fetch(url, { method, headers: head, body, signal, redirect: 'manual', dispatcher: dispatcherFor(bot) } as RequestInit);
           const to = [307, 308].includes(r.status) && hops < 5 && new URL(r.headers.get('location') ?? '', url);
-          if (!to || to.origin !== url.origin) return r;
+          if (!to || to.origin !== url.origin) {
+            answer = r;
+            break;
+          }
           await r.body?.cancel();
           url = to;
         }
       } catch (e) {
         throw unreachable(e);
       }
+      // Once: `refused` is set the second time.
+      if (answer.status !== 401 || !token || refused) return answer;
+      await answer.body?.cancel().catch(() => {});
+      return request(method, signal, body, token);
     };
 
     /** Pass on what a response holds. Says whether the answer to request `id` was in it. */
@@ -333,7 +344,9 @@ export const overHttp =
         void r.body?.cancel().catch(() => {});
         if (r.ok) return;
         if (r.status === 404 && had) throw new SessionLost('It ended the session.');
-        if (r.status === 401) throw new Error('It needs you to sign in, which Crew cannot do yet.');
+        const why = (r.status === 401 || r.status === 403) && auth?.refused(r.status, r.headers.get('www-authenticate') ?? '');
+        if (why) throw new Error(why);
+        if (r.status === 401) throw new Error('It refuses the Authorization header that the plugin sends.');
         throw new Error(r.status >= 300 && r.status < 400 ? 'It redirects to another address, which Crew does not follow.' : `It answered HTTP ${r.status}.`);
       },
       close: async () => {

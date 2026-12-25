@@ -106,8 +106,24 @@ hold Crew's provider keys count as not set. A run waits up to 30 seconds for a s
 goes on without it. Settings shows why a server failed, and Crew tries it again in a run a minute or more
 later. Like hooks, servers stay on when you update a plugin, and Crew tells you when their list changed.
 
-Servers that want you to sign in (OAuth) do not work yet, and most of those in Cursor's marketplace do. On
-Windows a command needs Git, whose bash starts it.
+Most servers at a URL want you to sign in. Settings lists them once a plugin's servers are on:
+
+1. Choose **Sign in**. Crew shows the site you will sign in at and the server that will get the access.
+2. Follow the link and sign in there, in your own browser. Crew never sees your password.
+3. The site sends you back to Crew, and the server works from each teammate's next run.
+
+One sign-in counts for every teammate that uses the plugin. **Sign out** deletes Crew's tokens and asks the
+site to cancel them; removing the plugin, or an update that moves the server to another URL, does the same.
+Sign in only if you trust the server with that account. A sign-in site can fail to limit the access to this
+one server.
+
+You can sign in when you open Crew at `localhost`, through an SSH tunnel, or over HTTPS. Crew registers itself
+at the sign-in site. If a site doesn't allow that, create an app there with the redirect URL
+`<address where you open Crew>/oauth/callback`, and set the variables that the plugin names, usually `CLIENT_ID`
+and `CLIENT_SECRET`, for the runtime. Plugins that carry an app ID made for Cursor or Claude Code may not work
+at such a site.
+
+On Windows a command needs Git, whose bash starts it.
 
 Installing a plugin runs none of its code. Settings lists what Crew left out. A plugin's text still steers
 the teammate that uses it, so install only ones you trust.
@@ -180,9 +196,10 @@ What protects a runtime:
   the runtime's environment (a systemd `EnvironmentFile`, a container secret) so it is never written
   to disk. The desktop app encrypts keys in `config.json` with a key held in the OS keychain; on Linux
   this needs a real keyring (libsecret/kwallet), otherwise keys stay in plain text, file mode 0600.
+  Sign-ins to MCP servers are kept the same way, in `signIns.json`.
   Shell commands, hooks and MCP servers the runtime starts get its environment without the master key
   (`CREW_SECRET_KEY`) or any variable an `env:` key names. A host-mode teammate's shell can still
-  read `config.json` and anything else the user can; only an own container keeps it out.
+  read `config.json`, `signIns.json` and anything else the user can; only an own container keeps it out.
 
 Not covered: the access token itself is stored in plain text in `config.json` (mode 0600), and there
 is one token per runtime, with no separate users or roles. Rotation replaces that one token for
