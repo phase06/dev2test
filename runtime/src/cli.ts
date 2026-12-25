@@ -1,7 +1,7 @@
 import fs from 'node:fs';
-import { db, flush, HOME, save } from './store';
+import { db, HOME, save } from './store';
 import { createServer, VERSION } from './server';
-import { reportCutOff, startScheduler } from './agent';
+import { resumeWork, startScheduler, suspendWork } from './agent';
 import { stopMcp, syncMcp } from './mcp';
 import { stopServers } from './servers';
 import { closeBrowser } from './tools';
@@ -94,13 +94,14 @@ server.on('listening', () => {
 server.listen(port, host);
 
 prune();
-reportCutOff();
-void syncMcp(db.config.mcpServers);
-void detectEngine();
+resumeWork(Promise.all([syncMcp(db.config.mcpServers), detectEngine()]));
 startScheduler();
 
 const shutdown = () => {
-  flush();
+  // Take nothing new: it would not be saved.
+  server.close();
+  server.closeAllConnections();
+  suspendWork();
   const ended = Promise.allSettled([stopMcp(), stopServers(), closeBrowser()]);
   stopContainers();
   void ended.then(() => process.exit(0));

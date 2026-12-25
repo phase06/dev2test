@@ -66,8 +66,10 @@ export class Client {
         es.onopen = () => onState(true);
         es.onerror = () => {
           onState(false);
-          // CLOSED means the browser gave up (e.g. the ticket expired): reconnect with a new one.
-          if (es?.readyState === EventSource.CLOSED) again();
+          // CLOSED means the browser gave up (e.g. the ticket expired, or the runtime restarted): reconnect with a new one.
+          if (es?.readyState !== EventSource.CLOSED) return;
+          this.ticket = null;
+          again();
         };
       } catch {
         onState(false);

@@ -126,6 +126,7 @@ function UsageBadge({ u, cost }: { u: NonNullable<Message['usage']>; cost?: numb
 function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot?: Bot; onOpenThread: (id: string) => void }) {
   const working = m.status === 'streaming';
   const foldAt = m.runSummary?.upTo ?? m.clearedUpTo;
+  const restart = <div className="divider small"><span>Continued after a restart</span></div>;
   return (
     <div className={`msg ${m.author.type}`}>
       {m.author.type === 'bot' ? <Avatar bot={bot} name={m.author.name} /> : <Avatar name={m.author.type === 'user' ? 'You' : '↻'} />}
@@ -144,12 +145,14 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
                 <span>{m.runSummary ? `${m.author.name} sees a summary of the steps above` : `Outputs above were cleared from ${m.author.name}'s context`}</span>
               </div>
             )}
+            {m.restarts?.includes(i) && restart}
             {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
           </Fragment>
         ))}
+        {m.restarts?.includes(m.parts.length) && restart}
         {m.blocked !== undefined && <div className="note error"><strong>Not sent to teammates.</strong> A plugin blocked this message{m.blocked ? `: ${m.blocked}` : '.'}</div>}
         {working && !m.parts.some((p) => p.type === 'tool' && p.status === 'approval') && <div className="typing"><i /><i /><i /></div>}
-        {m.status === 'stopped' && <div className="note">Stopped.</div>}
+        {m.status === 'stopped' && <div className="note">{m.cut ? 'Interrupted by a restart.' : 'Stopped.'}</div>}
         {m.status === 'error' && <div className={`note ${m.limited ? 'limited' : 'error'}`}>{m.refusal ? <strong>Declined. </strong> : null}{m.error}</div>}
       </div>
     </div>
@@ -234,8 +237,6 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
     setMsgs(null);
     setErr('');
     stick.current = true;
-    let live = true;
-    rt.client.get<Message[]>(`/api/threads/${thread.id}/messages`).then((m) => live && setMsgs(m), (e) => live && setErr(e.message));
     const off = rt.subscribe((e) => {
       if (e.type === 'message' && e.message.threadId === thread.id)
         setMsgs((cur) => {
@@ -256,11 +257,18 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
         );
     });
     input.current?.focus();
+    return off;
+  }, [rt.client, rt.subscribe, thread.id]);
+
+  // Again after the connection was lost: messages may have changed meanwhile.
+  useEffect(() => {
+    if (!rt.online) return;
+    let live = true;
+    rt.client.get<Message[]>(`/api/threads/${thread.id}/messages`).then((m) => live && setMsgs(m), (e) => live && setErr(e.message));
     return () => {
       live = false;
-      off();
     };
-  }, [rt.client, rt.subscribe, thread.id]);
+  }, [rt.client, thread.id, rt.online]);
 
   useLayoutEffect(() => {
     const el = scroller.current;

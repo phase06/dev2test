@@ -163,7 +163,12 @@ Left as they are (2026-12-25), with the reason:
 - [ ] Count tokens instead of estimating (~4 chars/token) for compaction.
 - [ ] Optional 1-hour prompt-cache TTL for slow conversations.
 - [ ] Planning/to-do tool for long tasks; delegation deeper than one level.
-- [ ] Resume runs interrupted by a restart (today they are marked "stopped").
+- [x] Runs that a restart cut off go on when the runtime starts again (branch `resume-runs`). `threads.json` keeps the
+      turns that teammates still owe (`due`), and a call is on disk before it runs.
+- [ ] Known limits of that: a subagent or teammate that a run waited for does not go on by itself (the run is told
+      how to continue it); what a plugin's hook added to a message is not repeated; and if Crew goes down while
+      the stop hooks of a finished reply run, those hooks and an @mention hand-off in that reply are lost.
+- [ ] Not tested: a container teammate's run across a restart, and power loss (writes are not forced to disk).
 
 ## Product features (not started)
 

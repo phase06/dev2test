@@ -15,11 +15,11 @@ fs.mkdirSync(out, { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ui-'));
 const kids = [];
 const oauth = await startFakeOAuth();
-const startRuntime = (name) =>
+const startRuntime = (name, port = 0) =>
   new Promise((resolve) => {
-    const c = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0', '--name', name], { env: { ...process.env, CREW_HOME: path.join(tmp, name), FAKE_HTTPS: oauth.base }, execArgv: ['--import', `data:text/javascript,${encodeURIComponent(HTTPS_HERE)}`], silent: true });
+    const c = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', String(port), '--name', name], { env: { ...process.env, CREW_HOME: path.join(tmp, name), FAKE_HTTPS: oauth.base }, execArgv: ['--import', `data:text/javascript,${encodeURIComponent(HTTPS_HERE)}`], silent: true });
     kids.push(c);
-    c.on('message', (m) => m.ready && resolve({ url: `http://127.0.0.1:${m.port}`, token: m.token }));
+    c.on('message', (m) => m.ready && resolve({ url: `http://127.0.0.1:${m.port}`, token: m.token, child: c, port: m.port }));
   });
 
 const mock = await startMock();
@@ -466,6 +466,25 @@ try {
   await page.getByRole('button', { name: 'History' }).click();
   await page.getByRole('button', { name: 'Settings changes' }).click();
   await page.getByText('token.rotate').first().waitFor();
+
+  // The runtime restarts under an open window, which finds it again and shows the run going on.
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+  await page.locator('.card').filter({ hasText: 'Ada' }).getByRole('button', { name: 'Message', exact: true }).click();
+  await send('do [[["write_file",{"path":"before.txt","content":"x"}]],{"gate":"restarted","text":"Picked up where I was."}]');
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.locator('.msg.bot .tool.done').getByText('before.txt').waitFor();
+  await page.waitForTimeout(400); // the next step has begun
+  const gone = new Promise((r) => local.child.on('exit', r));
+  local.child.disconnect();
+  await gone;
+  await page.getByText(/Can't reach/).waitFor();
+  await startRuntime('my-laptop', local.port);
+  await page.getByText('Continued after a restart').waitFor();
+  mock.gates.add('restarted');
+  await page.getByText('Picked up where I was.', { exact: true }).waitFor();
+  if ((await page.getByText('Continued after a restart').count()) !== 1) errors.push('the restart is not shown once');
+  if (await page.getByText(/Can't reach/).count()) errors.push('the window still says the runtime is gone');
+  await shot('continued-after-restart');
 
   // Phone width must not scroll sideways.
   await page.setViewportSize({ width: 390, height: 800 });

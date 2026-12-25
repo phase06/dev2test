@@ -896,20 +896,41 @@ test('in a group a report wakes the teammate that started the subagent, not the 
   assert.deepEqual((await bots(g)).map((m) => m.author.id), [starter.id, starter.id]);
 });
 
-test('after a restart, background subagents that were cut off say so and can be resumed', async () => {
+test('after a restart, background subagents that were cut off go on and report', async () => {
   const t = await dm(await newBot());
-  const id = await startBg(t, play({ hang: true }));
+  const id = await startBg(t, play(one('write_file', { path: 'a.txt', content: 'x' }), { gate: 'back up', text: 'BG-DONE' }), { subagent_type: 'reader', readonly: false }, 'read it');
+  await until(async () => (await lastBot(id))?.stepStarts?.length === 2, 'its second step');
   await sleep(400); // writes are debounced
   await killRuntime();
   await startRuntime();
+  assert.equal((await thread(id)).background, true);
+  mock.gates.add('back up');
   const [r] = await reported(t);
-  assert.equal(r.auto.status, 'stopped');
-  assert.match(text(r), new RegExp(`restarted.*${id}.*resume`, 's'));
-  assert.equal((await thread(id)).background, undefined);
-  await quiet(t, 1);
+  assert.equal(r.auto.status, 'done');
+  assert.match(text(r), new RegExp(`^BG-DONE.*${id}.*resume`, 's'));
+  const its = mock.requests.findLast(isSub);
+  assert.match(systemOf(its), /READER-INSTRUCTIONS/);
+  assert.ok(!toolNames(its).includes('write_file'), 'with no more rights than before');
+  await says(t, 'read it');
+  await quiet(t, 2);
+  assert.deepEqual([(await bots(id)).length, (await reports(t)).length, (await thread(id)).background], [1, 1, undefined]);
+});
+
+test('after a restart, a run can let the subagent it waited for go on', async () => {
+  const t = await dm(await newBot());
+  await send(t, play([task('s', play({ gate: 'sub back', text: 'x' }))], 'took it from here'));
+  const id = await until(async () => tools(await lastBot(t))[0]?.threadId, 'the subagent');
+  await until(async () => (await lastBot(id))?.stepStarts, 'its run');
+  await sleep(400);
+  await killRuntime();
+  await startRuntime();
+  const run = await says(t, 'took it from here');
+  assert.equal(tools(run)[0].status, 'error');
+  assert.match(tools(run)[0].result, new RegExp(`before this subagent finished.*${id}`));
+  assert.deepEqual([(await lastBot(id)).cut, (await bots(id)).length], [true, 1], 'by itself the subagent does nothing');
   const [part] = tools(await say(t, play([task('s', play('back'), { resume: id })], 'ok')));
   assert.deepEqual([part.threadId, answer(part)], [id, 'back']);
-  assert.match(contentOf(mock.requests.findLast(isSub).messages[1]), /"hang":true/, 'it still has its first prompt');
+  assert.match(contentOf(mock.requests.findLast(isSub).messages[1]), /"sub back"/, 'it still has its first prompt');
 });
 
 test('a teammate removed from a group takes its background subagent along without a report', async () => {
@@ -1408,6 +1429,38 @@ test('while hooks run after a reply the conversation is running, and Stop ends t
   await until(async () => (await api('GET', '/api/status')).threads.length === 0, 'the conversation to be idle', 5000);
   await until(() => !beating(f) && !beating(f + '.child'), 'the hook to be gone', 5000);
   assert.equal((await lastBot(t)).status, 'done');
+});
+
+test('after a restart, a background subagent that was done still reports, without running again', async () => {
+  const flag = path.join(tmp, 'subagent-stop-ran');
+  const p = await hooked({ subagentStop: [[`const f = ${JSON.stringify(flag)}; if (!fs.existsSync(f)) { fs.writeFileSync(f, ''); await new Promise((r) => setTimeout(r, 2500)); fs.writeFileSync(f + '.over', ''); }`]] });
+  const t = await dm(await newBot({ plugins: ['kit', p.name] }));
+  const id = await startBg(t, play('ALL-DONE'), {}, 'read it');
+  await until(() => fs.existsSync(flag), 'its hook');
+  await sleep(400);
+  await killRuntime();
+  await startRuntime();
+  const [r] = await reported(t);
+  assert.deepEqual([r.auto.status, text(r).split('\n')[0]], ['done', 'ALL-DONE']);
+  await says(t, 'read it');
+  assert.equal((await bots(id)).length, 1);
+  // Killed the hard way, as on Windows, the runtime leaves the hook running, and its folder cannot be deleted.
+  if (process.platform === 'win32') await until(() => fs.existsSync(flag + '.over'), 'the hook to end');
+});
+
+test('after a restart, a run still has the skill that a later message named', async () => {
+  const t = await dm(await newBot());
+  await send(t, play({ gate: 'skill 1', tools: [['write_file', { path: 'a.txt', content: 'x' }]] }, { gate: 'skill 2', text: 'with skill' }));
+  await until(async () => (await lastBot(t))?.stepStarts, 'the run');
+  await send(t, '/deep please');
+  mock.gates.add('skill 1');
+  await until(async () => (await lastBot(t)).joined, 'the run to take the message in');
+  await sleep(400);
+  await killRuntime();
+  await startRuntime();
+  mock.gates.add('skill 2');
+  await says(t, 'with skill');
+  assert.match(mock.requests.at(-1).messages.map(contentOf).join('\n'), /\/deep please[\s\S]*DEEP-BODY/);
 });
 
 test('subagentStart can refuse a subagent, and then there is no conversation for it', async () => {
