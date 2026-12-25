@@ -22,7 +22,7 @@ import { deleteThread, postMessage, resolveApproval, runRoutine, snapshot, stopT
 import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
-import { syncServers } from './servers';
+import { endSignIn, leave, startSignIn, syncServers } from './servers';
 
 export const VERSION = '0.1.0';
 const UI_DIR = process.env.CREW_UI || path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui');
@@ -312,6 +312,15 @@ on('DELETE', '/api/plugins/:name', async ({ params }) => {
   changed('plugins'), changed('bots');
   return { ok: true };
 });
+/** Start signing in to an MCP server. `at` is the address where the user's browser reaches this runtime. */
+on('POST', '/api/plugins/:name/servers/:server/sign-in', ({ params, body }) => startSignIn(pluginNamed(params[0]).name, params[1], String(body.at ?? '')).catch(refused));
+on('DELETE', '/api/plugins/:name/servers/:server/sign-in', async ({ params }) => {
+  const { name } = pluginNamed(params[0]);
+  await leave(name, params[1]);
+  logChange('plugin.signout', name, { server: params[1] });
+  changed('plugins');
+  return { ok: true };
+});
 on('GET', '/api/bots/:id/skills', ({ params }) => skillsFor(need(db.bots.find((b) => b.id === params[0]), 'Bot')));
 
 // ---- Threads ----
@@ -475,6 +484,23 @@ function serveStatic(url: URL, res: http.ServerResponse) {
   fs.createReadStream(f).pipe(res);
 }
 
+/** Where a sign-in to an MCP server sends the user's browser. It has no token: the `state` in the URL says whose it is. */
+async function signedIn(query: URLSearchParams, res: http.ServerResponse) {
+  const page = (status: number, title: string, text: string) => {
+    const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    res.writeHead(status, { 'content-type': MIME['.html'], 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
+    res.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><body style="font:16px/1.5 system-ui;max-width:32em;margin:15vh auto;padding:0 1em"><h1 style="font-size:1.4em">${esc(title)}</h1><p>${esc(text)}</p>`);
+  };
+  try {
+    const { plugin, server, site } = await endSignIn(query);
+    logChange('plugin.signin', plugin, { server, site });
+    changed('plugins');
+    page(200, `You are signed in to ${server}`, 'You can close this page and go back to Crew.');
+  } catch (e: any) {
+    page(400, 'You are not signed in', `${e.message} Go back to Crew to try again.`);
+  }
+}
+
 export function createServer(tls?: { cert: Buffer; key: Buffer }) {
   return tls ? https.createServer(tls, handle) : http.createServer(handle);
 }
@@ -485,6 +511,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     res.setHeader('referrer-policy', 'no-referrer');
     if (!url.pathname.startsWith('/api/')) {
       res.setHeader('x-frame-options', 'DENY');
+      if (req.method === 'GET' && url.pathname === '/oauth/callback') return signedIn(url.searchParams, res);
       return serveStatic(url, res);
     }
     // CORS: only allowed origins get the headers a browser needs to read responses, and requests

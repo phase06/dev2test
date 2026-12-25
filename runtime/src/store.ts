@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import type { Bot, Config, Ledger, Message, PluginRecord, Routine, ServerEvent, Thread } from './types';
+import type { Bot, Config, Ledger, Message, PluginRecord, Routine, ServerEvent, SignIn, Thread } from './types';
 import { encryptionEnabled, openKey, scrubbedEnv, sealKey } from './secrets';
 
 /** A source as shown to the user or logged: without a password or token in its URL. */
@@ -30,6 +30,7 @@ function write(n: string, data: unknown) {
   }
   // So is a plugin's source when its URL has a password or token.
   if (n === 'plugins.json') data = (data as PluginRecord[]).map((p) => (publicSource(p.source) === p.source ? p : { ...p, source: sealKey(p.source)! }));
+  if (n === 'signIns.json') data = sealKey(JSON.stringify(data));
   const f = file(n);
   const t = f + '.tmp';
   fs.writeFileSync(t, JSON.stringify(data, null, 1), { mode: 0o600 });
@@ -48,6 +49,7 @@ export const db = {
   threads: load<Thread[]>('threads.json', []),
   routines: load<Routine[]>('routines.json', []),
   plugins: load<PluginRecord[]>('plugins.json', []),
+  signIns: [] as SignIn[],
   spend: load<Ledger | null>('spend.json', null) as Ledger,
 };
 
@@ -62,6 +64,11 @@ for (const p of db.config.providers ?? []) p.apiKey = openKey(p.apiKey, `the API
 if (encryptionEnabled() && (db.config.providers ?? []).some((p) => p.apiKey && sealKey(p.apiKey) !== p.apiKey)) write('config.json', db.config);
 for (const p of db.plugins) p.source = openKey(p.source, `the source of plugin ${p.name}`) ?? '';
 if (encryptionEnabled() && db.plugins.some((p) => publicSource(p.source) !== p.source)) write('plugins.json', db.plugins);
+{
+  const stored = load('signIns.json', '');
+  db.signIns = JSON.parse(openKey(stored, 'the sign-ins to MCP servers') || '[]');
+  if (db.signIns.length && sealKey(stored) !== stored) write('signIns.json', db.signIns);
+}
 db.config.connections ??= [];
 db.config.allowedOrigins ??= [];
 db.config.mcpServers ??= [];
@@ -107,7 +114,7 @@ export function mayQuoteOutside(thread: Thread, m: Message): boolean {
   );
 }
 
-type Saveable = 'config' | 'bots' | 'threads' | 'routines' | 'plugins' | 'spend' | `messages/${string}`;
+type Saveable = 'config' | 'bots' | 'threads' | 'routines' | 'plugins' | 'signIns' | 'spend' | `messages/${string}`;
 const dirty = new Set<Saveable>();
 let timer: NodeJS.Timeout | undefined;
 

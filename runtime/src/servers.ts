@@ -10,7 +10,8 @@ import { childEnv, db, emit } from './store';
 import { containerHome } from './sandbox';
 import { gitBash, launch, place, pluginEnv } from './launch';
 import { McpClient, overHttp, overStdio, type Open } from './mcp';
-import { serversFor } from './plugins';
+import { serverOf, serversFor } from './plugins';
+import { authFor, beginSignIn, finishSignIn, signInState, signOut, type SignInServer } from './signin';
 
 const WAIT = 30000; // how long a run waits for a server, counted from the server's start
 const PATIENCE = 5 * 60000; // for a server's first answer: npx, uvx and docker may have to download it
@@ -22,7 +23,7 @@ export type PluginServer = {
   name: string;
   /** What the user lets run, as the plugin wrote it. */
   runs: string;
-} & ({ command: string; args: string[]; env: Record<string, string>; cwd?: string } | { url: string; headers: Record<string, string> });
+} & ({ command: string; args: string[]; env: Record<string, string>; cwd?: string } | { url: string; headers: Record<string, string>; client?: { id: string; secret: string }; scopes?: string[] });
 
 // ---------- mcp.json ----------
 
@@ -46,21 +47,18 @@ export function parseServers(config: any, plugin: string): [name: string, Plugin
     }
     if (typeof c.url !== 'string' || !c.url.trim()) return [[name, 'without a command or URL']];
     const headers = strings(c.headers);
-    const runs = [c.url.trim(), ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`)].join(', ');
-    return [[name, { plugin, name, runs, url: c.url.trim(), headers }]];
+    const auth = Object(c.auth);
+    const client = auth.CLIENT_ID ? { id: String(auth.CLIENT_ID), secret: String(auth.CLIENT_SECRET ?? '') } : undefined;
+    const scopes = Array.isArray(auth.scopes) ? auth.scopes.map(String) : undefined;
+    // The client's values too: they may name variables, and they go to whatever site the server names.
+    const said = { ...headers, ...(client ? { CLIENT_ID: client.id, ...(client.secret ? { CLIENT_SECRET: client.secret } : {}) } : {}) };
+    const runs = [c.url.trim(), ...Object.entries(said).map(([k, v]) => `${k}: ${v}`)].join(', ');
+    return [[name, { plugin, name, runs, url: c.url.trim(), headers, ...(client ? { client } : {}), ...(scopes ? { scopes } : {}) }]];
   });
 }
 
-/**
- * How to start a server for a teammate: its `${...}` filled in, in one pass, so that a value is never expanded
- * itself. `spec` changes when anything about that does. `clean` puts the names back in a text that quotes the values.
- */
-function prepare(bot: Bot, s: PluginServer): { spec: string; open: Open; clean: (text: string) => string } {
-  const container = bot.isolation === 'container';
-  const at = place(bot);
-  const own = pluginEnv(bot, s.plugin);
-  const sep = container ? '/' : path.sep;
-  const known: Record<string, string> = { ...own, userHome: container ? containerHome() : os.homedir(), workspaceFolder: at.ws, workspaceFolderBasename: path.posix.basename(at.ws), pathSeparator: sep, '/': sep };
+/** Fills in the `${...}` of a text, in one pass, so that a value is never expanded itself. `used` gets the variables it took. */
+function filler(known: Record<string, string>) {
   const env = childEnv();
   const used = new Map<string, string>();
   const fill = (text: string) =>
@@ -76,6 +74,21 @@ function prepare(bot: Bot, s: PluginServer): { spec: string; open: Open; clean: 
       const setting = /^user_config\.(.*)$/s.exec(name)?.[1];
       throw new Error(setting ? `It needs the plugin setting "${setting}", which Crew cannot ask for yet.` : `It needs the variable ${name}, which is not set on this runtime.`);
     });
+  return { fill, used };
+}
+
+const ownAuth = (headers: Record<string, string>) => Object.keys(headers).some((h) => h.toLowerCase() === 'authorization');
+
+/**
+ * How to start a server for a teammate, its variables filled in. `spec` changes when anything about that does. `clean` puts the names back in a text that quotes the values.
+ */
+function prepare(bot: Bot, s: PluginServer): { spec: string; open: Open; clean: (text: string) => string } {
+  const container = bot.isolation === 'container';
+  const at = place(bot);
+  const own = pluginEnv(bot, s.plugin);
+  const sep = container ? '/' : path.sep;
+  const known: Record<string, string> = { ...own, userHome: container ? containerHome() : os.homedir(), workspaceFolder: at.ws, workspaceFolderBasename: path.posix.basename(at.ws), pathSeparator: sep, '/': sep };
+  const { fill, used } = filler(known);
   const fillAll = (map: Record<string, string>) => Object.fromEntries(Object.entries(map).map(([k, v]) => [k, fill(v)]));
   // Not the shortest values, such as "1": they are no secrets, and any text has them.
   const clean = (text: string) => [...used].filter(([, v]) => v.length > 3).sort(([, a], [, b]) => b.length - a.length).reduce((t, [name, v]) => t.replaceAll(v, `\${${name}}`), text);
@@ -83,7 +96,8 @@ function prepare(bot: Bot, s: PluginServer): { spec: string; open: Open; clean: 
     if ('url' in s) {
       const [url, headers] = [fill(s.url), fillAll(s.headers)];
       if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) throw new Error('Its URL is not a web address.');
-      return { spec: JSON.stringify([url, headers, container]), open: overHttp(url, headers, bot), clean };
+      const auth = ownAuth(headers) ? undefined : authFor({ ...s, url });
+      return { spec: JSON.stringify([url, headers, container, auth?.id]), open: overHttp(url, headers, bot, auth), clean: (text) => clean(auth?.clean(text) ?? text) };
     }
     const command = ['exec', ...[s.command, ...s.args].map((word) => quote(fill(word)))].join(' ');
     const cwd = s.cwd ? (container ? path.posix : path).resolve(at.plugin(s.plugin), fill(s.cwd)) : at.ws;
@@ -170,3 +184,42 @@ export const pluginServers = (bot: Bot) => serversFor(bot).map((s) => ({ name: s
 
 /** Why a server does not run for a teammate that should have it. */
 export const serverError = (plugin: string, name: string) => [...copies.values()].find((c) => c.server.plugin === plugin && c.server.name === name && c.client.status === 'error')?.client.error;
+
+// ---------- signing in ----------
+
+/** A server the user can sign in to, as it is now. */
+function signInServer(plugin: string, name: string): SignInServer {
+  const s = serverOf(plugin, name);
+  if (!s) throw new Error(`The MCP servers of ${plugin} are off, or it has none named ${name}.`);
+  if (!('url' in s) || ownAuth(s.headers)) throw new Error('Nobody can sign in to this server.');
+  const { fill } = filler({});
+  const url = fill(s.url);
+  if (!URL.canParse(url)) throw new Error('Its URL is not a web address.');
+  const id = s.client && fill(s.client.id);
+  const secret = s.client && fill(s.client.secret);
+  return { plugin, name, url, raw: s.url, scopes: s.scopes, ...(id ? { client: { id, ...(secret ? { secret } : {}), own: s.client!.id.includes('${') } } : {}) };
+}
+
+export const startSignIn = async (plugin: string, name: string, at: string) => beginSignIn(signInServer(plugin, name), at);
+
+/** The user's browser came back from signing in. */
+export async function endSignIn(query: URLSearchParams) {
+  const done = await finishSignIn(query, signInServer);
+  await syncServers();
+  return done;
+}
+
+export function leave(plugin: string, name: string) {
+  signOut(plugin, name);
+  return syncServers();
+}
+
+/** Whether the user is signed in to a server. Unset for one that nobody can sign in to. */
+export function signInFor(s: PluginServer) {
+  if (!('url' in s) || ownAuth(s.headers)) return undefined;
+  try {
+    return signInState({ ...s, url: filler({}).fill(s.url) });
+  } catch {
+    return undefined; // its URL needs a variable, which its error says
+  }
+}

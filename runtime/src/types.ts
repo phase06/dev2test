@@ -292,6 +292,29 @@ export interface PluginRecord {
   serversOn?: boolean;
 }
 
+/** That the user signed in to a plugin's MCP server, as stored (encrypted like the API keys are) in signIns.json. */
+export interface SignIn {
+  /** New for each sign-in. */
+  id: string;
+  plugin: string;
+  server: string;
+  /** The server's URL, and as the plugin wrote it. The tokens go nowhere else. */
+  url: string;
+  raw: string;
+  /** What the sign-in site calls the server. */
+  resource: string;
+  /** Host the user signed in at. */
+  site: string;
+  /** Its endpoints. */
+  token: string;
+  revoke?: string;
+  client: { id: string; secret?: string; method: 'none' | 'client_secret_post' | 'client_secret_basic' };
+  scope?: string;
+  access: string;
+  refresh?: string;
+  expiresAt?: number;
+}
+
 /** A skill as listed to the user. `/name` and `/plugin:name` in a message both load it. */
 export interface SkillInfo {
   name: string;
@@ -314,8 +337,11 @@ export interface PluginInfo extends PluginRecord {
   hooks: { event: string; command: string }[];
   /** How its last failed hook failed, since the runtime started. */
   hookError?: string;
-  /** Its MCP servers: the command or URL as the plugin wrote it, and why it does not run for a teammate that should have it. */
-  servers: { name: string; runs: string; error?: string }[];
+  /**
+   * Its MCP servers: the command or URL as the plugin wrote it, and why it does not run for a teammate that should have it.
+   * `signIn` is there for a server the user can sign in to: whether they did, or have to again to allow it more.
+   */
+  servers: { name: string; runs: string; error?: string; signIn?: 'in' | 'again' | 'out' }[];
   /** Parts of the plugin Crew does not run, e.g. "sessionEnd hook". */
   ignored: string[];
 }

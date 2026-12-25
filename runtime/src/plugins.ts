@@ -8,7 +8,8 @@ import path from 'node:path';
 import type { Bot, PluginInfo, PluginInstall, PluginRecord, SkillInfo } from './types';
 import { HOME, childEnv, db, newId, publicSource, safePath, save, wsDir } from './store';
 import { hookErrors, parseHooks, type Hook, type HookEvent } from './hooks';
-import { parseServers, serverError, syncServers, withoutServers, type PluginServer } from './servers';
+import { parseServers, serverError, signInFor, syncServers, withoutServers, type PluginServer } from './servers';
+import { keepSignIns, signOut } from './signin';
 
 export const PLUGINS_DIR = path.join(HOME, 'plugins');
 /** Where a container teammate sees PLUGINS_DIR (read-only). */
@@ -402,6 +403,7 @@ async function put(source: string, entry?: string, updating?: string): Promise<{
           throw e;
         }
         cache.set(name, plugin);
+        keepSignIns(name, plugin.servers);
       });
       hookErrors.delete(name);
       const rec: PluginRecord = { name, source, ...(from.entry ? { entry } : {}), ...(src.commit ? { commit: src.commit } : {}), installedAt: Date.now(), ...(old?.hooksOn ? { hooksOn: true } : {}), ...(old?.serversOn ? { serversOn: true } : {}) };
@@ -428,7 +430,7 @@ function info(rec: PluginRecord): PluginInfo {
     rules: p.rules.map(({ name, description, always }) => ({ name, description, always })),
     hooks: p.hooks.map(({ event, command }) => ({ event, command })),
     hookError: hookErrors.get(rec.name)?.text,
-    servers: p.servers.map(({ name, runs }) => ({ name, runs, error: serverError(rec.name, name) })),
+    servers: p.servers.map((s) => ({ name: s.name, runs: s.runs, error: serverError(rec.name, s.name), signIn: signInFor(s) })),
     ignored: p.ignored,
   };
 }
@@ -471,6 +473,7 @@ export const removePlugin = (name: string) =>
     hookErrors.delete(name);
     for (const b of db.bots) if (b.plugins?.includes(name)) b.plugins = b.plugins.filter((p) => p !== name);
     save('plugins'), save('bots');
+    signOut(name);
     await syncServers();
     await remove(path.join(PLUGINS_DIR, name));
   });
@@ -485,6 +488,9 @@ const serversOn = (p: Plugin) => p.servers.length > 0 && !!db.plugins.find((r) =
 export const hooksFor = (bot: Bot, event: HookEvent): Hook[] => enabled(bot).filter(hooksOn).flatMap((p) => p.hooks.filter((h) => h.event === event));
 /** The MCP servers a teammate may use, in plugin order then file order. */
 export const serversFor = (bot: Bot): PluginServer[] => enabled(bot).filter(serversOn).flatMap((p) => p.servers);
+
+/** A server of a plugin whose servers may run. */
+export const serverOf = (plugin: string, name: string) => [load(plugin)].flatMap((p) => (p && serversOn(p) ? p.servers : [])).find((s) => s.name === name);
 
 /** A plugin path as the teammate's own tools see it. */
 export const asSeen = (bot: Bot, ...rel: string[]) => (bot.isolation === 'container' ? path.posix.join(CONTAINER_PLUGINS, ...rel) : path.join(PLUGINS_DIR, ...rel));
