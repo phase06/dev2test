@@ -81,12 +81,29 @@ db.config.sandbox ??= { image: 'node:22-bookworm', network: true, asRoot: proces
 
 const msgCache = new Map<string, Message[]>();
 
+/** Mark a run that a restart cut off, and tell the model what is known about its unfinished calls. */
+function cutOff(m: Message) {
+  m.status = 'stopped';
+  m.cut = true;
+  for (const p of m.parts) {
+    if (p.type !== 'tool' || !['pending', 'approval', 'running'].includes(p.status)) continue;
+    p.result =
+      p.status !== 'running'
+        ? 'Not run: Crew restarted before this call began. Make it again if it is still needed.'
+        : p.threadId
+          ? `Crew restarted before this subagent finished. To let it go on, call task with its id (${p.threadId}) as resume.`
+          : 'Crew restarted while this ran. It may have done all of its work, a part or nothing. Check before you run it again.';
+    p.status = 'error';
+    delete p.approvalId;
+    delete p.untrusted; // nothing it returned is here
+  }
+}
+
 export function messages(threadId: string): Message[] {
   let m = msgCache.get(threadId);
   if (!m) {
     m = load<Message[]>(`messages/${threadId}.json`, []);
-    // Anything still "streaming" on disk was cut off by a restart.
-    for (const x of m) if (x.status === 'streaming') x.status = 'stopped';
+    for (const x of m) if (x.status === 'streaming') cutOff(x);
     msgCache.set(threadId, m);
   }
   return m;
@@ -117,6 +134,17 @@ export function mayQuoteOutside(thread: Thread, m: Message): boolean {
 type Saveable = 'config' | 'bots' | 'threads' | 'routines' | 'plugins' | 'signIns' | 'spend' | `messages/${string}`;
 const dirty = new Set<Saveable>();
 let timer: NodeJS.Timeout | undefined;
+let closed = false;
+
+/** When a conversation was last written, or the list of them. */
+export const savedAt = (threadId: string) =>
+  Math.max(...['threads.json', `messages/${threadId}.json`].map((f) => fs.statSync(file(f), { throwIfNoEntry: false })?.mtimeMs ?? 0));
+
+/** Write what is not saved yet, and nothing from then on. */
+export function closeStore() {
+  flush();
+  closed = true;
+}
 
 export function save(what: Saveable) {
   dirty.add(what);
@@ -126,6 +154,7 @@ export function save(what: Saveable) {
 export function flush() {
   if (timer) clearTimeout(timer);
   timer = undefined;
+  if (closed) return;
   for (const w of dirty) {
     if (w.startsWith('messages/')) {
       const m = msgCache.get(w.slice(9));

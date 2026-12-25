@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AutoSource, Bot, BotStatus, Message, Part, Routine, StatusSnapshot, Thread, Usage, WaitingCall } from './types';
+import type { AutoSource, Bot, BotStatus, Message, Part, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
 import { chat, ProviderError, type ChatMsg, type ChatResult, type ImageInput, type ToolDef } from './providers';
-import { db, dropMessages, emit, mayQuoteOutside, messages, newId, outsideReport, safePath, save, teamMemory, wsDir } from './store';
+import { closeStore, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
 import { startServers } from './servers';
@@ -24,6 +24,9 @@ const OLD_RESULT = 3000; // tool results in my earlier turns are clipped to this
 const MAX_FAILED = 5; // failed runs in a row after which a plugin's hook cannot start another
 const MAX_IMAGES = 20; // images per request; the oldest are dropped beyond this
 const IMAGE_TOKENS = 1600; // rough cost of one image, for the context estimate
+const MAX_RESTARTS = 3; // times a run goes on after a restart; it may be what brings the runtime down
+const MAX_OFF = 24 * 3600_000; // work cut off longer ago than this does not go on by itself
+const MAX_WAIT = 10_000; // how long cut-off work waits for the connectors to start
 
 type ToolPart = Extract<Part, { type: 'tool' }>;
 interface Approval extends WaitingCall {
@@ -228,6 +231,8 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
         join(i, i + 1);
         const idx = m.stepStarts?.[i] ?? m.parts.indexOf(seg[0]);
         if (idx < from) return;
+        if (idx > 0 && m.restarts?.includes(idx))
+          out.push({ role: 'user', content: '[Crew restarted here. Programs you left running may have ended, and open browser pages are closed. Go on with your work.]' });
         const text = seg.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('');
         const calls = seg.filter((p): p is ToolPart => p.type === 'tool');
         const raw = m.raw && (m.raw.kind === 'openai' || (o.raw && m.raw.kind === 'anthropic')) ? m.raw.steps[i] : null;
@@ -428,19 +433,41 @@ function enqueue<T>(threadId: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** Whether nothing is left to do about a message: a run of this teammate started after it, or saw it on the way, or a hook blocked it. */
-function answered(thread: Thread, botId: string, msg: Message) {
-  if (msg.blocked !== undefined) return true;
+/** The run of this teammate that had a message: it started after it, or saw it on the way. */
+function runFor(thread: Thread, botId: string, msg: Message) {
   const all = messages(thread.id);
   const at = all.indexOf(msg);
-  return all.some((m, i) => m.author.id === botId && (i > at || m.joined?.some((j) => j.id === msg.id)));
+  return all.find((m, i) => m.author.id === botId && (i > at || m.joined?.some((j) => j.id === msg.id)));
 }
+
+/** Whether a teammate has to run for a message, or go on with the run that had it. */
+function needsTurn(thread: Thread, botId: string, msg: Message) {
+  const run = runFor(thread, botId, msg);
+  return msg.blocked === undefined && (!run || !!run.cut);
+}
+
+/** Whether nothing is left to do about a message. */
+const answered = (thread: Thread, botId: string, msg: Message) => msg.blocked !== undefined || !!runFor(thread, botId, msg);
 
 /** Run a teammate for a message, once its turn comes, unless an earlier run has had the message by then. */
 function wake(thread: Thread, botId: string, msg: Message, cancelled?: AbortSignal) {
+  const due = { botId, messageId: msg.id };
+  thread.due = [...(thread.due ?? []), due];
+  save('threads');
+  takeTurn(thread, due, msg, cancelled);
+}
+
+function takeTurn(thread: Thread, due: NonNullable<Thread['due']>[number], msg: Message, cancelled?: AbortSignal) {
   void enqueue(thread.id, async () => {
-    if (!cancelled?.aborted && !answered(thread, botId, msg)) await runBot(botId, thread.id, 0);
+    if (!cancelled?.aborted && needsTurn(thread, due.botId, msg)) await runBot(due.botId, thread.id, 0, undefined, runFor(thread, due.botId, msg));
+    settle(thread, due);
   });
+}
+
+function settle(thread: Thread, due: NonNullable<Thread['due']>[number]) {
+  thread.due = thread.due?.filter((d) => d !== due);
+  if (!thread.due?.length) delete thread.due;
+  save('threads');
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -559,9 +586,7 @@ async function subagent(ctx: ToolCtx, a: any, started: (threadId: string) => voi
   save('threads');
   emit({ type: 'changed', what: 'threads' });
   send(t);
-  // The teammate's rights as they are now, or fewer.
-  const bot: Bot = { ...from, providerId: setup.providerId, model: setup.model, effort: setup.effort, ...(setup.readonly || agent?.readonly ? { policy: 'readonly' as const } : {}) };
-  const work = converse(t, bot.id, depth + 1, { bot, agent });
+  const work = converse(t, from.id, depth + 1, actingAs(from, setup, agent));
   if (background) {
     void work.then((r) => report(t, r.status, note + (r.text || NO_TEXT)));
     return `Started in the background. Its answer is posted here when it is done, and you then get a new turn. Do not wait for it or check on it: go on with other work, or end your turn.\n\n${resumeLine(t)}`;
@@ -570,14 +595,20 @@ async function subagent(ctx: ToolCtx, a: any, started: (threadId: string) => voi
   return t.untrustedSince ? UNTRUSTED_RELAY + answer : answer;
 }
 
+/** A teammate as its subagent: with its rights as they are now, or fewer. */
+const actingAs = (from: Bot, setup: SubagentSetup, agent?: Agent) => ({
+  bot: { ...from, providerId: setup.providerId, model: setup.model, effort: setup.effort, ...(setup.readonly || agent?.readonly ? { policy: 'readonly' as const } : {}) },
+  agent,
+});
+
 const NO_TEXT = '(the subagent returned no text)';
 const resumeLine = (t: Thread) => `[Subagent id: ${t.id}. To continue it, call task with this id as resume.]`;
 
-/** Run a subagent, or a teammate that was asked something, until it has had every message sent to it. */
-async function converse(t: Thread, botId: string, depth: number, sub?: { bot: Bot; agent?: Agent }): Promise<Outcome> {
+/** Run a subagent, or a teammate that was asked something, until it has had every message sent to it. `cut`: the run to go on with first. */
+async function converse(t: Thread, botId: string, depth: number, sub?: { bot: Bot; agent?: Agent }, cut?: Message): Promise<Outcome> {
   const answers: string[] = [];
-  for (;;) {
-    const { status, text } = await runBot(botId, t.id, depth, sub);
+  for (;; cut = undefined) {
+    const { status, text } = await runBot(botId, t.id, depth, sub, cut);
     if (text) answers.push(text);
     await closeTab(t.id);
     if (status === 'stopped' || !waiting(t, botId)) return { status, text: answers.join('\n\n') };
@@ -603,9 +634,54 @@ function report(t: Thread, status: Outcome['status'], text: string) {
   if (status !== 'stopped') wake(parent, t.members[0], msg, run?.abort.signal);
 }
 
-/** On start: report the background subagents that the last shutdown cut off. Starts no run. */
-export function reportCutOff() {
-  for (const t of db.threads.filter((t) => t.background)) report(t, 'stopped', '[The runtime restarted before this subagent finished.]');
+let suspended = false;
+const never = new Promise<never>(() => {});
+
+/** On shutdown: leave unfinished runs on disk as they are, to go on at the next start, and end the commands and requests they wait for. */
+export function suspendWork() {
+  for (const r of running.values()) save(`messages/${r.threadId}`);
+  if (running.size) save('threads'); // its time says how long the runtime was off
+  closeStore();
+  suspended = true;
+  for (const r of running.values()) r.abort.abort();
+}
+
+/** Why a cut-off run may not go on by itself. */
+const whyNot = (off: number, run?: Message) =>
+  off > MAX_OFF ? 'Crew was off for more than a day' : (run?.restarts?.length ?? 0) >= MAX_RESTARTS ? `Crew has restarted ${MAX_RESTARTS + 1} times during it` : '';
+
+/** On start: go on with the turns and background subagents that the last shutdown cut off, once the runtime is `ready`. */
+export function resumeWork(ready: Promise<unknown>) {
+  const waited = Promise.race([ready, new Promise((r) => setTimeout(r, MAX_WAIT).unref())]).catch(() => {});
+  const cut = db.threads.filter((t) => t.due || t.background).map((t) => ({ t, off: Date.now() - savedAt(t.id) }));
+  for (const { t, off } of cut) {
+    if (t.background) {
+      const last = messages(t.id).findLast((m) => m.author.type === 'bot');
+      if (whyNot(off, last)) report(t, 'stopped', '[The runtime restarted before this subagent finished.]');
+      else void waited.then(() => resumeSubagent(t, last)).then((r) => report(t, r.status, r.text || NO_TEXT), (e) => report(t, 'error', `Error: ${e.message}`));
+    }
+    if (t.due) void enqueue(t.id, () => waited);
+    const left = new Map<string, string>(); // teammates that do not go on, and why
+    for (const due of t.due ?? []) {
+      const msg = messages(t.id).find((m) => m.id === due.messageId);
+      const why = msg && whyNot(off, runFor(t, due.botId, msg));
+      if (msg && !why) takeTurn(t, due, msg);
+      else {
+        settle(t, due);
+        const name = db.bots.find((b) => b.id === due.botId)?.name;
+        if (why && name && needsTurn(t, due.botId, msg)) left.set(name, why);
+      }
+    }
+    for (const [name, why] of left) postMessage(t, { type: 'system', name: 'Crew' }, `${name} did not go on with this after a restart: ${why}. Write "continue" if it should.`, false);
+  }
+}
+
+async function resumeSubagent(t: Thread, last?: Message): Promise<Outcome> {
+  const from = db.bots.find((b) => b.id === t.members[0]);
+  if (!from || !t.setup) return { status: 'stopped', text: '' };
+  // Its work was done, and only the report was missing.
+  if (last && !last.cut && last.status !== 'streaming' && !waiting(t, from.id)) return { status: last.status, text: textOf(last) || (last.error ?? '') };
+  return converse(t, from.id, 1, actingAs(from, t.setup, findAgent(from, t.setup.type ?? '')), last?.cut ? last : undefined);
 }
 
 /** Tools that don't change the outside world but persist or spread what the model writes. */
@@ -694,11 +770,14 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
     }
     part.status = 'running';
     update();
+    save(`messages/${msg.threadId}`);
     if (typeof tool.untrusted === 'function' ? tool.untrusted(args, ctx) : tool.untrusted) {
       part.untrusted = true;
       markUntrusted(ctx.thread);
     }
     start = Date.now();
+    // After a crash, the disk must tell that this may have run.
+    if (tool.risky || PERSISTENT.has(tool.def.name)) flush();
     const out = await tool.run(args, ctx, (threadId) => {
       part.threadId = threadId;
       save(`messages/${msg.threadId}`);
@@ -804,17 +883,31 @@ interface Outcome {
   text: string;
 }
 
-/** `sub` is set for a subagent: the teammate as it may act there, and its instructions. */
-export async function runBot(botId: string, threadId: string, depth: number, sub?: { bot: Bot; agent?: Agent }): Promise<Outcome> {
+/** Ready a run that a restart cut off to go on after its last finished step. */
+function takeUp(msg: Message) {
+  const starts = msg.stepStarts ?? [];
+  // A step without calls is a reply that did not come in full.
+  if (starts.length && !msg.parts.slice(starts.at(-1)).some((p) => p.type === 'tool')) msg.parts.length = starts.pop()!;
+  msg.restarts = [...(msg.restarts ?? []), msg.parts.length];
+  msg.status = 'streaming';
+  delete msg.cut;
+}
+
+/** `sub` is set for a subagent: the teammate as it may act there, and its instructions. `cut` is a run to go on with after a restart. */
+export async function runBot(botId: string, threadId: string, depth: number, sub?: { bot: Bot; agent?: Agent }, cut?: Message): Promise<Outcome> {
+  if (suspended) return never;
   const bot = sub?.bot ?? db.bots.find((b) => b.id === botId);
   const thread = db.threads.find((t) => t.id === threadId);
   if (!bot || !thread) return { status: 'stopped', text: '' };
+  const msg: Message = cut ?? { id: newId('m'), threadId, ts: Date.now(), author: { type: 'bot', id: bot.id, name: bot.name }, parts: [], status: 'streaming' };
+  if (cut) takeUp(cut);
+  else messages(threadId).push(msg);
+  save(`messages/${threadId}`);
+  if (cut) flush(); // it counts restarts, so it must outlive one that comes at once
   // What started this run, for the history: the last message before it.
-  const prev = messages(threadId).at(-1);
+  const prev = messages(threadId)[messages(threadId).indexOf(msg) - 1];
   const trigger: RunRecord['trigger'] =
     sub ? 'subagent' : prev?.auto ? (prev.auto.by === 'hook' ? 'hook' : 'report') : thread.kind === 'routine' ? 'routine' : thread.kind === 'internal' ? 'teammate' : prev?.author.type === 'bot' ? 'mention' : 'user';
-  const msg: Message = { id: newId('m'), threadId, ts: Date.now(), author: { type: 'bot', id: bot.id, name: bot.name }, parts: [], status: 'streaming' };
-  messages(threadId).push(msg);
   emit({ type: 'message', message: msg });
   const abort = new AbortController();
   const run = { abort, bot, threadId };
@@ -849,7 +942,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     });
     const called = new Set<string>();
     const live = liveMessages(thread);
-    const skills = attachedSkills(bot, thread, live.slice(0, live.indexOf(msg)), called);
+    const at = live.indexOf(msg);
+    const skills = attachedSkills(bot, thread, live.filter((m, i) => i < at || msg.joined?.some((j) => j.id === m.id)), called);
     const extend = (more: Map<string, string>) => more.forEach((text, id) => skills.set(id, (skills.get(id) ?? '') + text));
     extend(extra);
     await startServers(bot, abort.signal);
@@ -857,7 +951,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const tools = toolsFor(bot, depth);
     const defs = tools.map((t) => t.def);
     const visionKey = `${provider.id}\u0000${bot.model}`;
-    const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
+    const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0, ...msg.usage };
     const call: CallFn = async (messagesIn, toolDefs, toolChoice, onDelta, onNote) => {
       checkLimit();
       let res: ChatResult;
@@ -911,8 +1005,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       extend(extra);
       emit({ type: 'message', message: msg });
     };
-    msg.stepStarts = [];
-    let step = 0;
+    msg.stepStarts ??= [];
+    let step = msg.stepStarts.length;
     for (; step < MAX_STEPS; step++) {
       if (abort.signal.aborted) throw new Error('aborted'); // the thread may be deleted already: don't load its messages again
       if (step > 0 && estimateTokens(context()) > db.config.contextTokens)
@@ -939,6 +1033,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       if (!res.toolCalls.length) break;
       const parts: ToolPart[] = res.toolCalls.map((tc) => ({ type: 'tool', id: tc.id, name: tc.name, args: tc.args, status: 'pending' }));
       msg.parts.push(...parts);
+      save(`messages/${threadId}`);
       emit({ type: 'message', message: msg });
       for (let i = 0; i < parts.length; ) {
         if (abort.signal.aborted) throw new Error('aborted');
@@ -957,6 +1052,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     if (step === MAX_STEPS) onDelta(`\n\n_(Paused after ${MAX_STEPS} steps — reply "continue" to keep going.)_`);
     msg.status = 'done';
   } catch (e: any) {
+    if (suspended) return await never; // before the end of the run is recorded
     if (abort.signal.aborted) msg.status = 'stopped';
     else {
       msg.status = 'error';

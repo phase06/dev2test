@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { usd, type AutoSource, type Bot, type Message, type Part, type Runtime, type SkillInfo, type Thread } from './api';
+import { usd, type AutoSource, type Bot, type Message, type Part, type Runtime, type ServerEvent, type SkillInfo, type Thread } from './api';
 import { Markdown } from './md';
 import { Avatar, Icon } from './ui';
 
@@ -126,6 +126,7 @@ function UsageBadge({ u, cost }: { u: NonNullable<Message['usage']>; cost?: numb
 function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot?: Bot; onOpenThread: (id: string) => void }) {
   const working = m.status === 'streaming';
   const foldAt = m.runSummary?.upTo ?? m.clearedUpTo;
+  const restart = <div className="divider small"><span>Continued after a restart</span></div>;
   return (
     <div className={`msg ${m.author.type}`}>
       {m.author.type === 'bot' ? <Avatar bot={bot} name={m.author.name} /> : <Avatar name={m.author.type === 'user' ? 'You' : '↻'} />}
@@ -144,12 +145,14 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
                 <span>{m.runSummary ? `${m.author.name} sees a summary of the steps above` : `Outputs above were cleared from ${m.author.name}'s context`}</span>
               </div>
             )}
+            {m.restarts?.includes(i) && restart}
             {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
           </Fragment>
         ))}
+        {m.restarts?.includes(m.parts.length) && restart}
         {m.blocked !== undefined && <div className="note error"><strong>Not sent to teammates.</strong> A plugin blocked this message{m.blocked ? `: ${m.blocked}` : '.'}</div>}
         {working && !m.parts.some((p) => p.type === 'tool' && p.status === 'approval') && <div className="typing"><i /><i /><i /></div>}
-        {m.status === 'stopped' && <div className="note">Stopped.</div>}
+        {m.status === 'stopped' && <div className="note">{m.cut ? 'Interrupted by a restart.' : 'Stopped.'}</div>}
         {m.status === 'error' && <div className={`note ${m.limited ? 'limited' : 'error'}`}>{m.refusal ? <strong>Declined. </strong> : null}{m.error}</div>}
       </div>
     </div>
@@ -209,8 +212,31 @@ function useSkills(rt: Runtime, thread: Thread, members: Bot[]): SkillInfo[] {
   return skills;
 }
 
+function applyEvent(list: Message[], e: ServerEvent): Message[] {
+  if (e.type === 'message') return list.some((x) => x.id === e.message.id) ? list.map((x) => (x.id === e.message.id ? e.message : x)) : [...list, e.message];
+  if (e.type !== 'delta') return list;
+  return list.map((x) => {
+    if (x.id !== e.messageId) return x;
+    const parts = [...x.parts];
+    const last = parts[parts.length - 1];
+    if (last?.type === 'text') parts[parts.length - 1] = { ...last, text: last.text + e.text };
+    else parts.push({ type: 'text', text: e.text });
+    return { ...x, parts };
+  });
+}
+
+/** A loaded list with the events that came while it loaded, which it may or may not hold already. */
+function catchUp(list: Message[], events: ServerEvent[]): Message[] {
+  const whole = new Set<string>(); // messages that came in full: only to those can text be added without doubling it
+  return events.reduce((l, e) => {
+    if (e.type === 'message') whole.add(e.message.id);
+    return e.type === 'delta' && !whole.has(e.messageId) ? l : applyEvent(l, e);
+  }, list);
+}
+
 export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void; onOpenThread: (id: string) => void }) {
   const [msgs, setMsgs] = useState<Message[] | null>(null);
+  const meanwhile = useRef<ServerEvent[] | null>(null); // events since the messages began to load
   const [draft, setDraft] = useState('');
   const [err, setErr] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
@@ -234,33 +260,27 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
     setMsgs(null);
     setErr('');
     stick.current = true;
-    let live = true;
-    rt.client.get<Message[]>(`/api/threads/${thread.id}/messages`).then((m) => live && setMsgs(m), (e) => live && setErr(e.message));
     const off = rt.subscribe((e) => {
-      if (e.type === 'message' && e.message.threadId === thread.id)
-        setMsgs((cur) => {
-          if (!cur) return cur;
-          const i = cur.findIndex((x) => x.id === e.message.id);
-          return i < 0 ? [...cur, e.message] : cur.map((x, j) => (j === i ? e.message : x));
-        });
-      else if (e.type === 'delta' && e.threadId === thread.id)
-        setMsgs((cur) =>
-          cur?.map((x) => {
-            if (x.id !== e.messageId) return x;
-            const parts = [...x.parts];
-            const last = parts[parts.length - 1];
-            if (last?.type === 'text') parts[parts.length - 1] = { ...last, text: last.text + e.text };
-            else parts.push({ type: 'text', text: e.text });
-            return { ...x, parts };
-          }) ?? cur,
-        );
+      if ((e.type === 'message' ? e.message.threadId : e.type === 'delta' ? e.threadId : '') !== thread.id) return;
+      meanwhile.current?.push(e);
+      setMsgs((cur) => cur && applyEvent(cur, e));
     });
     input.current?.focus();
+    return off;
+  }, [rt.client, rt.subscribe, thread.id]);
+
+  // Again after the connection was lost: messages may have changed meanwhile.
+  useEffect(() => {
+    if (!rt.online) return;
+    let live = true;
+    const since: ServerEvent[] = (meanwhile.current = []);
+    rt.client.get<Message[]>(`/api/threads/${thread.id}/messages`).then((m) => live && setMsgs(catchUp(m, since)), (e) => live && setErr(e.message)).finally(() => {
+      if (meanwhile.current === since) meanwhile.current = null;
+    });
     return () => {
       live = false;
-      off();
     };
-  }, [rt.client, rt.subscribe, thread.id]);
+  }, [rt.client, thread.id, rt.online]);
 
   useLayoutEffect(() => {
     const el = scroller.current;

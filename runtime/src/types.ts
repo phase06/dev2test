@@ -129,6 +129,8 @@ export interface Thread {
   background?: boolean;
   /** What each teammate's sessionStart hooks returned here, by bot id. An entry means they have run. */
   sessions?: Record<string, { context?: string; env?: Record<string, string> }>;
+  /** Turns that teammates still owe here, each with the message that asks for it. Kept until the turn ends, so that a restart loses none. */
+  due?: { botId: string; messageId: string }[];
   createdAt: number;
   updatedAt: number;
   hops: number;
@@ -187,6 +189,10 @@ export interface Message {
   blocked?: string;
   parts: Part[];
   status: 'streaming' | 'done' | 'error' | 'stopped';
+  /** A restart of the runtime cut this run off, and it has not gone on. `status` is then 'stopped'. */
+  cut?: boolean;
+  /** Where this run went on after a restart: indexes into `parts`. */
+  restarts?: number[];
   error?: string;
   /** Index into `parts` where each model call of this run began. */
   stepStarts?: number[];
