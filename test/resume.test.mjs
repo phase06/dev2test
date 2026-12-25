@@ -30,12 +30,13 @@ after(async () => {
 
 /** Quitting can take a while, when a connector is slow to end. Nothing may be written or recorded in that time. */
 const SLOW_EXIT = 'const exit = process.exit; process.exit = (code) => void setTimeout(exit, 600, code);';
+const LATER = "const now = Date.now; process.on('message', (m) => m === 'later' && (Date.now = () => now() + 60000));";
 let n = 0;
 /** A runtime with its own data and two teammates: Ada acts on her own, Rex asks first. */
 async function crew() {
   const rt = { home: path.join(tmp, String(++n)) };
   rt.start = async () => {
-    rt.child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...process.env, CREW_HOME: rt.home }, execArgv: ['--import', `data:text/javascript,${encodeURIComponent(SLOW_EXIT)}`], silent: true });
+    rt.child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...process.env, CREW_HOME: rt.home }, execArgv: ['--import', `data:text/javascript,${encodeURIComponent(SLOW_EXIT + LATER)}`], silent: true });
     rt.child.stdout.resume(), rt.child.stderr.resume();
     kids.add(rt.child);
     const ready = await new Promise((resolve) => rt.child.on('message', (m) => m.ready && resolve(m)));
@@ -56,6 +57,8 @@ async function crew() {
   rt.quit = () => end(() => rt.child.disconnect());
   /** End it as a crash does, with everything older than a moment on disk. */
   rt.crash = async () => (await sleep(300), end(() => rt.child.kill('SIGKILL')));
+  /** Let a minute pass on its clock, so that it looks again at what it had cached. */
+  rt.later = async () => (rt.child.send('later'), await sleep(100));
   rt.msgs = (t) => rt.api('GET', `/api/threads/${t}/messages`);
   rt.runs = async (t) => (await rt.msgs(t)).filter((m) => m.author.type === 'bot');
   rt.send = (t, text) => rt.api('POST', `/api/threads/${t}/messages`, { text });
@@ -223,18 +226,21 @@ test('a call that waited for approval is asked for again after a restart, and ha
   await rt.quit();
 });
 
-test('a container teammate goes on after quitting, which ends its command, and after a crash, which does not', async (ctx) => {
+test('a container teammate goes on after quitting and after a crash, and its old command is ended first', async (ctx) => {
   const rt = await crew();
   const { available, engine } = (await rt.api('GET', '/api/info')).sandbox;
   if (!available) return ctx.skip('no container engine on this machine');
   await rt.api('PUT', '/api/config', { sandbox: { image: 'debian:bookworm-slim', network: false, asRoot: true } });
-  const ivy = await rt.api('POST', '/api/bots', { name: 'Ivy', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'container' });
-  const running = () => execFileSync(engine, ['inspect', '-f', '{{.State.Running}}', `crew-${ivy.id}`]).toString().trim();
-  const work = (s, name) => ['shell', { command: `echo began >> ${name}; sleep ${s}; echo ended >> ${name}` }];
+  const bot = (name) => rt.api('POST', '/api/bots', { name, providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'container' });
+  const [ivy, max] = [await bot('Ivy'), await bot('Max')];
+  const other = `crew-other-${path.basename(tmp)}`; // as if it were another runtime's
+  const docker = (...args) => execFileSync(engine, args, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  const running = (name) => docker('inspect', '-f', '{{.State.Running}}', name) === 'true';
   const log = (name) => read(rt.file(ivy, name)).trim().split('\n');
-  const begin = async (s, name) => {
+  const begin = async (name) => {
     const t = await rt.chat(ivy);
-    await rt.send(t, play([['shell', { command: 'echo here > /tmp/mark' }]], [work(s, name)], [['shell', { command: 'cat /tmp/mark' }]], 'ok'));
+    const look = "cat /tmp/mark; cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c '[s]leep 300'; true";
+    await rt.send(t, play([['shell', { command: 'echo here > /tmp/mark' }]], [['shell', { command: `echo began >> ${name}; sleep 300; echo ended >> ${name}` }]], [['shell', { command: look }]], 'ok'));
     await until(() => log(name)[0] === 'began', 'the command to begin', 120000); // it can mean pulling the image
     return t;
   };
@@ -242,28 +248,38 @@ test('a container teammate goes on after quitting, which ends its command, and a
     const [run, ...others] = await rt.settled(t);
     assert.deepEqual([run.status, text(run), others.length], ['done', 'ok', 0]);
     assert.match(tools(run)[1].result, UNKNOWN);
-    assert.match(tools(run)[2].result, /^here\n/, 'it is the same container');
+    assert.match(tools(run)[2].result, /^here\n0\n/, 'it is the same container, without the old command');
   };
   try {
-    const quit = await begin(8, 'quit.txt');
-    const at = Date.now();
+    const quit = await begin('quit.txt');
     await rt.quit();
-    assert.equal(running(), 'false');
+    assert.equal(running(`crew-${ivy.id}`), false);
     await rt.start();
     await check(quit);
-    await sleep(Math.max(0, at + 9000 - Date.now()));
     assert.deepEqual(log('quit.txt'), ['began']);
 
-    const crash = await begin(4, 'crash.txt');
+    const idle = await rt.chat(max);
+    await rt.send(idle, play([['shell', { command: 'nohup sleep 300 > /dev/null 2>&1 &' }]], 'ok'));
+    await rt.settled(idle);
+    docker('run', '-d', '--name', other, '--label', 'crew.rt=other', 'debian:bookworm-slim', 'sleep', '300');
+    const crash = await begin('crash.txt');
     await rt.crash();
-    assert.equal(running(), 'true');
+    assert.deepEqual([ivy.id, max.id].map((id) => running(`crew-${id}`)), [true, true], 'a crash ends nothing');
     await rt.start();
     await check(crash);
-    await until(() => log('crash.txt').length === 2, 'the command that outlived the crash to end');
-    assert.deepEqual(log('crash.txt'), ['began', 'ended'], 'and it ran once');
+    assert.deepEqual(log('crash.txt'), ['began']);
+    assert.equal(running(`crew-${max.id}`), false, 'also for a teammate with nothing to go on with');
+    assert.equal(running(other), true);
+
+    const live = await rt.chat(ivy);
+    await rt.send(live, play([['shell', { command: 'echo began > live.txt; sleep 3; echo ended' }]], 'ok'));
+    await until(() => log('live.txt')[0] === 'began', 'the command to begin');
+    await rt.later();
+    await rt.api('GET', '/api/info');
+    assert.match(tools((await rt.settled(live))[0])[0].result, /^ended\n+\[exit code: 0\]$/, 'looking for the engine again ends nothing');
     await rt.quit();
   } finally {
-    execFileSync(engine, ['rm', '-f', `crew-${ivy.id}`], { stdio: 'ignore' }); // also when the runtime is down
+    docker('rm', '-f', `crew-${ivy.id}`, `crew-${max.id}`, other); // also when the runtime is down
   }
 });
 

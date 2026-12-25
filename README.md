@@ -46,6 +46,8 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 
 Each isolated bot gets one long-lived container named `crew-<bot id>` with its workspace at
 `/workspace` and the installed plugins at `/crew/plugins`, read-only. Shell commands run there; timeouts and Stop kill the whole process tree inside it.
+Quitting Crew stops the containers, and so does the next start after a crash. That also ends what runs in the
+background there, such as a dev server. The containers start again when they are needed.
 Settings → Containers sets the image (default `node:22-bookworm`), network access and whether to run
 as root. If no engine is running, an isolated bot's commands **fail** rather than fall back to the host.
 
