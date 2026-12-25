@@ -64,7 +64,8 @@ kernel exploit. For that, put the runtime on a dedicated VM.
 To use [pstack](https://github.com/cursor/plugins/tree/main/pstack): **Settings → Plugins → Add plugin**,
 paste `https://github.com/cursor/plugins/tree/main/pstack`, and turn it on for a teammate. Then start a
 message to that teammate with `/poteto-mode`. A link to a whole marketplace, such as `cursor/plugins`,
-lists its plugins to choose from. Installing needs `git` on the runtime.
+lists its plugins to choose from, and a link can name a branch, a tag or a full commit id. Installing needs
+`git` on the runtime.
 
 - **Skills** (`SKILL.md`) load when you write `/name` or `/plugin:name`. The teammate can also load a
   plugin's skills itself; skills marked `disable-model-invocation` are not listed in its prompt. Nearly
@@ -82,7 +83,8 @@ lists its plugins to choose from. Installing needs `git` on the runtime.
 
 Hooks run where the teammate's shell does: in its container, or on the runtime's computer, as you, for a
 teammate set to Host. A hook can block a call or a message, ask you about a call, change a call's input or
-send the teammate on with more work. It cannot skip an approval. Hooks stay on when you update a plugin.
+send the teammate on with more work. It cannot skip an approval. In a group, a message that one teammate's
+hook blocks reaches none of them. Hooks stay on when you update a plugin.
 Crew tells you when the update changed their commands, but not when it changed a script they call.
 
 Many hooks need programs such as `jq` or `bun` on that computer, and Settings shows the last failure. On

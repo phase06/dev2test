@@ -107,21 +107,27 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       on Windows (with a small stand-in for `jq`).
 - [x] A plugin's MCP servers (stdio and Streamable HTTP), a copy per teammate, off by default. The real playwright
       (stdio) and Vonage (HTTP) plugins, against the scripted provider on Windows.
+- [x] In a group, a message that any member's hook blocks reaches nobody. GitHub links to a commit or a branch
+      with slashes. A source URL that holds a password is encrypted in `plugins.json` like the API keys are.
 - [ ] Servers that need a sign-in (OAuth) do not work; 51 of 60 sampled from Cursor's marketplace do need it
       (2026-12-25), and so does context7 at the URL that Claude Code's plugin for it uses.
-- [ ] Hooks and MCP servers on macOS are untested. CI runs them on Linux, on the host and in a container.
+- [ ] Hooks and MCP servers on macOS: the CI job for it (and for Windows) has not run yet.
 - [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
-- [ ] A container teammate's shell can read plugins it doesn't have on; a host teammate's shell can
-      change installed plugin files, including a hook or MCP server that later runs for another teammate.
-- [ ] In a group, a teammate without a plugin still sees a message that the plugin's hook blocks for another.
-- [ ] A subagent may use any model on any configured provider (spending limits still apply, and a model
-      without a price is refused when a limit is set).
-- [ ] A source URL with credentials is stored as typed in `plugins.json` (0600); the API and logs hide them.
-- [ ] GitHub tree links take a branch or tag without a slash, not a commit SHA.
-- [ ] Hooks Crew ignores: sessionEnd, afterAgentThought, Tab and workspace events, prompt-type hooks.
-- [ ] Subagents started before the background work was built can't be resumed.
-- [ ] MCP servers Crew ignores: sse and ws, `.mcpb` and `.dxt` bundles, `envFile`; and a plugin's own settings
-      (`${user_config.KEY}`).
+
+Left as they are (2026-12-25), with the reason:
+
+- A host teammate's shell can change installed plugin files, including a hook or MCP server that later runs
+  for another teammate. It runs as the user, so it could change Crew's own files as well: no check in Crew helps.
+- A container teammate's shell can read plugins it doesn't have on. Mounting only its own would rebuild the
+  container, and lose what is installed in it, at every change of plugins.
+- A subagent may use any model on any configured provider. Spending limits still apply, and a model without a
+  price is refused when a limit is set.
+- Hooks Crew ignores: sessionEnd, afterAgentThought, Tab and workspace events, prompt-type hooks. No
+  hooks.json in Cursor's or Anthropic's official marketplace uses them. PermissionRequest, UserPromptExpansion
+  and StopFailure are ignored too; Anthropic's has one use of each.
+- MCP servers Crew ignores: sse, ws, `.mcpb` and `.dxt` bundles, `envFile`, and a plugin's own settings
+  (`${user_config.KEY}`). No plugin in those two marketplaces uses them either.
+- Subagents started before the background work was built can't be resumed.
 
 ## Tests on Windows
 
