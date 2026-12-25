@@ -1614,3 +1614,77 @@ test('a hook that refuses a call the user already approved is shown as the one t
   const [part] = tools(await lastBot(t));
   assert.deepEqual([part.status, part.decision, /NOT-NOW/.test(part.hook)], ['denied', undefined, true]);
 });
+
+// ---------- MCP servers ----------
+
+const FAKE = path.join(import.meta.dirname, 'fake-mcp.mjs');
+/** Options for test/fake-mcp.mjs as a file, and what a server that was given them wrote to its log. */
+function fake(name, options) {
+  const [file, log] = [path.join(tmp, `${name}.json`), path.join(tmp, `${name}.log`)];
+  write(tmp, { [`${name}.json`]: { ...options, log } });
+  const logged = (event) => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []).filter((e) => !event || e.event === event);
+  return { file, logged };
+}
+/** Run `fn` with these connectors in Settings: { name: options }. */
+async function withConnectors(all, fn) {
+  const fakes = all.map(([name, options], i) => ({ name, ...fake(`connector-${i}`, options) }));
+  await api('PUT', '/api/config', { mcpServers: fakes.map(({ name, file }) => ({ name, command: `node "${FAKE}" "${file}"`, enabled: true })) });
+  try {
+    await fn(fakes);
+  } finally {
+    await api('PUT', '/api/config', { mcpServers: [] });
+    for (const f of fakes) fs.rmSync(path.join(tmp, path.basename(f.file, '.json') + '.log'), { force: true });
+  }
+}
+
+test("a server's own requests do not settle a call that has the same id", async () => {
+  await withConnectors([['s', { tools: ['clash'] }]], async () => {
+    const [part] = tools(await say(await dm(await newBot()), play(one('mcp__s__clash', {}), 'ok')));
+    assert.deepEqual([part.status, part.result], ['done', '[{},-32601]']);
+  });
+});
+
+test('tools of every page are there, under names that are unique, stable and short enough', async () => {
+  const long = 'a_tool_with_a_name_that_goes_on_and_on_and_on_and_on_until_it_is_too_long_';
+  const list = ['one', 'two', 'three', 'dot.dot', 'dot_dot', `${long}1`, `${long}2`];
+  await withConnectors([['s', { tools: list, page: 2 }], ['s', { tools: ['one'] }]], async () => {
+    const offered = async (t, message) => (await say(t, message), toolNames(mock.requests.at(-1)).filter((x) => x.startsWith('mcp__')));
+    const bot = await newBot({ guard: false });
+    const seen = await offered(await dm(bot), 'hi');
+    assert.equal(seen.length, 8);
+    assert.equal(new Set(seen).size, 8);
+    assert.ok(seen.every((x) => /^[\w-]{1,64}$/.test(x)), seen.join());
+    assert.deepEqual(seen.slice(0, 4), ['mcp__s__one', 'mcp__s__two', 'mcp__s__three', 'mcp__s__dot_dot']);
+    assert.deepEqual(await offered(await dm(bot), 'hi again'), seen);
+    const called = tools(await say(await dm(bot), play(seen.map((x) => [x, {}]), 'ok'))).map((p) => p.result);
+    assert.deepEqual(called, [...list, 'one'].map((x) => `this is ${x}`), 'each name reaches its own tool');
+  });
+});
+
+test('Stop ends a call that hangs at once, and tells the server', async () => {
+  await withConnectors([['s', { tools: ['hang'] }]], async ([server]) => {
+    const t = await dm(await newBot());
+    await send(t, play(one('mcp__s__hang', {}), 'never'));
+    await until(() => server.logged('tools/call').length, 'the call');
+    const from = Date.now();
+    await api('POST', `/api/threads/${t}/stop`);
+    await until(async () => (await api('GET', '/api/status')).threads.length === 0, 'the run to end', 3000);
+    assert.ok(Date.now() - from < 3000);
+    assert.equal((await lastBot(t)).status, 'stopped');
+    const cancelled = await until(() => server.logged('notifications/cancelled')[0], 'the cancellation');
+    assert.equal(typeof cancelled.params.requestId, 'number');
+  });
+});
+
+test('a server cannot flood Crew or the prompt', async () => {
+  const many = Array.from({ length: 300 }, (_, i) => `t${i}`);
+  await withConnectors([['big', { tools: ['huge', ...many], describe: 'd'.repeat(50000) }]], async () => {
+    const [part] = tools(await say(await dm(await newBot()), play(one('mcp__big__huge', {}), 'ok')));
+    assert.equal(part.status, 'error');
+    assert.match(part.result, /more than 20 MB/);
+    const sent = mock.requests.at(-1).tools.filter((x) => x.function.name.startsWith('mcp__'));
+    assert.ok(sent.length > 10 && sent.length <= 200, `${sent.length} tools`);
+    assert.ok(JSON.stringify(sent).length < 250000, 'the definitions are cut to a size a model can take');
+    assert.match((await api('GET', '/api/info')).mcp[0].error, /more than 20 MB/);
+  });
+});

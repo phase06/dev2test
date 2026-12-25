@@ -103,7 +103,7 @@ on('GET', '/api/info', async (): Promise<RuntimeInfo> => (await detectEngine(), 
   platform: `${os.platform()} ${os.arch()}`,
   hostname: os.hostname(),
   home: HOME,
-  mcp: mcpClients().map((c) => ({ name: c.cfg.name, status: c.status, tools: c.tools.length, error: c.error })),
+  mcp: mcpClients().map(({ name, client }) => ({ name, status: client.status, tools: client.tools.length, error: client.error })),
   sandbox: sandboxInfo(),
 }));
 on('GET', '/api/status', () => snapshot());
