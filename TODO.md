@@ -90,9 +90,12 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 - [x] web_fetch and the browser refuse `file:` for everyone and, for container teammates, this machine
       and private networks (checked at connect time, across redirects and every browser request).
 - [ ] A process planted in one conversation watches the same teammate's later conversations (the
-      container lives until the runtime stops). Option: restart the container at the start of each
-      conversation (~0.2 s), at the cost of background processes such as dev servers.
-- [ ] A clean shutdown leaves stopped containers; a crash leaves them running (unverified).
+      container lives until the runtime stops, and past a crash: see below). Option: restart the container
+      at the start of each conversation (~0.2 s), at the cost of background processes such as dev servers.
+- [ ] A clean shutdown leaves stopped containers (`docker stop`, by design: they restart on demand). A crash
+      leaves them running, and the restarted runtime reuses them: a `sleep` started before a `kill -9` of the
+      runtime was still there for a new conversation after the restart (checked 2026-12-25). Option: stop
+      this runtime's leftover containers at start, as shutdown does.
 - [ ] Container teammates still reach services the host exposes on 0.0.0.0 via the gateway (needs
       firewall rules).
 - [ ] ~30 network-on container teammates per Docker host exhaust Docker's default address pools.
