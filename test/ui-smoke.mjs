@@ -378,7 +378,7 @@ try {
 
   // A teammate on the runtime that isn't on screen waits for approval: a notification leads there, and goes once answered.
   const notes = () => page.evaluate(() => window.__notes.map(({ title, body, closed }) => ({ title, body, closed })));
-  const localApi = (method, p, body) => fetch(local.url + p, { method, headers: { authorization: `Bearer ${local.token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }).then((r) => r.json());
+  const localApi = (method, p, body, token = local.token) => fetch(local.url + p, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }).then((r) => r.json());
   const chat = await localApi('POST', '/api/threads', { members: [adaId] });
   const askAda = () => localApi('POST', `/api/threads/${chat.id}/messages`, { text: 'run the build' });
   const noteCount = (n) => page.waitForFunction((n) => window.__notes.length === n, n);
@@ -468,10 +468,20 @@ try {
   await page.getByText('token.rotate').first().waitFor();
 
   // The runtime restarts under an open window, which finds it again and shows the run going on.
+  // What happens in a conversation while its messages are still loading must show too, so they come late here.
+  const messagesUrl = /\/api\/threads\/\w+\/messages$/;
+  await page.route(messagesUrl, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    for (const end = Date.now() + 10000; Date.now() < end && !(await localApi('GET', '/api/status', undefined, homeToken)).approvals.length; ) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 200)); // the window has had its events by now
+    await route.fulfill({ response });
+  });
   await page.getByRole('button', { name: 'Team', exact: true }).click();
   await page.locator('.card').filter({ hasText: 'Ada' }).getByRole('button', { name: 'Message', exact: true }).click();
   await send('do [[["write_file",{"path":"before.txt","content":"x"}]],{"gate":"restarted","text":"Picked up where I was."}]');
   await page.getByRole('button', { name: 'Approve' }).click();
+  await page.unroute(messagesUrl);
   await page.locator('.msg.bot .tool.done').getByText('before.txt').waitFor();
   await page.waitForTimeout(400); // the next step has begun
   const gone = new Promise((r) => local.child.on('exit', r));
