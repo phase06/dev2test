@@ -5,16 +5,15 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Agent } from 'undici';
 import type { Bot, Effort, Provider, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
 import { childEnv, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
-import { mcpClients } from './mcp';
+import { cleanName, mcpClients, toolName, type McpClient } from './mcp';
 import { agentsFor, hasPlugins, loadSkill, pluginFile } from './plugins';
+import { pluginServers } from './servers';
 import { bareModel } from './pricing';
-import { usingEnvProxy } from './proxy';
-import { Blocked, checkDestination, privateRefusal, publicLookup, publicOnly, startPublicProxy, webUrl } from './reach';
+import { Blocked, checkDestination, dispatcherFor, privateRefusal, publicOnly, startPublicProxy, webUrl } from './reach';
 
 export interface ToolCtx {
   bot: Bot;
@@ -34,8 +33,8 @@ export interface Tool {
   risky?: boolean;
   /** Output comes from outside (web, browser, connectors) and may carry injected instructions. Decided per call when a function. */
   untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
-  /** The connector it belongs to, and its name there. */
-  mcp?: { server: string; tool: string };
+  /** The connector or plugin server it belongs to, and its name there. */
+  mcp?: { server: string; tool: string; plugin?: string };
   run: (args: any, ctx: ToolCtx, started: (threadId: string) => void) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
@@ -334,9 +333,6 @@ const saveRoutine: Tool = {
   },
 };
 
-/** Connections for container teammates' web_fetch: a name is checked on the addresses actually dialled. */
-const publicAgent = new Agent({ connect: { lookup: publicLookup } });
-
 const webFetch: Tool = {
   untrusted: true,
   def: {
@@ -346,12 +342,10 @@ const webFetch: Tool = {
   },
   run: async (a, ctx) => {
     const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(30000)]);
-    // Behind an env proxy the proxy resolves and connects, so a name could still be rebound after checkDestination.
-    const dispatcher = publicOnly(ctx.bot) && !usingEnvProxy ? publicAgent : undefined;
     let url = await checkDestination(String(a.url), ctx.bot);
     // Redirects are followed here, so each hop is checked like the first URL.
     for (let hops = 0; ; hops++) {
-      const r = await fetch(url, { signal, headers: { 'user-agent': 'Mozilla/5.0 (compatible; CrewBot/0.1)' }, redirect: 'manual', dispatcher } as RequestInit).catch((e) => {
+      const r = await fetch(url, { signal, headers: { 'user-agent': 'Mozilla/5.0 (compatible; CrewBot/0.1)' }, redirect: 'manual', dispatcher: dispatcherFor(ctx.bot) } as RequestInit).catch((e) => {
         throw e?.cause instanceof Blocked ? privateRefusal(url.href) : e;
       });
       const location = r.status >= 300 && r.status < 400 && r.headers.get('location');
@@ -512,6 +506,29 @@ Models: ${modelNames(bot)}. An effort can be added, e.g. "${bot.model}-high".`,
   run: (a, ctx, started) => ctx.subagent(a, started),
 });
 
+/** The tools of the connectors in Settings, then of the teammate's plugins. */
+function mcpTools(bot: Bot): Tool[] {
+  const servers = new Set<string>();
+  const taken = new Set<string>();
+  const all: { name: string; plugin?: string; client?: McpClient }[] = [...mcpClients(), ...pluginServers(bot)];
+  return all.flatMap(({ name: server, plugin, client }) => {
+    const plain = !servers.has(cleanName(server));
+    servers.add(cleanName(server));
+    if (client?.status !== 'ready') return [];
+    return client.tools.map((mt): Tool => ({
+      risky: true,
+      untrusted: true,
+      mcp: { server, tool: mt.name, ...(plugin ? { plugin } : {}) },
+      def: { name: toolName(taken, plain, server, mt.name, plugin), description: mt.description, parameters: mt.inputSchema ?? obj({}) },
+      run: async (args, ctx): Promise<ToolOutput> => {
+        const r = await client.call(mt.name, args, ctx.signal);
+        const images = await saveImages(ctx.ws, 'mcp-images', r.images);
+        return { text: clip(r.text) + (images.length ? `\n[images saved: ${images.join(', ')}]` : ''), images };
+      },
+    }));
+  });
+}
+
 export function toolsFor(bot: Bot, depth: number): Tool[] {
   const t: Tool[] = [remember, saveRoutine];
   if (hasPlugins(bot)) {
@@ -525,24 +542,6 @@ export function toolsFor(bot: Bot, depth: number): Tool[] {
   if (bot.tools.browser) t.push(browser);
   // Only top-level runs may delegate, which rules out delegation cycles.
   if (bot.tools.team && depth === 0 && db.bots.length > 1) t.push(askTeammate);
-  if (bot.tools.mcp)
-    for (const c of mcpClients())
-      if (c.status === 'ready')
-        for (const mt of c.tools)
-          t.push({
-            risky: true,
-            untrusted: true,
-            mcp: { server: c.cfg.name, tool: mt.name },
-            def: {
-              name: `mcp__${c.cfg.name}__${mt.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
-              description: mt.description || mt.name,
-              parameters: mt.inputSchema || obj({}),
-            },
-            run: async (args, ctx): Promise<ToolOutput> => {
-              const r = await c.call(mt.name, args);
-              const images = await saveImages(ctx.ws, 'mcp-images', r.images);
-              return { text: clip(r.text) + (images.length ? `\n[images saved: ${images.join(', ')}]` : ''), images };
-            },
-          });
+  if (bot.tools.mcp) t.push(...mcpTools(bot));
   return bot.policy === 'readonly' ? t.filter((x) => !x.risky) : t;
 }

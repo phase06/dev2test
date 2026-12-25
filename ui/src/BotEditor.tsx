@@ -9,7 +9,7 @@ const TOOL_INFO: [keyof Bot['tools'], string, string][] = [
   ['files', 'Files', 'Read and write files in its workspace'],
   ['web', 'Web fetch', 'Download and read web pages'],
   ['browser', 'Browser', 'Drive a headless browser (needs Playwright on the host)'],
-  ['mcp', 'Connectors', 'Use the MCP servers configured in Settings'],
+  ['mcp', 'Connectors', 'Use the MCP servers in Settings and those of its plugins'],
   ['team', 'Delegation', 'Ask other teammates for help'],
   ['teamMemory', 'Team memory writer', 'Trusted to add notes to the shared team memory'],
 ];

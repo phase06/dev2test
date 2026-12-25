@@ -50,10 +50,10 @@ export function openKey(v: string | undefined, label: string): string | undefine
 /** The runtime's environment for programs it starts (shells, connectors), without the master key or
  * any variable a provider key references: those programs may run injected commands. */
 export function scrubbedEnv(apiKeys: (string | undefined)[]): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  delete env.CREW_SECRET_KEY;
-  for (const k of apiKeys) if (isEnvRef(k)) delete env[k!.slice(4)];
-  return env;
+  // On Windows a reference finds its variable whatever the case of either.
+  const same = (name: string) => (process.platform === 'win32' ? name.toUpperCase() : name);
+  const secret = new Set(['CREW_SECRET_KEY', ...apiKeys.filter(isEnvRef).map((k) => k!.slice(4))].map(same));
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !secret.has(same(name))));
 }
 
 /** The key to send to the provider: resolves `env:NAME` references. */

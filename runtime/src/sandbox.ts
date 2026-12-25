@@ -69,6 +69,9 @@ function serial<T>(botId: string, step: (box: Box) => Promise<T>): Promise<T> {
   return p;
 }
 
+/** The home folder in a container. */
+export const containerHome = () => (!db.config.sandbox.asRoot && process.getuid ? '/tmp' : '/root');
+
 /**
  * Make sure the bot's container exists, matches the current settings and is running.
  * When the settings changed while commands still run in it, it is kept until it is idle: commands
@@ -116,7 +119,7 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
     '-v', `${ws}:/workspace`, '-v', plugins, '-w', '/workspace', '--network', network,
     '--security-opt', 'no-new-privileges', '--pids-limit', '1024',
   ];
-  if (!cfg.asRoot && process.getuid) args.push('--user', `${process.getuid()}:${process.getgid!()}`, '-e', 'HOME=/tmp');
+  if (!cfg.asRoot && process.getuid) args.push('--user', `${process.getuid()}:${process.getgid!()}`, '-e', `HOME=${containerHome()}`);
   args.push(cfg.image, 'sleep', 'infinity');
   const r = await eng(args, 15 * 60000); // the first run may pull the image
   if (!r.ok) throw new Error(`Could not create ${bot.name}'s container from image "${cfg.image}": ${r.out.slice(-600)}`);
@@ -127,22 +130,22 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
  * Start a command inside the bot's container. `setsid -w` runs it in its own process group and
  * passes its exit code through; the group id and the waiting setsid's pid go to a pid file so
  * `kill()` can stop everything it spawned. Killing the local `exec` client alone would leave it
- * running inside the container. With `hook`, it gets a stdin, and a working directory and environment
- * of its own.
+ * running inside the container. With `own`, it gets a stdin, and a working directory and environment
+ * of its own; a `lasting` one does not hold up a rebuild.
  */
-export async function execInContainer(bot: Bot, command: string, hook?: { cwd: string; env: Record<string, string> }): Promise<{ child: ChildProcess; kill: () => void }> {
+export async function execInContainer(bot: Bot, command: string, own?: { cwd: string; env: Record<string, string>; lasting: boolean }): Promise<{ child: ChildProcess; kill: () => void }> {
   const { name, box } = await serial(bot.id, async (box) => {
     const name = await prepare(bot, box);
-    box.running++;
+    if (!own?.lasting) box.running++;
     return { name, box };
   });
   const rid = crypto.randomBytes(5).toString('hex');
   const child = spawn(
     engine!,
-    ['exec', ...(hook ? ['-i'] : []), '-w', hook?.cwd ?? '/workspace', ...Object.entries({ CREW_BOT: bot.name, ...hook?.env }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), name, 'setsid', '-w', 'bash', '-c', 'echo "$$ $PPID" > /tmp/crew-$0.pid; exec bash -lc "$1"', rid, command],
-    { stdio: [hook ? 'pipe' : 'ignore', 'pipe', 'pipe'] },
+    ['exec', ...(own ? ['-i'] : []), '-w', own?.cwd ?? '/workspace', ...Object.entries({ CREW_BOT: bot.name, ...own?.env }).flatMap(([k, v]) => ['-e', `${k}=${v}`]), name, 'setsid', '-w', 'bash', '-c', 'echo "$$ $PPID" > /tmp/crew-$0.pid; exec bash -lc "$1"', rid, command],
+    { stdio: [own ? 'pipe' : 'ignore', 'pipe', 'pipe'] },
   );
-  let done = false;
+  let done = !!own?.lasting;
   const release = () => {
     if (!done) box.running--;
     done = true;

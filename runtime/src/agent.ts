@@ -7,6 +7,7 @@ import { chat, ProviderError, type ChatMsg, type ChatResult, type ImageInput, ty
 import { db, dropMessages, emit, mayQuoteOutside, messages, newId, outsideReport, safePath, save, teamMemory, wsDir } from './store';
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
+import { startServers } from './servers';
 import { afterTool, beforeTool, dropTranscripts, fire, type Verdict } from './hooks';
 import { charge, chargeUnmetered, overLimit, priceFor } from './pricing';
 import { record, type RunRecord } from './history';
@@ -849,6 +850,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const skills = attachedSkills(bot, thread, live.slice(0, live.indexOf(msg)), called);
     const extend = (more: Map<string, string>) => more.forEach((text, id) => skills.set(id, (skills.get(id) ?? '') + text));
     extend(extra);
+    await startServers(bot, abort.signal);
     const sys = systemPrompt(bot, thread, sub?.agent); // frozen for the whole run, so every step hits the cache
     const tools = toolsFor(bot, depth);
     const defs = tools.map((t) => t.def);

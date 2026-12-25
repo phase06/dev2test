@@ -34,7 +34,7 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Images | `read_file` on a PNG/JPEG/GIF/WebP, browser screenshots and MCP image results are shown to the model during the run that produced them. Models that reject images get the request retried without them, and are remembered. |
 | Claude 5 models | Thinking blocks are kept and replayed exactly as received (the API requires this in tool loops), with `drop_block` so blocks invalidated by Crew's own history edits are dropped rather than failing the request. Opus 5.5's short notes between tool calls show in the chat. Each teammate has an **effort** setting (Opus 5.5 defaults to medium). Requests Claude declines are shown as declined, and on the Claude API are retried on a fallback model (toggle per provider). Beta features a model or gateway rejects are switched off for that model automatically. |
 | Isolation | Per bot: **Own container** (Docker or Podman; only that bot's workspace is mounted, plus the installed plugins read-only) or **Host**. New bots default to a container when an engine is running. |
-| Connectors | Stdio MCP servers configured per runtime. |
+| Connectors | Stdio MCP servers configured per runtime, and the MCP servers (stdio or HTTP) of a teammate's plugins. |
 | Controls | Ask-first / Autonomous / Read-only per bot, inline approvals, Stop. |
 | Prompt-injection defence | Output from web fetch, the browser and MCP connectors reaches the model wrapped as `<untrusted>` data, with a standing rule never to follow instructions in it. So does the output of shell commands that download: `curl`, `wget`, `git clone`/`fetch`/`pull`, `gh`, `ssh`, `scp`, `rsync`, `nc`, HTTPie, PowerShell's `Invoke-WebRequest`, and inline fetches such as Python `urlopen` or `requests.get` and Node `fetch(` (a container with the network off is exempt). Once a conversation contains such content, commands, file changes, connector calls, memory writes, routines and delegation need approval even for autonomous teammates ("Allow for this conversation" or a per-teammate setting turns it off). Conversation summaries keep that content marked as outside data, and the approvals stay on after summarising. Not covered: downloads by other means, such as a script file that fetches when run, and a downloaded file read in a different conversation. |
 | History | Every run (who, where, what started it, outcome, each tool call and approval decision, cost) and every settings change (which fields; old and new values only for autonomy, isolation, limits, model and similar, never API keys or instructions) go to append-only monthly files in `history/`. The History page reads them and exports a month. Tool calls keep their first 300 characters of arguments, which can include sensitive data, so Settings → History can limit how many months are kept (`historyMonths`; 1 keeps only the current month). Older month files are deleted at startup, when the setting changes, and when a new month begins, and each deletion is logged as a `history.prune` change. Unset keeps everything. |
@@ -47,14 +47,15 @@ Each isolated bot gets one long-lived container named `crew-<bot id>` with its w
 Settings → Containers sets the image (default `node:22-bookworm`), network access and whether to run
 as root. If no engine is running, an isolated bot's commands **fail** rather than fall back to the host.
 
-What the container does *not* cover: file tools, web fetch, the browser tool and MCP servers still run
-in the runtime process on the host. File tools are confined to the workspace (symlinks included). Web
+What the container does *not* cover: file tools, web fetch, the browser tool and the MCP servers from
+Settings still run on the host. A plugin's MCP server runs in the container when it is a command; one at a
+URL is called from the host, under the same address rules as web fetch. File tools are confined to the workspace (symlinks included). Web
 fetch and the browser refuse `file:` and other non-web URLs for every bot (`read_file` reads workspace
 files). For an isolated bot they also refuse anything that is or resolves to this machine or a private
 network: 127/8, 0/8, 10/8, 172.16/12, 192.168/16, 169.254/16 (cloud metadata), 100.64/10, `::1`, `::`,
 fc00::/7, fe80::/10 and their IPv4-mapped forms. That holds on every redirect and, in the browser, for
 every request a page makes. Host bots keep localhost and private access, e.g. to preview their own dev
-server. A bot with "Connectors" enabled can do whatever those MCP servers allow. Containers share the host
+server. A bot with "Connectors" enabled can do whatever its MCP servers allow. Containers share the host
 kernel — this is strong separation between bots and from your files, not a defence against a
 kernel exploit. For that, put the runtime on a dedicated VM.
 
@@ -63,7 +64,8 @@ kernel exploit. For that, put the runtime on a dedicated VM.
 To use [pstack](https://github.com/cursor/plugins/tree/main/pstack): **Settings → Plugins → Add plugin**,
 paste `https://github.com/cursor/plugins/tree/main/pstack`, and turn it on for a teammate. Then start a
 message to that teammate with `/poteto-mode`. A link to a whole marketplace, such as `cursor/plugins`,
-lists its plugins to choose from. Installing needs `git` on the runtime.
+lists its plugins to choose from, and a link can name a branch, a tag or a full commit id. Installing needs
+`git` on the runtime.
 
 - **Skills** (`SKILL.md`) load when you write `/name` or `/plugin:name`. The teammate can also load a
   plugin's skills itself; skills marked `disable-model-invocation` are not listed in its prompt. Nearly
@@ -81,7 +83,8 @@ lists its plugins to choose from. Installing needs `git` on the runtime.
 
 Hooks run where the teammate's shell does: in its container, or on the runtime's computer, as you, for a
 teammate set to Host. A hook can block a call or a message, ask you about a call, change a call's input or
-send the teammate on with more work. It cannot skip an approval. Hooks stay on when you update a plugin.
+send the teammate on with more work. It cannot skip an approval. In a group, a message that one teammate's
+hook blocks reaches none of them. Hooks stay on when you update a plugin.
 Crew tells you when the update changed their commands, but not when it changed a script they call.
 
 Many hooks need programs such as `jq` or `bun` on that computer, and Settings shows the last failure. On
@@ -89,8 +92,25 @@ Windows they run in the bash that comes with Git. While a teammate has hooks on,
 conversations to `.cursor/transcripts/` in its workspace, without tool results or replies that may quote a
 web page.
 
-Installing a plugin runs none of its code, and Crew never runs a plugin's MCP servers. Settings lists what
-was left out. A plugin's text still steers the teammate that uses it, so install only ones you trust.
+- **MCP servers** of a plugin (`.mcp.json`, `mcp.json` or its manifest) give its teammates more tools. They
+  are off until you turn them on for that plugin, in **Settings → Plugins → MCP servers**, which lists every
+  command and URL first.
+
+Each teammate that uses the plugin and has "Connectors" on gets its own copy of these servers, started when
+it first needs them. A command runs where the teammate's shell does, in its workspace. A URL gets whatever
+the teammate sends it. Their tools need approval like those of connectors, a read-only teammate gets none,
+and what they return counts as outside content.
+
+A server's settings can name environment variables of the runtime, such as `${GITHUB_TOKEN}`; the ones that
+hold Crew's provider keys count as not set. A run waits up to 30 seconds for a server that is starting, and
+goes on without it. Settings shows why a server failed, and Crew tries it again in a run a minute or more
+later. Like hooks, servers stay on when you update a plugin, and Crew tells you when their list changed.
+
+Servers that want you to sign in (OAuth) do not work yet, and most of those in Cursor's marketplace do. On
+Windows a command needs Git, whose bash starts it.
+
+Installing a plugin runs none of its code. Settings lists what Crew left out. A plugin's text still steers
+the teammate that uses it, so install only ones you trust.
 
 ## Run it
 
@@ -160,7 +180,7 @@ What protects a runtime:
   the runtime's environment (a systemd `EnvironmentFile`, a container secret) so it is never written
   to disk. The desktop app encrypts keys in `config.json` with a key held in the OS keychain; on Linux
   this needs a real keyring (libsecret/kwallet), otherwise keys stay in plain text, file mode 0600.
-  Shell commands and MCP connectors the runtime starts get its environment without the master key
+  Shell commands, hooks and MCP servers the runtime starts get its environment without the master key
   (`CREW_SECRET_KEY`) or any variable an `env:` key names. A host-mode teammate's shell can still
   read `config.json` and anything else the user can; only an own container keeps it out.
 
@@ -183,7 +203,7 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   Use "Ask first", or prefer a container or VM.
 - **Single user.** One access token per runtime, which can be rotated; no accounts or roles.
 - **Plugins:** a container teammate's shell can read every installed plugin, not only the ones it has on,
-  and a host teammate's shell can change their files. Such a teammate could change a hook
+  and a host teammate's shell can change their files. Such a teammate could change a hook or an MCP server
   that later runs for another one. Scripts inside a plugin need the tools they were written for: pstack's
   bash scripts won't run for a host teammate on Windows.
 - **Team memory is per runtime** and not synced between your laptop and a VM.

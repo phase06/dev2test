@@ -1,16 +1,16 @@
 // Plugin hooks: a plugin's own commands, run at points of a teammate's work, in Cursor's and Claude Code's
 // formats. Only this file knows those formats: callers pass Crew's values to `fire` and act on the Verdict.
 // Hooks run where the teammate's shell does, and only once the user let that plugin's hooks run.
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Bot, Message, Thread } from './types';
-import { HOME, childEnv, db, emit, mayQuoteOutside, messages, newId, safePath, wsDir } from './store';
-import { execInContainer } from './sandbox';
-import { PLUGINS_DIR, asSeen, hooksFor, pluginFile } from './plugins';
+import { HOME, db, emit, mayQuoteOutside, messages, newId, safePath, wsDir } from './store';
+import { launch, place, pluginEnv, type Place, type Proc } from './launch';
+import { cleanName } from './mcp';
+import { PLUGINS_DIR, hooksFor, pluginFile } from './plugins';
 
 /** The version of Cursor whose hooks documentation this follows, for scripts that check it. */
 const CURSOR_VERSION = '1.7.2';
@@ -65,7 +65,7 @@ export interface ToolCall {
   id: string;
   name: string;
   args: any;
-  mcp?: { server: string; tool: string };
+  mcp?: { server: string; tool: string; plugin?: string };
 }
 interface Subagent {
   id: string;
@@ -127,32 +127,14 @@ const TOOLS: Record<string, ToolNames | undefined> = {
 /** A tool's names in a format: its own first, then others a plain matcher may use. */
 const toolNames = (c: ToolCall, style: Style) => {
   const cursor = c.mcp ? `MCP:${c.mcp.tool}` : (TOOLS[c.name]?.cursor ?? c.name);
-  return style === 'cursor' ? [cursor] : [...(TOOLS[c.name]?.claude ?? [c.name]), cursor];
+  const claude = c.mcp?.plugin ? [cleanName(`mcp__plugin_${c.mcp.plugin}_${c.mcp.server}__${c.mcp.tool}`), c.name] : (TOOLS[c.name]?.claude ?? [c.name]);
+  return style === 'cursor' ? [cursor] : [...claude, cursor];
 };
 const agentNames = (type: string | undefined, style: Style) => {
   if (!type) return style === 'cursor' ? ['generalPurpose'] : ['general-purpose', 'generalPurpose'];
   const bare = type.replace(/^.*:/, '');
   return style === 'cursor' ? [bare] : [type, bare];
 };
-
-/** Paths as the teammate's own computer has them, with "/". */
-function place(bot: Bot) {
-  const container = bot.isolation === 'container';
-  const lib = container ? path.posix : path;
-  const slash = (p: string) => (container ? p : p.split(path.sep).join('/'));
-  const ws = container ? '/workspace' : slash(wsDir(bot.id));
-  return {
-    ws,
-    plugin: (name: string) => slash(asSeen(bot, name)),
-    full: (p: unknown) => slash(lib.resolve(ws, String(p))),
-    /** Back to a path the file tools take: relative when it is in the workspace. */
-    short: (p: unknown) => {
-      const rel = lib.relative(ws, lib.resolve(ws, String(p)));
-      return rel === '..' || rel.startsWith(`..${lib.sep}`) || lib.isAbsolute(rel) ? String(p) : slash(rel) || '.';
-    },
-  };
-}
-type Place = ReturnType<typeof place>;
 
 function toolInput(c: ToolCall, at: Place, style: Style): any {
   if (c.mcp) return c.args;
@@ -439,52 +421,9 @@ interface Ran {
   /** Why it did not run to its end. */
   failure?: string;
 }
-interface Proc {
-  child: ChildProcess;
-  /** End its whole process tree. `out` is what it has printed so far. */
-  kill: (out: string) => void;
-  /** Its first line of output is its process group, not the hook's. */
-  group?: boolean;
-}
-
-let bashP: Promise<string | undefined> | undefined;
-/** The bash that comes with Git for Windows. The one on the PATH can be WSL's, which has other paths and programs. */
-const gitBash = () =>
-  (bashP ??= new Promise((resolve) =>
-    execFile('git', ['--exec-path'], { windowsHide: true, env: childEnv() }, (err, out) => {
-      let found: string | undefined;
-      if (!err) for (let d = path.resolve(out.trim()); !found && d !== path.dirname(d); d = path.dirname(d)) if (fs.existsSync(path.join(d, 'bin', 'bash.exe'))) found = path.join(d, 'bin', 'bash.exe');
-      resolve(found);
-    }),
-  ));
-
-const POWERSHELL_FILE = /^("[^"]+|'[^']+|[^\s"']+)\.(ps1|bat|cmd)(?=["'\s]|$)/i;
-
-async function start(hook: Hook, bot: Bot, cwd: string, env: Record<string, string>): Promise<Proc> {
-  // stop hooks run in the workspace, yet "./hooks/x.sh" means the plugin's file.
-  const command = hook.command.replace(/^\.\/([\w.@+/-]+)/, (all, rel) => (fs.existsSync(path.join(PLUGINS_DIR, hook.plugin, rel)) ? `"\${CURSOR_PLUGIN_ROOT}/${rel}"` : all));
-  if (bot.isolation === 'container') return execInContainer(bot, command, { cwd, env });
-  const opts = { cwd, env: { ...childEnv(), ...env }, windowsHide: true };
-  if (process.platform !== 'win32') {
-    const child = spawn('bash', ['-lc', command], { ...opts, detached: true });
-    return { child, kill: () => process.kill(-child.pid!, 'SIGKILL') };
-  }
-  const bash = POWERSHELL_FILE.test(command) ? undefined : await gitBash();
-  if (bash) {
-    const child = spawn(bash, ['-c', 'echo $$; eval "$1"', 'bash', command], opts);
-    // Windows loses track of which program bash started: its process group has them all.
-    const kill = (out: string) => {
-      const group = /^\d+/.exec(out)?.[0] ?? 'none';
-      const script = `w="/PID ${child.pid}"; for p in /proc/[0-9]*; do [ "$(<$p/pgid)" = "${group}" ] && w="$w /PID $(<$p/winpid)"; done; taskkill /F /T $w`;
-      execFile(bash, ['-c', script], { windowsHide: true, env: { ...childEnv(), MSYS_NO_PATHCONV: '1' } }, () => {});
-    };
-    return { child, kill, group: true };
-  }
-  const names = new RegExp(`\\$\\{(${Object.keys(env).join('|')})\\}`, 'g');
-  const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $input | & ${command.replace(names, '${env:$1}')}; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1`;
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], opts);
-  return { child, kill: () => void execFile('taskkill', ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true }, () => {}) };
-}
+/** Start a hook. stop hooks run in the workspace, yet "./hooks/x.sh" means the plugin's file. */
+const start = (hook: Hook, bot: Bot, cwd: string, env: Record<string, string>) =>
+  launch(bot, hook.command.replace(/^\.\/([\w.@+/-]+)/, (all, rel) => (fs.existsSync(path.join(PLUGINS_DIR, hook.plugin, rel)) ? `"\${CURSOR_PLUGIN_ROOT}/${rel}"` : all)), cwd, env);
 
 const stopped = () => new Error('Stopped by the user.');
 
@@ -631,12 +570,8 @@ export async function fire<E extends HookEvent>(run: HookRun, event: E, data: Ev
     const root = at.plugin(plugin);
     const env = {
       ...top.sessions?.[bot.id]?.env,
-      CURSOR_PLUGIN_ROOT: root,
-      CLAUDE_PLUGIN_ROOT: root,
-      CURSOR_PROJECT_DIR: at.ws,
-      CLAUDE_PROJECT_DIR: at.ws,
+      ...pluginEnv(bot, plugin),
       CURSOR_VERSION,
-      CREW_BOT: bot.name,
       ...(file ? { CURSOR_TRANSCRIPT_PATH: file } : {}),
     };
     const input = { ...common, ...(await spec.input(data, at)) };

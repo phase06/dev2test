@@ -122,6 +122,7 @@ else {
   app.on('window-all-closed', () => {}); // stay alive in the tray
   app.on('before-quit', () => {
     quitting = true;
-    runtime?.kill();
+    // It ends what it started and saves, then exits. On Windows kill() would leave it no time for that.
+    if (runtime?.connected) runtime.disconnect();
   });
 }

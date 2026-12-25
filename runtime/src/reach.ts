@@ -1,7 +1,8 @@
 import dns from 'node:dns';
 import http from 'node:http';
 import net from 'node:net';
-import { envProxyFor } from './proxy';
+import { Agent } from 'undici';
+import { envProxyFor, usingEnvProxy } from './proxy';
 import type { Bot } from './types';
 
 /**
@@ -71,6 +72,13 @@ export const publicLookup: net.LookupFunction = (hostname, options, callback) =>
     else callback(null, addresses[0].address, addresses[0].family);
   });
 
+const publicAgent = new Agent({ connect: { lookup: publicLookup } });
+/**
+ * What the runtime's own requests for a teammate connect through: for a container teammate, a name is checked on
+ * the addresses actually dialled. Behind an env proxy the proxy resolves and connects, so a name could still be
+ * rebound after checkDestination.
+ */
+export const dispatcherFor = (bot: Pick<Bot, 'isolation'>) => (publicOnly(bot) && !usingEnvProxy ? publicAgent : undefined);
 
 /**
  * An HTTP proxy that connects to public addresses only, for a container teammate's browser. Every
