@@ -283,6 +283,56 @@ test('a container teammate goes on after quitting and after a crash, and its old
   }
 });
 
+test('a runtime does not start on data that another one uses, by any path to it', async () => {
+  const rt = await crew();
+  const link = path.join(tmp, 'link');
+  fs.symlinkSync(rt.home, link, 'junction');
+  const start = (home, ...args) => {
+    const child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), args, { env: { ...process.env, CREW_HOME: home }, silent: true });
+    kids.add(child);
+    return child;
+  };
+  const run = (...args) => {
+    const child = start(...args);
+    const got = { out: '', messages: [] };
+    child.stdout.on('data', (d) => (got.out += d));
+    child.stderr.on('data', (d) => (got.out += d));
+    child.on('message', (m) => got.messages.push(m));
+    return new Promise((r) => child.on('close', (code) => (kids.delete(child), r({ ...got, code }))));
+  };
+  const config = () => JSON.parse(read(path.join(rt.home, 'config.json')));
+  const long = path.join(tmp, 'long'.repeat(25)); // too long for the path of a socket
+  const first = start(long, '--port', '0');
+  await new Promise((r) => first.on('message', r));
+  const [token, ...refused] = await Promise.all([run(link, '--token'), run(link, '--port', '0', '--name', 'Second'), run(long, '--port', '0')]);
+  for (const r of refused) {
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Could not start: another Crew runtime uses the data in /);
+    assert.equal(r.messages.length, 1);
+    assert.match(r.messages[0].failed, /another Crew runtime/);
+  }
+  assert.equal(token.code, 0);
+  assert.equal(token.out.trim(), config().token, 'the token can be read meanwhile');
+  assert.notEqual(config().name, 'Second');
+  await rt.api('GET', '/api/info');
+  first.disconnect();
+  await new Promise((r) => first.on('exit', r));
+  await rt.quit();
+});
+
+test('a runtime that starts while the last one is still quitting waits for it', async () => {
+  const rt = await crew();
+  const last = rt.child;
+  let ended = false;
+  last.on('exit', () => (ended = true));
+  const quit = rt.quit();
+  await rt.start();
+  assert.ok(ended);
+  await quit;
+  await rt.api('GET', '/api/info');
+  await rt.quit();
+});
+
 test('messages that waited their turn are still answered, once each', async () => {
   const rt = await crew();
   const group = await rt.chat(rt.ada, rt.rex);
