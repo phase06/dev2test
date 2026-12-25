@@ -1,5 +1,5 @@
 // Tiny stdio MCP server used by the tests. It has one tool, `add`, or those of a JSON file given as its first argument:
-// { tools: [name], page: tools per page, log: file, greet: ms before it answers initialize, broken: text for stderr, child: file }.
+// { tools: [name], page: tools per page, log: file, greet: ms before it answers initialize, broken: text for stderr, pad: more of it, child: file }.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import readline from 'node:readline';
@@ -12,6 +12,7 @@ const inputSchema = { type: 'object', properties: { a: { type: 'number' }, b: { 
 const got = []; // answers to this server's own requests
 
 log('start');
+setTimeout(() => process.exit(), 120000).unref(); // when a test failed to stop it
 if (o.child) {
   // Both keep writing to a file, so that a test can see whether they are alive.
   const beat = "const fs = require('fs'); setInterval(() => fs.writeFileSync(process.argv[1], ''), 40); setTimeout(() => process.exit(), 60000)";
@@ -19,7 +20,7 @@ if (o.child) {
   setInterval(() => fs.writeFileSync(o.child, ''), 40);
 }
 if (o.broken) {
-  console.error(`${o.broken} ${process.env.TOKEN ?? ''}`);
+  console.error(`${o.broken} ${process.env.TOKEN ?? ''} ${'z'.repeat(o.pad ?? 0)}`);
   process.exit(3);
 }
 

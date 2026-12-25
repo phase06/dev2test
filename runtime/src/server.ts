@@ -19,9 +19,10 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
 import { deleteThread, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
-import { allowHooks, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
+import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
+import { syncServers } from './servers';
 
 export const VERSION = '0.1.0';
 const UI_DIR = process.env.CREW_UI || path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui');
@@ -190,6 +191,7 @@ on('PUT', '/api/config', async ({ body }) => {
   }
   logChange('config.update', db.config.name, fields);
   if (fields.historyMonths) prune();
+  await syncServers();
   return { ok: true };
 });
 on('POST', '/api/providers/models', async ({ body }) => ({ models: await listModels(withKey(body.provider)) }));
@@ -211,16 +213,17 @@ on('POST', '/api/bots', ({ body }) => {
   changed('bots');
   return bot;
 });
-on('PUT', '/api/bots/:id', ({ params, body }) => {
+on('PUT', '/api/bots/:id', async ({ params, body }) => {
   const i = db.bots.findIndex((b) => b.id === params[0]);
   if (i < 0) throw new HttpError(404, 'Bot not found');
   const was = db.bots[i];
-  db.bots[i] = botFrom(body, was);
-  logChange('bot.update', db.bots[i].name, botFields(was, db.bots[i]));
-  if (db.bots[i].isolation !== 'container') void removeContainer(db.bots[i].id);
+  const bot = (db.bots[i] = botFrom(body, was));
+  logChange('bot.update', bot.name, botFields(was, bot));
   save('bots');
   changed('bots');
-  return db.bots[i];
+  await syncServers();
+  if (bot.isolation !== 'container') void removeContainer(bot.id);
+  return bot;
 });
 on('DELETE', '/api/bots/:id', async ({ params }) => {
   const id = params[0];
@@ -236,6 +239,7 @@ on('DELETE', '/api/bots/:id', async ({ params }) => {
   db.routines = db.routines.filter((r) => r.botId !== id);
   save('bots'), save('threads'), save('routines');
   changed('bots'), changed('threads'), changed('routines');
+  await syncServers();
   return { ok: true }; // the workspace directory is kept on disk on purpose
 });
 
@@ -293,10 +297,11 @@ on('POST', '/api/plugins/:name/update', async ({ params }) => {
   return p;
 });
 on('PUT', '/api/plugins/:name', async ({ params, body }) => {
-  const { name, hooksOn } = pluginNamed(params[0]);
-  if (typeof body.hooksOn !== 'boolean') throw new HttpError(400, 'Say whether its hooks may run: {"hooksOn": true} or false.');
-  const p = await allowHooks(name, body.hooksOn).catch(refused);
-  logChange('plugin.update', name, diff({ hooksOn: !!hooksOn }, p, ['hooksOn']));
+  const { name, hooksOn = false, serversOn = false } = pluginNamed(params[0]);
+  const given = (['hooksOn', 'serversOn'] as const).filter((k) => body[k] !== undefined);
+  if (!given.length || given.some((k) => typeof body[k] !== 'boolean')) throw new HttpError(400, 'Say whether its hooks or its MCP servers may run: {"hooksOn": true, "serversOn": false}.');
+  const p = await allowPlugin(name, Object.fromEntries(given.map((k) => [k, body[k]]))).catch(refused);
+  logChange('plugin.update', name, diff({ hooksOn, serversOn }, p, given));
   changed('plugins');
   return p;
 });

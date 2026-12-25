@@ -288,6 +288,8 @@ export interface PluginRecord {
   installedAt: number;
   /** The user let this plugin's hooks run. Off until then: hooks are the plugin's own commands. */
   hooksOn?: boolean;
+  /** The user let this plugin's MCP servers run. Off until then. */
+  serversOn?: boolean;
 }
 
 /** A skill as listed to the user. `/name` and `/plugin:name` in a message both load it. */
@@ -312,7 +314,9 @@ export interface PluginInfo extends PluginRecord {
   hooks: { event: string; command: string }[];
   /** How its last failed hook failed, since the runtime started. */
   hookError?: string;
-  /** Parts of the plugin Crew does not run, e.g. "MCP servers". */
+  /** Its MCP servers: the command or URL as the plugin wrote it, and why it does not run for a teammate that should have it. */
+  servers: { name: string; runs: string; error?: string }[];
+  /** Parts of the plugin Crew does not run, e.g. "sessionEnd hook". */
   ignored: string[];
 }
 

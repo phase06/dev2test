@@ -8,8 +8,9 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Bot, Message, Thread } from './types';
 import { HOME, db, emit, mayQuoteOutside, messages, newId, safePath, wsDir } from './store';
-import { launch, type Proc } from './launch';
-import { PLUGINS_DIR, asSeen, hooksFor, pluginFile } from './plugins';
+import { launch, place, pluginEnv, type Place, type Proc } from './launch';
+import { cleanName } from './mcp';
+import { PLUGINS_DIR, hooksFor, pluginFile } from './plugins';
 
 /** The version of Cursor whose hooks documentation this follows, for scripts that check it. */
 const CURSOR_VERSION = '1.7.2';
@@ -64,7 +65,7 @@ export interface ToolCall {
   id: string;
   name: string;
   args: any;
-  mcp?: { server: string; tool: string };
+  mcp?: { server: string; tool: string; plugin?: string };
 }
 interface Subagent {
   id: string;
@@ -126,32 +127,14 @@ const TOOLS: Record<string, ToolNames | undefined> = {
 /** A tool's names in a format: its own first, then others a plain matcher may use. */
 const toolNames = (c: ToolCall, style: Style) => {
   const cursor = c.mcp ? `MCP:${c.mcp.tool}` : (TOOLS[c.name]?.cursor ?? c.name);
-  return style === 'cursor' ? [cursor] : [...(TOOLS[c.name]?.claude ?? [c.name]), cursor];
+  const claude = c.mcp?.plugin ? [cleanName(`mcp__plugin_${c.mcp.plugin}_${c.mcp.server}__${c.mcp.tool}`), c.name] : (TOOLS[c.name]?.claude ?? [c.name]);
+  return style === 'cursor' ? [cursor] : [...claude, cursor];
 };
 const agentNames = (type: string | undefined, style: Style) => {
   if (!type) return style === 'cursor' ? ['generalPurpose'] : ['general-purpose', 'generalPurpose'];
   const bare = type.replace(/^.*:/, '');
   return style === 'cursor' ? [bare] : [type, bare];
 };
-
-/** Paths as the teammate's own computer has them, with "/". */
-function place(bot: Bot) {
-  const container = bot.isolation === 'container';
-  const lib = container ? path.posix : path;
-  const slash = (p: string) => (container ? p : p.split(path.sep).join('/'));
-  const ws = container ? '/workspace' : slash(wsDir(bot.id));
-  return {
-    ws,
-    plugin: (name: string) => slash(asSeen(bot, name)),
-    full: (p: unknown) => slash(lib.resolve(ws, String(p))),
-    /** Back to a path the file tools take: relative when it is in the workspace. */
-    short: (p: unknown) => {
-      const rel = lib.relative(ws, lib.resolve(ws, String(p)));
-      return rel === '..' || rel.startsWith(`..${lib.sep}`) || lib.isAbsolute(rel) ? String(p) : slash(rel) || '.';
-    },
-  };
-}
-type Place = ReturnType<typeof place>;
 
 function toolInput(c: ToolCall, at: Place, style: Style): any {
   if (c.mcp) return c.args;
@@ -587,12 +570,8 @@ export async function fire<E extends HookEvent>(run: HookRun, event: E, data: Ev
     const root = at.plugin(plugin);
     const env = {
       ...top.sessions?.[bot.id]?.env,
-      CURSOR_PLUGIN_ROOT: root,
-      CLAUDE_PLUGIN_ROOT: root,
-      CURSOR_PROJECT_DIR: at.ws,
-      CLAUDE_PROJECT_DIR: at.ws,
+      ...pluginEnv(bot, plugin),
       CURSOR_VERSION,
-      CREW_BOT: bot.name,
       ...(file ? { CURSOR_TRANSCRIPT_PATH: file } : {}),
     };
     const input = { ...common, ...(await spec.input(data, at)) };

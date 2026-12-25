@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { Bot, PluginInfo, PluginInstall, PluginRecord, SkillInfo } from './types';
 import { HOME, childEnv, db, newId, publicSource, safePath, save, wsDir } from './store';
 import { hookErrors, parseHooks, type Hook, type HookEvent } from './hooks';
+import { parseServers, serverError, syncServers, withoutServers, type PluginServer } from './servers';
 
 export const PLUGINS_DIR = path.join(HOME, 'plugins');
 /** Where a container teammate sees PLUGINS_DIR (read-only). */
@@ -37,6 +38,7 @@ interface Plugin {
   agents: Agent[];
   rules: { name: string; description: string; always: boolean; file: string; body: string }[];
   hooks: Hook[];
+  servers: PluginServer[];
   ignored: string[];
 }
 
@@ -155,6 +157,23 @@ function readHooks(root: string, given: unknown, plugin: string, title: string) 
   return { hooks: read.flatMap((r) => r.hooks), ignored: [...new Set(read.flatMap((r) => r.ignored))] };
 }
 
+/** The MCP servers in a plugin's files for them, then those its manifest names or holds; of two with one name the later counts. */
+function readServers(root: string, given: unknown, plugin: string) {
+  const files = ['.mcp.json', 'mcp.json'].filter((f) => fs.existsSync(path.join(root, f)));
+  const found = new Map<string, PluginServer | string>();
+  const ignored: string[] = [];
+  for (const s of [...files, ...(given === undefined ? [] : [given].flat())])
+    try {
+      if (typeof s === 'string' && /\.(mcpb|dxt)$/i.test(s)) throw new Error(`${s} is a bundle`);
+      if (typeof s === 'string' && !fs.existsSync(inside(root, s))) throw new Error(`${s} does not exist`);
+      for (const [name, server] of parseServers(typeof s === 'string' ? readJson(root, [s]) : s, plugin)) found.set(name, server);
+    } catch (e: any) {
+      ignored.push(`MCP servers (${e.message})`);
+    }
+  for (const [name, server] of found) if (typeof server === 'string') ignored.push(`MCP server ${name} ${server}`);
+  return { servers: [...found.values()].filter((s) => typeof s !== 'string'), ignored: [...new Set(ignored)] };
+}
+
 /** Read a plugin's files. `name` is used when it has no manifest. */
 function parse(dir: string, name: string): Plugin {
   const root = fs.realpathSync(dir);
@@ -183,9 +202,9 @@ function parse(dir: string, name: string): Plugin {
     const { meta, body } = frontmatter(f);
     return { name: base(f), description: meta.description ?? '', plugin: id, auto: false, dir: rel(path.dirname(f)), body };
   });
-  const has = (...f: string[]) => f.some((x) => fs.existsSync(path.join(root, x)));
   const title = String(manifest?.displayName ?? id);
   const { hooks, ignored } = readHooks(root, manifest?.hooks, id, title);
+  const { servers, ignored: noServers } = readServers(root, manifest?.mcpServers, id);
   return {
     name: id,
     title,
@@ -201,10 +220,8 @@ function parse(dir: string, name: string): Plugin {
       return { name: base(f), description: meta.description ?? '', always: isTrue(meta.alwaysApply), file: rel(f), body };
     }),
     hooks,
-    ignored: [
-      ...ignored,
-      ...(manifest?.mcpServers || has('mcp.json', '.mcp.json') ? ['MCP servers'] : []),
-    ],
+    servers,
+    ignored: [...ignored, ...noServers],
   };
 }
 
@@ -376,16 +393,18 @@ async function put(source: string, entry?: string, updating?: string): Promise<{
       const dest = path.join(PLUGINS_DIR, name);
       const aside = path.join(PLUGINS_DIR, `.old-${name}`);
       await remove(aside);
-      if (fs.existsSync(dest)) await rename(dest, aside);
-      try {
-        await rename(tmp, dest);
-      } catch (e) {
-        if (fs.existsSync(aside)) await rename(aside, dest);
-        throw e;
-      }
-      cache.set(name, plugin);
+      await withoutServers(name, async () => {
+        if (fs.existsSync(dest)) await rename(dest, aside);
+        try {
+          await rename(tmp, dest);
+        } catch (e) {
+          if (fs.existsSync(aside)) await rename(aside, dest);
+          throw e;
+        }
+        cache.set(name, plugin);
+      });
       hookErrors.delete(name);
-      const rec: PluginRecord = { name, source, ...(from.entry ? { entry } : {}), ...(src.commit ? { commit: src.commit } : {}), installedAt: Date.now(), ...(old?.hooksOn ? { hooksOn: true } : {}) };
+      const rec: PluginRecord = { name, source, ...(from.entry ? { entry } : {}), ...(src.commit ? { commit: src.commit } : {}), installedAt: Date.now(), ...(old?.hooksOn ? { hooksOn: true } : {}), ...(old?.serversOn ? { serversOn: true } : {}) };
       db.plugins = [...db.plugins.filter((p) => p !== old), rec];
       save('plugins');
       await remove(aside);
@@ -397,7 +416,7 @@ async function put(source: string, entry?: string, updating?: string): Promise<{
 }
 
 function info(rec: PluginRecord): PluginInfo {
-  const p = load(rec.name) ?? { title: rec.name, description: 'Its files could not be read. Update or remove it.', skills: [], agents: [], rules: [], hooks: [], ignored: [] };
+  const p = load(rec.name) ?? { title: rec.name, description: 'Its files could not be read. Update or remove it.', skills: [], agents: [], rules: [], hooks: [], servers: [], ignored: [] };
   return {
     ...rec,
     source: publicSource(rec.source),
@@ -409,6 +428,7 @@ function info(rec: PluginRecord): PluginInfo {
     rules: p.rules.map(({ name, description, always }) => ({ name, description, always })),
     hooks: p.hooks.map(({ event, command }) => ({ event, command })),
     hookError: hookErrors.get(rec.name)?.text,
+    servers: p.servers.map(({ name, runs }) => ({ name, runs, error: serverError(rec.name, name) })),
     ignored: p.ignored,
   };
 }
@@ -435,11 +455,12 @@ export const updatePlugin = (name: string): Promise<PluginInfo> =>
     return info(recordOf(name));
   });
 
-/** Let a plugin's hooks run, or stop letting them. Only the user's own request gets here. */
-export const allowHooks = (name: string, on: boolean): Promise<PluginInfo> =>
+/** Let a plugin's hooks or MCP servers run, or stop letting them. Only the user's own request gets here. */
+export const allowPlugin = (name: string, may: Pick<PluginRecord, 'hooksOn' | 'serversOn'>): Promise<PluginInfo> =>
   serial(async () => {
-    recordOf(name).hooksOn = on;
+    Object.assign(recordOf(name), may);
     save('plugins');
+    await syncServers();
     return info(recordOf(name));
   });
 
@@ -450,6 +471,7 @@ export const removePlugin = (name: string) =>
     hookErrors.delete(name);
     for (const b of db.bots) if (b.plugins?.includes(name)) b.plugins = b.plugins.filter((p) => p !== name);
     save('plugins'), save('bots');
+    await syncServers();
     await remove(path.join(PLUGINS_DIR, name));
   });
 
@@ -458,8 +480,11 @@ export const removePlugin = (name: string) =>
 const enabled = (bot: Bot): Plugin[] => (bot.plugins ?? []).flatMap((n) => load(n) ?? []);
 export const hasPlugins = (bot: Bot) => enabled(bot).length > 0;
 const hooksOn = (p: Plugin) => p.hooks.length > 0 && !!db.plugins.find((r) => r.name === p.name)?.hooksOn;
+const serversOn = (p: Plugin) => p.servers.length > 0 && !!db.plugins.find((r) => r.name === p.name)?.serversOn;
 /** The hooks that may run for a teammate at an event, in plugin order then file order. */
 export const hooksFor = (bot: Bot, event: HookEvent): Hook[] => enabled(bot).filter(hooksOn).flatMap((p) => p.hooks.filter((h) => h.event === event));
+/** The MCP servers a teammate may use, in plugin order then file order. */
+export const serversFor = (bot: Bot): PluginServer[] => enabled(bot).filter(serversOn).flatMap((p) => p.servers);
 
 /** A plugin path as the teammate's own tools see it. */
 export const asSeen = (bot: Bot, ...rel: string[]) => (bot.isolation === 'container' ? path.posix.join(CONTAINER_PLUGINS, ...rel) : path.join(PLUGINS_DIR, ...rel));
@@ -568,7 +593,7 @@ ${
 - Cursor's transcripts (\`~/.cursor/projects/<workspace>/agent-transcripts/\`): \`.cursor/transcripts/\` in your workspace.
 `
     : ''
-}- A feature with no counterpart here (Cursor Automations, Bugbot, cloud agents): say in one line that you skipped it, and go on.`,
+}${on.some(serversOn) && bot.tools.mcp ? '- `mcp__plugin_<plugin>_<server>__<tool>`: `mcp__<server>__<tool>`.\n' : ''}- A feature with no counterpart here (Cursor Automations, Bugbot, cloud agents): say in one line that you skipped it, and go on.`,
   ]
     .filter(Boolean)
     .join('\n\n');

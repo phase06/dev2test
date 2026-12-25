@@ -202,22 +202,25 @@ function parse(text: string): unknown {
   }
 }
 
-/** A server that is a process, with one message per line on its stdin and stdout. */
+/** A server that is a process, with one message per line on its stdin and stdout. `clean`: see McpClient. */
 export const overStdio =
-  (start: () => Proc | Promise<Proc>): Open =>
+  (start: () => Proc | Promise<Proc>, clean = (text: string) => text): Open =>
   async (on) => {
     const { child, kill } = await start();
     let head = ''; // `kill` may need how its output began
     let said = '';
     const read = lineReader((line) => on.message(parse(line))); // anything else it prints there is a log line
     const gone = new Promise((resolve) => child.on('close', resolve).on('error', resolve));
-    const ended = (code: number | null) => on.closed(`MCP server exited (code ${code})${said.trim() ? `: ${said.trim().replace(/\s+/g, ' ').slice(-300)}` : ''}`);
+    const ended = (code: number | null) => {
+      const last = clean(said).trim().replace(/\s+/g, ' ').slice(-300); // cleaned first: half a secret would not be found
+      on.closed(`MCP server exited (code ${code})${last && `: ${last}`}`);
+    };
     child.on('error', (e) => on.closed(`could not start: ${e.message}`));
     child.on('close', ended);
     // A process it started may hold its output open.
     child.on('exit', (code) => setTimeout(ended, 200, code));
     child.stdin!.on('error', () => {}); // it is gone, which 'exit' reports
-    child.stderr?.setEncoding('utf8').on('data', (d: string) => (said = (said + d).slice(-2000)));
+    child.stderr?.setEncoding('utf8').on('data', (d: string) => (said = (said + d).slice(-20000)));
     child.stdout!.setEncoding('utf8').on('data', (d: string) => {
       if (head.length < 32) head += d.slice(0, 32);
       try {
