@@ -44,14 +44,15 @@ function decide(body) {
     if (pairs) return { ...(step.gate ? { gate: step.gate } : {}), tools: pairs.map(([name, args]) => ({ name, args: JSON.stringify(args) })) };
     return typeof step === 'string' ? { text: step } : step;
   }
+  const powershell = /You run directly on "[^"]*" \(win32/.test(sys);
   // "loop N": call the shell N times with bulky output, surviving in-run summaries.
   const reqIdx = body.messages.findLastIndex((m) => m.role === 'user' && /loop \d+/.test(textOf(m)));
   if (reqIdx >= 0) {
     const goal = Number(/loop (\d+)/.exec(textOf(body.messages[reqIdx]))[1]);
     const after = body.messages.slice(reqIdx + 1);
-    const done = Math.max(0, ...after.map((m) => Number((m.role === 'tool' ? / step (\d+)\n/ : /PROGRESS: completed (\d+) steps/).exec(textOf(m))?.[1] ?? 0)));
+    const done = Math.max(0, ...after.map((m) => Number((m.role === 'tool' ? / step (\d+)\r?\n/ : /PROGRESS: completed (\d+) steps/).exec(textOf(m))?.[1] ?? 0)));
     if (textOf(last).startsWith('Pause the task.')) return { text: `PROGRESS: completed ${done} steps of ${goal}.` };
-    if (last.role === 'tool' || last.role === 'user') return done < goal ? call('shell', { command: `printf 'x%.0s' $(seq 1 2000); echo " step ${done + 1}"` }) : { text: `Finished all ${goal} steps.` };
+    if (last.role === 'tool' || last.role === 'user') return done < goal ? call('shell', { command: powershell ? `('x' * 2000) + " step ${done + 1}"` : `printf 'x%.0s' $(seq 1 2000); echo " step ${done + 1}"` }) : { text: `Finished all ${goal} steps.` };
   }
   // "tool:NAME {json}" calls that tool with those arguments.
   const direct = /^tool:(\w+) (\{[\s\S]*\})$/.exec(textOf(last));
@@ -68,7 +69,7 @@ function decide(body) {
   if (q.includes('recall')) return { text: `EARLIER: ${section('Earlier in this conversation')} TEAM: ${section('Team memory')}` };
   if (q.includes('team note') && has('remember_for_team')) return call('remember_for_team', { note: 'Deploys happen on Tuesdays' });
   if (q.includes('add up') && has('mcp__calc__add')) return call('mcp__calc__add', { a: 2, b: 3 });
-  if (q.includes('run ') && has('shell')) return call('shell', { command: 'echo hello-from-$CREW_BOT' });
+  if (q.includes('run ') && has('shell')) return call('shell', { command: powershell ? 'echo hello-from-$env:CREW_BOT' : 'echo hello-from-$CREW_BOT' });
   if (q.includes('write') && has('write_file')) return call('write_file', { path: 'note.txt', content: 'hi from ' + me });
   if (q.includes('delegate') && has('ask_teammate')) return call('ask_teammate', { teammate: 'Rex', message: 'What is 2+2?' });
   if (q.includes('2+2')) return { text: 'It is 4.' };

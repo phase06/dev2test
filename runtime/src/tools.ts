@@ -9,6 +9,7 @@ import type { Bot, Effort, Provider, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
 import { childEnv, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
+import { endTree } from './launch';
 import { cleanName, mcpClients, toolName, type McpClient } from './mcp';
 import { agentsFor, hasPlugins, loadSkill, pluginFile } from './plugins';
 import { pluginServers } from './servers';
@@ -93,6 +94,8 @@ function collect(child: ChildProcess, kill: () => void, ctx: ToolCtx, timeoutSec
       } catch {
         /* already gone */
       }
+      // What it left behind can hold its output open for good.
+      setTimeout(() => done(child.exitCode), 5000).unref();
     };
     const timer = setTimeout(() => stop(`\n[killed: timed out after ${timeoutSec}s]`), timeoutSec * 1000);
     const onAbort = () => stop('\n[killed: stopped by user]');
@@ -113,13 +116,15 @@ async function runShell(command: string, ctx: ToolCtx, timeoutSec: number): Prom
     return collect(child, kill, ctx, timeoutSec);
   }
   const win = process.platform === 'win32';
+  // Windows PowerShell gives the name curl to a command of its own, which takes none of curl's options.
+  if (win && /\bcurl\b/i.test(command)) command = `Remove-Item Alias:curl -ErrorAction Ignore\n${command}`;
   const child = spawn(win ? 'powershell.exe' : 'bash', win ? ['-NoProfile', '-Command', command] : ['-lc', command], {
     cwd: ctx.ws,
     env: { ...childEnv(), CREW_BOT: ctx.bot.name },
     detached: !win,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return collect(child, () => (win ? child.kill() : process.kill(-child.pid!, 'SIGKILL')), ctx, timeoutSec);
+  return collect(child, () => endTree(child), ctx, timeoutSec);
 }
 
 function htmlToText(html: string) {

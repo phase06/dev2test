@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { Bot, McpServerCfg } from './types';
 import { childEnv } from './store';
-import type { Proc } from './launch';
+import { endTree, type Proc } from './launch';
 import { Blocked, checkDestination, dispatcherFor } from './reach';
 import type { Auth } from './signin';
 
@@ -382,13 +382,13 @@ let clients: { name: string; client: McpClient }[] = [];
 
 /** Start the servers from Settings, in place of those that ran. */
 export async function syncMcp(servers: McpServerCfg[]) {
-  stopMcp();
+  void stopMcp();
   clients = servers
     .filter((s) => s.enabled && s.command.trim())
     .map(({ name, command }) => {
       const start = () => {
-        const child = spawn(command, { shell: true, env: childEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
-        return { child, kill: () => child.kill() };
+        const child = spawn(command, { shell: true, env: childEnv(), stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32', windowsHide: true });
+        return { child, kill: () => endTree(child, 'SIGTERM') };
       };
       return { name, client: new McpClient(overStdio(start)) };
     });
@@ -396,4 +396,4 @@ export async function syncMcp(servers: McpServerCfg[]) {
 }
 
 export const mcpClients = () => clients;
-export const stopMcp = () => clients.forEach((c) => void c.client.stop());
+export const stopMcp = () => Promise.all(clients.map((c) => c.client.stop()));

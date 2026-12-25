@@ -41,14 +41,12 @@ try {
   }
   if (!reply) throw new Error('no reply from the teammate');
   const shell = reply.parts.find((p) => p.type === 'tool');
-  // Windows runs shell commands in PowerShell, where $CREW_BOT is not the environment variable.
-  const want = process.platform === 'win32' ? /hello-from-/ : /hello-from-Ada/;
-  if (!want.test(shell?.result ?? '')) throw new Error(`shell tool did not run: ${JSON.stringify(shell)}`);
+  if (!/hello-from-Ada/.test(shell?.result ?? '')) throw new Error(`shell tool did not run: ${JSON.stringify(shell)}`);
 
   // And the UI shows it.
   await win.reload();
   await win.getByRole('button', { name: /^Ada\b/ }).click();
-  await win.getByText(/hello-from-/).first().waitFor({ timeout: 10000 });
+  await win.getByText(/hello-from-Ada/).first().waitFor({ timeout: 10000 });
   console.log(`Packaged app OK: runtime ${info.version} on ${info.platform}, UI at ${origin}, teammate ran a shell command.`);
 } catch (e) {
   console.error('Packaged app FAILED:', e.message);

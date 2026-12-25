@@ -142,9 +142,12 @@ Left as they are (2026-12-25), with the reason:
 
 ## Tests on Windows
 
-- [ ] Eight tests fail on Windows without Docker, before and after the plugin work. At least one sends bash
-      syntax that PowerShell does not run; the rest are not diagnosed. When "in-run compaction" fails, its run keeps going and can
-      also fail a later test that counts requests (the `reasoning_effort` and `/v1/responses` ones).
+- [x] All runtime, hardening and plugin tests pass on Windows, and CI runs them there (branch `windows-tests`). Most
+      failures were bash syntax and line endings in the tests. They hid a bug in Crew: Stop, a timeout and removing
+      a connector ended only the outer process on Windows, and the program it had started went on.
+- [ ] A program that a command leaves running on a Windows host (`Start-Process`) outlives Stop and the timeout. The
+      reply no longer waits for it. Ending it too would take a job object, which Node does not offer.
+- [ ] The container tests have not run on Windows (no Docker there).
 
 ## Spending limits: known limits
 
