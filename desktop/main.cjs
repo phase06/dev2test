@@ -44,6 +44,7 @@ function withExtraCas(env) {
 function startRuntime() {
   return new Promise((resolve, reject) => {
     const key = secretKey();
+    let why;
     runtime = fork(RUNTIME, ['--name', require('node:os').hostname()], {
       // Electron's own binary runs the runtime as plain Node, so users need no Node install.
       env: withExtraCas({
@@ -56,6 +57,7 @@ function startRuntime() {
     });
     runtime.on('message', (m) => {
       if (m.ready) return resolve(m);
+      if (m.failed) why = m.failed;
       // The token was rotated: later window loads and "Open in browser" need the new one, and so
       // does the window's saved copy, which a reload reads.
       if (m.token && home) {
@@ -65,8 +67,8 @@ function startRuntime() {
     });
     runtime.once('error', reject);
     runtime.once('exit', (code) => {
-      reject(new Error(`Runtime exited with code ${code}`));
-      if (!quitting) {
+      reject(new Error(why || `Runtime exited with code ${code}`));
+      if (home && !quitting) {
         dialog.showErrorBox('Crew', 'The local runtime stopped unexpectedly. Crew will quit.');
         app.quit();
       }

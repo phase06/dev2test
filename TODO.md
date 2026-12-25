@@ -94,8 +94,10 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       conversation (~0.2 s), at the cost of background processes such as dev servers.
 - [x] A crash leaves containers running, with the commands in them. Crew stops them when it starts again, before any
       teammate goes on, so an old command never works beside the new run (`test/resume.test.mjs`).
-- [ ] Two runtimes on one data folder: nothing prevents it, and they already overwrite each other's files. Now the second
-      one to start also stops the first one's containers. Option: a lock file in the data folder.
+- [x] Only one runtime can use a data folder. A second one waits 10 s for the first to end, then says why it does not
+      start (`runtime/src/home.ts`). The system drops the lock with the process, so a crash leaves nothing to clean up.
+- [ ] Gaps of that lock: on Linux and macOS two runtimes that start in the same instant after a crash can both get it,
+      and a folder that cannot hold a socket (some network and shared folders) gets a warning and no lock.
 - [ ] Container teammates still reach services the host exposes on 0.0.0.0 via the gateway (needs
       firewall rules).
 - [ ] ~30 network-on container teammates per Docker host exhaust Docker's default address pools.

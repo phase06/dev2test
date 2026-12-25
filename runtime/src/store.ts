@@ -3,12 +3,14 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import type { Bot, Config, Ledger, Message, PluginRecord, Routine, ServerEvent, SignIn, Thread } from './types';
+import { HOME } from './home';
 import { encryptionEnabled, openKey, scrubbedEnv, sealKey } from './secrets';
+
+export { HOME };
 
 /** A source as shown to the user or logged: without a password or token in its URL. */
 export const publicSource = (s: string) => s.replace(/(https?:\/\/)[^/\s]*@/g, '$1').replace(/(ssh:\/\/[^/\s:@]*):[^/\s]*@/g, '$1@');
 
-export const HOME = path.resolve(process.env.CREW_HOME || path.join(os.homedir(), '.crew'));
 fs.mkdirSync(path.join(HOME, 'messages'), { recursive: true });
 fs.mkdirSync(path.join(HOME, 'workspaces'), { recursive: true });
 

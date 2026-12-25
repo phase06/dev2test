@@ -160,6 +160,9 @@ The app keeps running in the tray/menu bar when its window is closed (teammates 
 quit from the tray icon. For container isolation, start Docker Desktop (or Podman) before adding
 teammates.
 
+Only one runtime can use a data folder (`$CREW_HOME`) at a time. A second one waits 10 seconds for the first to end, then
+says so and does not start. `--token` works while a runtime runs.
+
 ## Put a runtime on a VM
 
 Copy `dist/` to the VM (Node 20+), then:
