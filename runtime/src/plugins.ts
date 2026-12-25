@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Bot, PluginInfo, PluginInstall, PluginRecord, SkillInfo } from './types';
-import { HOME, childEnv, db, newId, safePath, save, wsDir } from './store';
+import { HOME, childEnv, db, newId, publicSource, safePath, save, wsDir } from './store';
 import { hookErrors, parseHooks, type Hook, type HookEvent } from './hooks';
 
 export const PLUGINS_DIR = path.join(HOME, 'plugins');
@@ -222,9 +222,6 @@ function load(name: string): Plugin | undefined {
 
 // ---------- fetching ----------
 
-/** A source as shown to the user or logged: without a password or token in its URL. */
-export const publicSource = (s: string) => s.replace(/(https?:\/\/)[^/\s]*@/g, '$1').replace(/(ssh:\/\/[^/\s:@]*):[^/\s]*@/g, '$1@');
-
 const git = (args: string[]) =>
   new Promise<string>((resolve, reject) =>
     execFile('git', args, { timeout: 180000, maxBuffer: 16e6, windowsHide: true, env: { ...childEnv(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } }, (err, out, stderr) => {
@@ -235,7 +232,7 @@ const git = (args: string[]) =>
   );
 
 /** Where a source points. Only these forms are accepted: git itself also takes ones that run commands (`ext::`). */
-function locate(source: string): { dir: string } | { url: string; ref?: string; sub: string } {
+function locate(source: string): { dir: string } | { url: string; sub: string; tree?: string[] } {
   const bad = (why: string) => new Error(`${why}. Use owner/repo, a GitHub or git URL (https, ssh or file), or a full folder path on this runtime.`);
   if (/[\x00-\x1f]/.test(source) || source.startsWith('-')) throw bad('Not a plugin source');
   const subpath = (p = '') => {
@@ -243,12 +240,8 @@ function locate(source: string): { dir: string } | { url: string; ref?: string; 
     if (!parts.every((x) => /^(?!\.\.?$)[\w.@+][\w.@+ -]*$/.test(x))) throw bad(`"${p}" is not a usable path in a repository`);
     return parts.join('/');
   };
-  const tree = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^/]+)(\/.*)?$/.exec(source);
-  if (tree) {
-    const [ref, sub] = [tree[2], tree[3] ?? ''].map(decodeURIComponent);
-    if (!/^\w[\w.+-]*$/.test(ref) || ref.includes('..')) throw bad(`"${ref}" is not a usable branch or tag`);
-    return { url: `https://github.com/${tree[1]}.git`, ref, sub: subpath(sub) };
-  }
+  const tree = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^?#]+)/.exec(source);
+  if (tree) return { url: `https://github.com/${tree[1]}.git`, sub: '', tree: subpath(decodeURIComponent(tree[2])).split('/') };
   if (/^(https|ssh|file):\/\//.test(source)) {
     if (/[\s?#]/.test(source) || !URL.canParse(source) || new URL(source).hostname.startsWith('-')) throw bad('Not a usable git URL');
     return { url: source, sub: '' };
@@ -258,6 +251,20 @@ function locate(source: string): { dir: string } | { url: string; ref?: string; 
   const short = /^(\w[\w.-]*\/\w[\w.-]*)(\/.*)?$/.exec(source);
   if (short) return { url: `https://github.com/${short[1]}.git`, sub: subpath(short[2]) };
   throw bad('Not a plugin source');
+}
+
+/** Where in a repository a plugin is. Neither a commit nor a ref: the default branch. */
+type Spot = { commit?: string; ref?: string; sub: string };
+
+/** Split what follows /tree/ in a GitHub link: a commit, branch or tag, then a folder. A branch may itself have slashes, so ask which exist. */
+async function splitTree(url: string, parts: string[]): Promise<Spot> {
+  if (/^[0-9a-f]{40}$/.test(parts[0])) return { commit: parts[0], sub: parts.slice(1).join('/') };
+  const refs = new Set((await git(['ls-remote', '--heads', '--tags', '--', url])).split('\n').map((l) => l.replace(/^\S+\s+refs\/(heads|tags)\//, '')));
+  for (let n = parts.length; n > 0; n--) {
+    const ref = parts.slice(0, n).join('/');
+    if (refs.has(ref)) return { ref, sub: parts.slice(n).join('/') };
+  }
+  throw new Error(`The repository has no branch or tag "${parts[0]}".${/^[0-9a-f]{7,39}$/.test(parts[0]) ? ' For a commit, use its full 40-character id.' : ''}`);
 }
 
 interface Fetched {
@@ -279,17 +286,22 @@ async function withSource<T>(source: string, use: (f: Fetched) => Promise<T>): P
   const tmp = path.join(PLUGINS_DIR, `.tmp-${newId('git')}`);
   try {
     const cfg = ['core.symlinks=false', 'core.autocrlf=false', 'core.eol=lf'].flatMap((c) => ['-c', c]);
-    await git(['clone', '--depth', '1', '--filter=blob:none', '--sparse', ...cfg, ...(at.ref ? ['--branch', at.ref] : []), '--', at.url, tmp]);
+    const { commit, ref, sub }: Spot = at.tree ? await splitTree(at.url, at.tree) : { sub: at.sub };
+    await git(['clone', '--depth', '1', '--filter=blob:none', '--sparse', ...cfg, ...(ref ? ['--branch', ref] : []), '--', at.url, tmp]);
+    if (commit) {
+      await git(['-C', tmp, 'fetch', '--depth', '1', '--filter=blob:none', 'origin', commit]);
+      await git(['-C', tmp, 'checkout', '--detach', commit]);
+    }
     const add = (...dirs: string[]) => git(['-C', tmp, 'sparse-checkout', 'add', ...dirs]);
-    await add(...(at.sub ? [at.sub] : ['.cursor-plugin', '.claude-plugin']));
-    const root = inside(tmp, at.sub);
-    if (!fs.existsSync(root)) throw new Error(`The repository has no folder ${at.sub}.`);
+    await add(...(sub ? [sub] : ['.cursor-plugin', '.claude-plugin']));
+    const root = inside(tmp, sub);
+    if (!fs.existsSync(root)) throw new Error(`The repository has no folder ${sub}.`);
     return await use({
       root,
-      name: path.posix.basename(at.sub || at.url.replace(/\/+$/, '').replace(/:/g, '/')).replace(/\.git$/, ''),
+      name: path.posix.basename(sub || at.url.replace(/\/+$/, '').replace(/:/g, '/')).replace(/\.git$/, ''),
       commit: await git(['-C', tmp, 'rev-parse', 'HEAD']),
       // A subpath is already there in full.
-      ensure: async (rel) => void (at.sub || (await (rel ? add(rel) : git(['-C', tmp, 'sparse-checkout', 'disable'])))),
+      ensure: async (rel) => void (sub || (await (rel ? add(rel) : git(['-C', tmp, 'sparse-checkout', 'disable'])))),
     });
   } finally {
     await remove(tmp);
@@ -418,6 +430,7 @@ export const installPlugin = (source: string, entry?: string): Promise<PluginIns
 export const updatePlugin = (name: string): Promise<PluginInfo> =>
   serial(async () => {
     const { source, entry } = recordOf(name);
+    if (!source) throw new Error(`Its source could not be decrypted. Remove ${name} and install it again.`);
     if ('choose' in (await put(source, entry, name))) throw new Error(`The source is now a marketplace. Remove ${name} and install it again.`);
     return info(recordOf(name));
   });

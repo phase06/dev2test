@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Bot, Provider, Routine, RuntimeInfo, Thread } from './types';
-import { HOME, db, emit, flush, messages, newId, newToken, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
+import { HOME, db, emit, flush, messages, newId, newToken, publicSource, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
 import { isEnvRef } from './secrets';
@@ -19,7 +19,7 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
 import { deleteThread, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
-import { allowHooks, installPlugin, listPlugins, publicSource, removePlugin, skillsFor, updatePlugin } from './plugins';
+import { allowHooks, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
 

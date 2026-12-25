@@ -71,8 +71,13 @@ const write = (root, files) => {
 const kit = path.join(tmp, 'src', 'kit');
 const other = path.join(tmp, 'src', 'other');
 
+// Repositories in tmp/hosted stand in for GitHub's and for a private host's.
+const hosted = path.join(tmp, 'hosted');
+const gitHosts = Object.fromEntries(['https://github.com/test/', 'https://user:hunter2@git.test/'].flatMap((url, i) => [[`GIT_CONFIG_KEY_${i}`, `url.${pathToFileURL(hosted).href}/.insteadOf`], [`GIT_CONFIG_VALUE_${i}`, url]]).concat([['GIT_CONFIG_COUNT', '2']]));
+const gitIn = (repo) => (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' }).toString().trim();
+
 async function startRuntime() {
-  child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...process.env, CREW_HOME: home, CREW_SECRET_KEY: Buffer.alloc(32, 7).toString('base64'), KIT_KEY: 'KEY-IN-ENV' }, silent: true });
+  child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...process.env, CREW_HOME: home, CREW_SECRET_KEY: Buffer.alloc(32, 7).toString('base64'), KIT_KEY: 'KEY-IN-ENV', ...gitHosts }, silent: true });
   const ready = await new Promise((resolve) => child.on('message', (m) => m.ready && resolve(m)));
   base = `http://127.0.0.1:${ready.port}`;
   token = ready.token;
@@ -142,7 +147,7 @@ test('a plugin installs from a folder, and Crew lists what it found and what it 
 
 test('a git marketplace offers its plugins, then installs the chosen one; a failed update keeps the old version', async () => {
   const repo = path.join(tmp, 'market');
-  const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' }).toString().trim();
+  const git = gitIn(repo);
   write(repo, {
     '.cursor-plugin/marketplace.json': {
       name: 'm',
@@ -213,6 +218,47 @@ test('credentials in a source URL are never returned', async () => {
   const r = await call('POST', '/api/plugins', { source: `https://user:hunter2@127.0.0.1:${page.address().port}/x.git` });
   assert.equal(r.status, 400);
   assert.doesNotMatch(r.body.error, /hunter2/);
+
+  write(path.join(hosted, 'secret.git'), { 'skills/s/SKILL.md': 'S' });
+  execFileSync('git', ['init', '-q', path.join(hosted, 'secret.git')]);
+  const git = gitIn(path.join(hosted, 'secret.git'));
+  git('add', '-A'), git('commit', '-qm', 'one');
+  const { installed } = await api('POST', '/api/plugins', { source: 'https://user:hunter2@git.test/secret.git' });
+  assert.equal(installed.source, 'https://git.test/secret.git');
+  await sleep(300);
+  const disk = fs.readFileSync(path.join(home, 'plugins.json'), 'utf8');
+  assert.doesNotMatch(disk, /hunter2/, 'encrypted on disk');
+  assert.ok(JSON.parse(disk).some((p) => p.source === kit), 'a source without a password stays readable');
+  await killRuntime();
+  await startRuntime();
+  assert.equal((await api('POST', '/api/plugins/secret/update')).source, 'https://git.test/secret.git', 'and still usable after a restart');
+  await api('DELETE', '/api/plugins/secret');
+});
+
+test('a GitHub link can name a commit, a tag, or a branch with slashes', async () => {
+  const repo = path.join(hosted, 'refs.git');
+  write(repo, { 'a/kit2/skills/s/SKILL.md': 'FIRST' });
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  const git = gitIn(repo);
+  const commit = (body) => (write(repo, { 'a/kit2/skills/s/SKILL.md': body }), git('add', '-A'), git('commit', '-qm', body), git('rev-parse', 'HEAD'));
+  const first = commit('FIRST');
+  git('tag', 'v1.0');
+  commit('MAIN');
+  git('checkout', '-qb', 'feature/a');
+  const branch = commit('BRANCH');
+  git('checkout', '-q', 'main');
+  const install = async (ref, p = '/a/kit2') => {
+    const { installed } = await api('POST', '/api/plugins', { source: `https://github.com/test/refs/tree/${ref}${p}` });
+    const got = [installed.commit, fs.readFileSync(path.join(home, 'plugins', 'kit2', 'skills', 's', 'SKILL.md'), 'utf8')];
+    await api('DELETE', '/api/plugins/kit2');
+    return got;
+  };
+  assert.deepEqual(await install(first), [first, 'FIRST']);
+  assert.deepEqual(await install('v1.0'), [first, 'FIRST']);
+  assert.deepEqual(await install('feature/a'), [branch, 'BRANCH'], 'the branch feature/a, then the folder a/kit2');
+  assert.deepEqual(await install('feature%2Fa', '/a/kit2?tab=readme'), [branch, 'BRANCH']);
+  await refused({ source: 'https://github.com/test/refs/tree/nope/a' }, /no branch or tag "nope"/);
+  await refused({ source: `https://github.com/test/refs/tree/${first.slice(0, 8)}/a` }, /full 40-character id/);
 });
 
 test('removing a plugin deletes its files and takes it from every teammate', async () => {
@@ -1229,6 +1275,10 @@ test('a message a hook blocks never reaches a model, now or later', async () => 
   await settle(g, `@${other_.name} hello`);
   await settle(g, `@${bot.name} hello`);
   assert.deepEqual(p.ran().filter((r) => r.event === 'beforeSubmitPrompt').map((r) => r.i.prompt.slice(-5)), ['D is x', 'hello', 'hello'].map((x) => x.slice(-5)), 'each message is checked once');
+
+  await settle(g, `@${other_.name} PASSWORD again`);
+  assert.equal(mock.requests.length, 2, 'nor when it is not for the teammate that has the plugin');
+  assert.ok((await msgs(g)).at(-2).blocked);
 
   // During a run, also when it is about to be compacted, and in the summary of the conversation.
   const t = await dm(bot);

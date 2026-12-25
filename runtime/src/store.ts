@@ -5,6 +5,9 @@ import crypto from 'node:crypto';
 import type { Bot, Config, Ledger, Message, PluginRecord, Routine, ServerEvent, Thread } from './types';
 import { encryptionEnabled, openKey, scrubbedEnv, sealKey } from './secrets';
 
+/** A source as shown to the user or logged: without a password or token in its URL. */
+export const publicSource = (s: string) => s.replace(/(https?:\/\/)[^/\s]*@/g, '$1').replace(/(ssh:\/\/[^/\s:@]*):[^/\s]*@/g, '$1@');
+
 export const HOME = path.resolve(process.env.CREW_HOME || path.join(os.homedir(), '.crew'));
 fs.mkdirSync(path.join(HOME, 'messages'), { recursive: true });
 fs.mkdirSync(path.join(HOME, 'workspaces'), { recursive: true });
@@ -25,6 +28,8 @@ function write(n: string, data: unknown) {
     const c = data as Config;
     data = { ...c, providers: (c.providers ?? []).map((p) => ({ ...p, apiKey: sealKey(p.apiKey) })) };
   }
+  // So is a plugin's source when its URL has a password or token.
+  if (n === 'plugins.json') data = (data as PluginRecord[]).map((p) => (publicSource(p.source) === p.source ? p : { ...p, source: sealKey(p.source)! }));
   const f = file(n);
   const t = f + '.tmp';
   fs.writeFileSync(t, JSON.stringify(data, null, 1), { mode: 0o600 });
@@ -52,9 +57,11 @@ if (!db.config.token) {
   db.config.token = newToken();
   write('config.json', db.config);
 }
-for (const p of db.config.providers ?? []) p.apiKey = openKey(p.apiKey, p.name);
+for (const p of db.config.providers ?? []) p.apiKey = openKey(p.apiKey, `the API key for ${p.name}`);
 // Encrypt keys that are still stored in plain text, now that a master key is available.
 if (encryptionEnabled() && (db.config.providers ?? []).some((p) => p.apiKey && sealKey(p.apiKey) !== p.apiKey)) write('config.json', db.config);
+for (const p of db.plugins) p.source = openKey(p.source, `the source of plugin ${p.name}`) ?? '';
+if (encryptionEnabled() && db.plugins.some((p) => publicSource(p.source) !== p.source)) write('plugins.json', db.plugins);
 db.config.connections ??= [];
 db.config.allowedOrigins ??= [];
 db.config.mcpServers ??= [];
