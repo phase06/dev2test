@@ -448,24 +448,24 @@ function mentioned(thread: Thread, text: string): string[] {
   });
 }
 
-/** Decide which bots respond to a new message. */
+/** Which teammates a message is for. */
+function addressed(thread: Thread, msg: Message): string[] {
+  const named = thread.kind === 'group' ? mentioned(thread, textOf(msg)).filter((id) => id !== msg.author.id) : [];
+  return named.length || msg.author.type === 'bot' ? named : thread.members.slice(0, 1); // in a group, the first member acts as lead
+}
+
+/** Wake the teammates that respond to a new message. */
 function route(thread: Thread, msg: Message) {
-  let targets: string[] = [];
   if (thread.kind === 'internal') return; // driven synchronously by ask_teammate
-  if (thread.kind !== 'group') {
-    if (msg.author.type !== 'bot') targets = thread.members.slice(0, 1);
-  } else {
-    targets = mentioned(thread, textOf(msg)).filter((id) => id !== msg.author.id);
-    if (msg.author.type !== 'bot') {
-      thread.hops = 0;
-      if (!targets.length) targets = thread.members.slice(0, 1); // the first member acts as lead
-    } else if (targets.length) {
-      if (thread.hops >= MAX_HOPS) {
-        postMessage(thread, { type: 'system', name: 'Crew' }, `Handoff limit reached (${MAX_HOPS} bot-to-bot turns). Reply to continue.`, false);
-        return;
-      }
-      thread.hops += targets.length;
+  const targets = addressed(thread, msg);
+  if (msg.author.type !== 'bot') {
+    if (thread.kind === 'group') thread.hops = 0;
+  } else if (targets.length) {
+    if (thread.hops >= MAX_HOPS) {
+      postMessage(thread, { type: 'system', name: 'Crew' }, `Handoff limit reached (${MAX_HOPS} bot-to-bot turns). Reply to continue.`, false);
+      return;
     }
+    thread.hops += targets.length;
   }
   for (const id of targets) wake(thread, id, msg);
 }
@@ -738,20 +738,32 @@ function unseen({ bot, thread, runId }: ToolCtx) {
   return all.slice(last + 1, all.findIndex((m) => m.id === runId)).filter((m) => !mine(m) && !joined.has(m.id) && m.blocked === undefined);
 }
 
+/** What each teammate's hooks said about a group message, by message and teammate id: every member's run asks, and the hooks run once. */
+const verdicts = new Map<string, Verdict>();
+
 /**
  * Let the hooks check what people wrote before a model gets it. A message they refuse is marked as blocked
- * and stays out of every request from then on. Returns what they add to the others for the model, by message id.
+ * and stays out of every request from then on. In a group any member's hooks can refuse it, whoever runs first.
+ * Returns what this teammate's hooks add to the others for the model, by message id.
  */
 async function screen(ctx: ToolCtx, list: Message[]): Promise<Map<string, string>> {
   const extra = new Map<string, string>();
   for (const m of ctx.thread.parentId ? [] : list) {
     if (!asked(ctx.thread, m)) continue;
-    const v = await fire(ctx, 'beforeSubmitPrompt', { prompt: textOf(m) });
-    if (v.permission === 'deny') {
+    const group = ctx.thread.kind === 'group';
+    let own: Verdict | undefined;
+    for (const bot of [ctx.bot, ...db.bots.filter((b) => group && b.id !== ctx.bot.id && ctx.thread.members.includes(b.id))]) {
+      const key = `${m.id} ${bot.id}`;
+      const v = verdicts.get(key) ?? (await fire({ ...ctx, bot }, 'beforeSubmitPrompt', { prompt: textOf(m) }));
+      if (group) verdicts.set(key, v);
+      own ??= v;
+      if (v.permission !== 'deny') continue;
       m.blocked = v.note;
       save(`messages/${ctx.thread.id}`);
       emit({ type: 'message', message: m });
-    } else if (v.context) extra.set(m.id, `\n\n${v.context}`);
+      break;
+    }
+    if (m.blocked === undefined && own?.context) extra.set(m.id, `\n\n${own.context}`);
   }
   return extra;
 }
@@ -824,7 +836,10 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     }
     const fresh = unseen(ctx);
     const extra = await screen(ctx, fresh);
-    if (fresh.length && fresh.every((m) => m.blocked !== undefined)) throw new Error(`A plugin blocked this message. ${fresh.map((m) => m.blocked).join('\n')}`.trim());
+    // Other messages of a group may be new to this teammate too, but they did not ask it for anything.
+    const blocked = fresh.filter((m) => m.blocked !== undefined);
+    if (blocked.length && !fresh.some((m) => m.blocked === undefined && (m.auto || addressed(thread, m).includes(bot.id))))
+      throw new Error(`A plugin blocked this message. ${blocked.map((m) => m.blocked).join('\n')}`.trim());
     await compact(ctx, provider).catch((e) => {
       if (abort.signal.aborted) throw e;
       console.error(`Could not summarise "${thread.title}": ${e?.message || e}`); // carry on with the capped window

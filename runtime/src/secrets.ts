@@ -42,7 +42,7 @@ export function openKey(v: string | undefined, label: string): string | undefine
     d.setAuthTag(tag);
     return Buffer.concat([d.update(ct), d.final()]).toString('utf8');
   } catch (e: any) {
-    console.warn(`Could not decrypt the API key for ${label} (${e.message}); enter it again in Settings.`);
+    console.warn(`Could not decrypt ${label} (${e.message}); enter it again in Settings.`);
     return '';
   }
 }
