@@ -189,11 +189,14 @@ export async function closeBrowser() {
 }
 
 /** Shell commands that reach the network: their output is outside content. */
-const FETCH_COMMANDS = ['curl', 'wget', 'git clone', 'git fetch', 'git pull', 'git ls-remote', 'git submodule', 'gh', 'http', 'https', 'xh', 'aria2c', 'lynx', 'w3m', 'nc', 'ncat', 'netcat', 'ssh', 'scp', 'sftp', 'rsync', 'ftp', 'Invoke-WebRequest', 'iwr', 'Invoke-RestMethod', 'irm'];
+const FETCH_COMMANDS = ['curl', 'wget', 'git clone', 'git fetch', 'git pull', 'git ls-remote', 'git submodule', 'git remote update', 'git remote show', 'git lfs pull', 'git lfs fetch', 'gh', 'http', 'https', 'xh', 'aria2c', 'lynx', 'w3m', 'nc', 'ncat', 'netcat', 'ssh', 'scp', 'sftp', 'rsync', 'ftp', 'Invoke-WebRequest', 'iwr', 'Invoke-RestMethod', 'irm', 'Start-BitsTransfer'];
 /** Fetches from inside a script, e.g. `python -c` or `node -e`, matched anywhere in the command. */
-const FETCH_CALLS = ['urlopen', 'requests\\.(?:get|post)\\b', 'fetch\\(', 'https?\\.get\\('];
+const FETCH_CALLS = ['urlopen', 'urlretrieve', 'Download(?:String|Data|File)\\(', 'requests\\.(?:get|post)\\b', 'fetch\\(', 'https?\\.get\\('];
+/** Options between `git` and its subcommand, some with a value of their own: `git -C "my repo" --no-pager pull`. */
+const GIT_VALUE_OPTION = '(?:-[Cc]|--(?:git-dir|work-tree|namespace|config-env))\\s';
+const GIT_OPTIONS = `(?:\\s+(?:${GIT_VALUE_OPTION}\\s*|(?!${GIT_VALUE_OPTION})-)(?:"[^"]*"|'[^']*'|[^\\s"'])+)*`;
 const FETCH_RE = new RegExp(
-  `(?:^|[|;&\`({"']|\\$\\()\\s*(?:(?:sudo|xargs|env|nohup|time|command|exec|timeout(?:\\s+[\\d.]+[smhd]?)?|\\w+=\\S*)\\s+(?:-\\S+\\s+)*)*(?:\\S*/)?(?:${FETCH_COMMANDS.map((w) => w.replace(' ', '\\s+')).join('|')})(?:\\.exe)?(?![\\w.:/-])` +
+  `(?:^|[|;&\`({"']|\\$\\()\\s*(?:(?:if|elif|while|until|then|else|do|!|sudo|xargs|env|nohup|time|command|exec|timeout(?:\\s+[\\d.]+[smhd]?)?|\\w+=\\S*)\\s+(?:-\\S+\\s+)*)*(?:\\S*/)?(?:${FETCH_COMMANDS.map((w) => w.replace(/^git/, `git${GIT_OPTIONS}`).replace(/ /g, '\\s+')).join('|')})(?:\\.exe)?(?![\\w.:/-])` +
     `|\\b(?:${FETCH_CALLS.join('|')})`,
   'im',
 );

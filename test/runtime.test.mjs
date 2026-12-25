@@ -1070,6 +1070,30 @@ test('a shell download is untrusted, and afterwards an autonomous teammate asks 
   }
 });
 
+test('commands that download are recognised in every usual form, and their look-alikes are not', async () => {
+  const bot = await api('POST', '/api/bots', { name: 'Gil', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host', guard: false });
+  const marked = async (command) => {
+    const t = await api('POST', '/api/threads', { members: [bot.id] });
+    const [reply] = await say(t.id, `sh: ${command}`);
+    return !!reply.parts.find((p) => p.type === 'tool').untrusted;
+  };
+  // None of these reaches anything: the folders do not exist and port 9 is closed.
+  for (const command of [
+    'git -C none pull',
+    'git -C "no such dir" --no-pager fetch',
+    'git -c http.proxy=http://127.0.0.1:9 --git-dir=none --work-tree none pull',
+    'git remote update none',
+    'git lfs pull none',
+    'for d in none; do git -C $d pull; done',
+    'if ! curl -s http://127.0.0.1:9/; then echo failed; fi',
+    'echo "(New-Object Net.WebClient).DownloadString(1)"',
+    'echo "urllib.request.urlretrieve(1)"',
+  ])
+    assert.equal(await marked(command), true, command);
+  for (const command of ['git -C pull status', 'git --no-pager log --grep pull', 'git remote -v', 'git -C none branch fetch', 'echo do not curl this'])
+    assert.equal(await marked(command), false, command);
+});
+
 test('a local shell command is trusted, and the next command runs without asking', async () => {
   const bot = await api('POST', '/api/bots', { name: 'Ivo', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host' });
   const t = await api('POST', '/api/threads', { members: [bot.id] });
