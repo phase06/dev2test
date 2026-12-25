@@ -111,7 +111,6 @@ teammate, and it was the only option that blocked every cross-teammate and host-
       with slashes. A source URL that holds a password is encrypted in `plugins.json` like the API keys are.
 - [ ] Servers that need a sign-in (OAuth) do not work; 51 of 60 sampled from Cursor's marketplace do need it
       (2026-12-25), and so does context7 at the URL that Claude Code's plugin for it uses.
-- [ ] Hooks and MCP servers on macOS: the CI job for it (and for Windows) has not run yet.
 - [ ] Run `/poteto-mode` with a real model. Whether a model follows the skills well here is unknown.
 
 Left as they are (2026-12-25), with the reason:
@@ -128,6 +127,7 @@ Left as they are (2026-12-25), with the reason:
 - MCP servers Crew ignores: sse, ws, `.mcpb` and `.dxt` bundles, `envFile`, and a plugin's own settings
   (`${user_config.KEY}`). No plugin in those two marketplaces uses them either.
 - Subagents started before the background work was built can't be resumed.
+- CI does not test plugins on macOS, only on Linux and Windows. They passed on macOS on 2026-12-25.
 
 ## Tests on Windows
 

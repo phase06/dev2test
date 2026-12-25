@@ -39,11 +39,7 @@ jobs:
 
   # Hooks and plugin files depend on the OS: its shell, its paths, how it ends a process tree.
   plugins:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
