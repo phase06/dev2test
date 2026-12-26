@@ -24,6 +24,8 @@ export interface ToolCtx {
   ws: string;
   signal: AbortSignal;
   depth: number;
+  /** Whether the conversation holds content from outside. */
+  outside: () => boolean;
   delegate: (teammate: string, message: string) => Promise<string>;
   /** Run a subagent. `started` gets its thread id as soon as the thread exists. */
   subagent: (args: any, started: (threadId: string) => void) => Promise<string>;
@@ -333,7 +335,7 @@ const saveRoutine: Tool = {
     ),
   },
   run: async (a, ctx) => {
-    const r: Routine = { id: newId('rt'), name: String(a.name), botId: ctx.bot.id, prompt: String(a.prompt), cron: String(a.cron || ''), enabled: true };
+    const r: Routine = { id: newId('rt'), name: String(a.name), botId: ctx.bot.id, prompt: String(a.prompt), byTeammate: { outside: ctx.outside() }, cron: String(a.cron || ''), enabled: true };
     db.routines.push(r);
     save('routines');
     emit({ type: 'changed', what: 'routines' });

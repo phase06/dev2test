@@ -712,6 +712,130 @@ test('a routine\'s instructions count as the user\'s words, and its checks as it
   assert.equal((await api('GET', '/api/spend')).routines[routine.id].toFixed(2), '0.30');
 });
 
+/** Have the teammate save a routine in this conversation, and return it with a way to run it and get the request for its last check. */
+async function savedByTeammate(t, name, ...before) {
+  await settle(t, play(...before, [['save_routine', { name, prompt: `ROUTINE ${play([write()], 'ok')}` }]], 'ok'));
+  const now = async () => (await api('GET', '/api/routines')).find((r) => r.name === name);
+  const { id } = await now();
+  const run = async () => {
+    mock.requests.length = 0;
+    const { threadId } = await api('POST', `/api/routines/${id}/run`);
+    await idle();
+    return { threadId, check: checks().at(-1) };
+  };
+  return { id, now, run };
+}
+const OUTSIDE = /holds content from outside/;
+
+test('a routine that a teammate saved is its own words, until the user saves it', async () => {
+  const t = await dm(await newBot());
+  const routine = await savedByTeammate(t, 'Own words');
+  const first = (await routine.run()).check;
+  assert.deepEqual([section(first, 'user'), section(first, 'request').map((x) => x.slice(0, 7))], [[], ['ROUTINE']]);
+  assert.match(shown(first), /The user wrote nothing here/);
+  assert.doesNotMatch(section(first, 'setting')[0], OUTSIDE);
+
+  for (const change of [{ enabled: false }, { byTeammate: null }, { cron: '0 9 * * 1' }, { prompt: null }]) await api('PUT', `/api/routines/${routine.id}`, change);
+  assert.deepEqual((await routine.now()).byTeammate, { outside: false }, 'the instructions were not in what the user saved');
+  assert.deepEqual(section((await routine.run()).check, 'user'), []);
+
+  await api('PUT', `/api/routines/${routine.id}`, await routine.now());
+  assert.equal((await routine.now()).byTeammate, undefined);
+  const { threadId, check } = await routine.run();
+  assert.deepEqual([section(check, 'user').length, section(check, 'user')[0].slice(0, 7), section(check, 'request')], [1, 'ROUTINE', []], 'earlier runs stay the teammate\'s words');
+
+  await settle(threadId, `USER-ADDS ${play([write()], 'ok')}`);
+  assert.deepEqual(section(checks().at(-1), 'user').map((x) => x.slice(0, 7)), ['ROUTINE', 'USER-AD']);
+});
+
+test('a subagent of a routine that a teammate saved is not shown its words as the user\'s', async () => {
+  const bot = await newBot({ plugins: [await hooked({ sessionStart: '' })] }); // subagents come with a plugin
+  const prompt = `ROUTINE ${play([['task', { description: 'sub', prompt: `SUB-TASK ${play([write()], 'sub done')}` }]], 'ok')}`;
+  await settle(await dm(bot), play([['save_routine', { name: 'With a subagent', prompt }]], 'ok'));
+  await api('POST', `/api/routines/${(await api('GET', '/api/routines')).find((r) => r.name === 'With a subagent').id}/run`);
+  await idle();
+  const r = checks().at(-1);
+  assert.deepEqual([section(r, 'user'), section(r, 'request').map((x) => x.slice(0, 7))], [[], ['ROUTINE', 'SUB-TAS']]);
+});
+
+test('a run keeps the instructions it works on when the routine is changed and started again', async () => {
+  const t = await dm(await newBot());
+  const gate = `again${++n}`;
+  const prompt = `FIRST-TEXT ${play([['list_dir', {}]], { gate, tools: [write()] }, 'ok')}`;
+  await settle(t, play([['save_routine', { name: 'Changed', prompt }]], 'ok'));
+  const { id } = (await api('GET', '/api/routines')).find((r) => r.name === 'Changed');
+  const { threadId } = await api('POST', `/api/routines/${id}/run`);
+  await firstDone(threadId);
+  await api('PUT', `/api/routines/${id}`, { prompt: 'USERS-TEXT Say hello.' });
+  await api('POST', `/api/routines/${id}/run`);
+  mock.gates.add(gate);
+  await idle();
+  const [r] = checks();
+  assert.deepEqual([section(r, 'user'), section(r, 'request').map((x) => x.slice(0, 10))], [[], ['FIRST-TEXT']], 'the new text has not reached the run yet');
+  await settle(threadId, `USER-ADDS ${play([write()], 'ok')}`);
+  const later = checks().at(-1);
+  assert.deepEqual([section(later, 'user').map((x) => x.slice(0, 9)), section(later, 'request').map((x) => x.slice(0, 10))], [['USERS-TEX', 'USER-ADDS'], ['FIRST-TEXT']], 'earlier text is still in the conversation');
+});
+
+test('a routine\'s instructions that no hook has seen yet are not shown to the check', async () => {
+  const name = await hooked({ beforeSubmitPrompt: "say(i.prompt.startsWith('ROUTINE') ? { continue: false, user_message: 'No.' } : {});" });
+  const routine = await savedByTeammate(await dm(await newBot({ plugins: [name] })), 'Unseen');
+  const { threadId } = await routine.run();
+  mock.requests.length = 0;
+  const gate = `unseen${++n}`;
+  await send(threadId, `USER-ADDS ${play({ gate, tools: [write()] }, 'ok')}`);
+  await until(() => mock.requests.length, 'the run');
+  await api('POST', `/api/routines/${routine.id}/run`);
+  mock.gates.add(gate);
+  await idle();
+  assert.deepEqual(section(checks()[0], 'request'), []);
+  assert.ok(mock.requests.every((r) => !JSON.stringify(r.messages).includes('ROUTINE')), 'the text reached no model');
+});
+
+test('a routine\'s instructions that a hook blocked are not shown to the check', async () => {
+  const name = await hooked({ beforeSubmitPrompt: "say(i.prompt.startsWith('ROUTINE') ? { continue: false, user_message: 'No.' } : {});" });
+  const routine = await savedByTeammate(await dm(await newBot({ plugins: [name] })), 'Blocked');
+  const { threadId, check } = await routine.run();
+  assert.equal(check, undefined);
+  await settle(threadId, `USER-ADDS ${play([write()], 'ok')}`);
+  assert.deepEqual([section(checks()[0], 'user').length, section(checks()[0], 'request')], [1, []]);
+});
+
+test('a routine saved where outside content was tells the check so', async () => {
+  const bot = await newBot();
+  const routine = await savedByTeammate(await dm(bot), 'From a page', [fetchPage()]);
+  assert.deepEqual((await routine.now()).byTeammate, { outside: true });
+  assert.match(section((await routine.run()).check, 'setting')[0], OUTSIDE);
+
+  const auto = await newBot({ policy: 'auto', guard: false });
+  const plain = await savedByTeammate(await dm(auto), 'Autonomous', [fetchPage()]);
+  const { threadId } = await plain.run();
+  assert.equal((await api('GET', '/api/threads')).find((x) => x.id === threadId).untrustedSince, undefined, 'other settings work as before');
+  assert.equal(tools(await lastBot(threadId))[0].status, 'done');
+  await api('PUT', `/api/bots/${bot.id}`, { policy: 'auto' });
+  assert.equal(tools(await lastBot((await routine.run()).threadId))[0].status, 'done', 'also after a run under this one');
+});
+
+test('outside content behind a routine is told on: to memory, to a routine it saves, and to a teammate', async () => {
+  const works = await newBot();
+  /** Run a routine that a teammate saved after it read a page, under a policy. A reply from a teammate would mark the thread itself, so each step has its own. */
+  const runs = async (name, policy, step) => {
+    const bot = await newBot({ policy: 'auto', guard: false });
+    await settle(await dm(bot), play([fetchPage()], [['save_routine', { name, prompt: play([step], 'ok') }]], 'ok'));
+    await api('PUT', `/api/bots/${bot.id}`, { policy, guard: policy === 'review' });
+    mock.requests.length = 0;
+    await api('POST', `/api/routines/${(await api('GET', '/api/routines')).find((r) => r.name === name).id}/run`);
+    await idle();
+    return checks();
+  };
+  const [memory] = await runs('Remembers', 'review', ['remember', { note: 'x' }]);
+  assert.match(section(memory, 'action')[0], /remember/, 'memory is checked as after reading a page');
+  await runs('Saves', 'auto', ['save_routine', { name: 'Second', prompt: 'x' }]);
+  assert.deepEqual((await api('GET', '/api/routines')).find((r) => r.name === 'Second').byTeammate, { outside: true });
+  const [asked] = await runs('Asks', 'auto', ['ask_teammate', { teammate: works.name, message: `REQUEST ${play([write()], 'REPLY')}` }]);
+  assert.match(section(asked, 'setting')[0], OUTSIDE);
+});
+
 test('history tells what the check said beside what the user answered', async () => {
   const bot = await newBot();
   const t = await dm(bot);

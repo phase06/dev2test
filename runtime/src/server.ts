@@ -373,6 +373,7 @@ const routineFrom = (body: any, old?: Routine): Routine => ({
   name: String(body.name ?? old?.name ?? 'Routine').trim() || 'Routine',
   botId: need(db.bots.find((b) => b.id === (body.botId ?? old?.botId)), 'Bot').id,
   prompt: String(body.prompt ?? old?.prompt ?? ''),
+  byTeammate: body.prompt == null ? old?.byTeammate : undefined, // what the user saves is the user's
   cron: String(body.cron ?? old?.cron ?? '').trim(),
   enabled: body.enabled ?? old?.enabled ?? true,
   threadId: old?.botId === (body.botId ?? old?.botId) ? old?.threadId : undefined,

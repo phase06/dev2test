@@ -340,6 +340,19 @@ try {
   await page.getByRole('button', { name: 'Run now' }).click();
   await page.getByText(/Hello from Ada/).waitFor();
 
+  // A routine that a teammate saved is marked as its own until the user saves it.
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  await send('do ' + JSON.stringify([[['save_routine', { name: 'Weekly tidy', prompt: 'Tidy the workspace.' }]], 'Saved the routine.']));
+  await page.getByText('Saved the routine.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Routines' }).click();
+  const tidy = page.locator('.list li', { hasText: 'Weekly tidy' });
+  await tidy.getByText(/wrote it, not yet saved by you/).waitFor();
+  await tidy.getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('dialog').getByText(/Ada wrote these instructions/).waitFor();
+  await shot('routine-by-teammate');
+  await page.getByRole('button', { name: 'Save routine' }).click();
+  await tidy.getByText(/wrote it, not yet saved by you/).waitFor({ state: 'hidden' });
+
   // History retention.
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByLabel('Keep run history for N months').fill('6');

@@ -39,6 +39,12 @@ function RoutineModal({ rt, initial, onClose }: { rt: Runtime; initial: Routine 
       <Field label="Instructions" hint="Written as a complete brief — each run starts from this text plus the routine's earlier runs.">
         <textarea rows={6} value={r.prompt} onChange={(e) => setR({ ...r, prompt: e.target.value })} />
       </Field>
+      {initial?.byTeammate && (
+        <div className="note">
+          {rt.bots.find((b) => b.id === initial.botId)?.name} wrote these instructions{initial.byTeammate.outside ? ' in a conversation with content from outside, which could carry instructions planted for the teammate' : ''}.
+          Read them before you save: from then on, the AI check of “Ask when unsure” takes them for your own words.
+        </div>
+      )}
       <div className="grid2">
         <Field label="Schedule" hint={`In the runtime's local time (${rt.info?.name}).`}>
           <select value={custom ? 'custom' : r.cron} onChange={(e) => { const v = e.target.value; setCustom(v === 'custom'); if (v !== 'custom') setR({ ...r, cron: v }); }}>
@@ -82,7 +88,7 @@ export function Routines({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id:
               <Avatar bot={bot} size={30} />
               <div>
                 <strong>{r.name}</strong>
-                <small>{bot?.name} · {describeCron(r.cron)}{r.enabled ? '' : ' · paused'} · last run {timeAgo(r.lastRun)} · {usd(rt.spend?.routines[r.id] ?? 0)} this month{r.monthlyLimit ? ` of ${usd(r.monthlyLimit)}` : ''}</small>
+                <small>{bot?.name} · {r.byTeammate ? 'wrote it, not yet saved by you · ' : ''}{describeCron(r.cron)}{r.enabled ? '' : ' · paused'} · last run {timeAgo(r.lastRun)} · {usd(rt.spend?.routines[r.id] ?? 0)} this month{r.monthlyLimit ? ` of ${usd(r.monthlyLimit)}` : ''}</small>
               </div>
               {r.cron && <label className="check"><input type="checkbox" checked={r.enabled} onChange={(e) => rt.client.put(`/api/routines/${r.id}`, { enabled: e.target.checked })} /> On</label>}
               {r.threadId && <button className="btn sm" onClick={() => onOpenThread(r.threadId!)}>Runs</button>}
