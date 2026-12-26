@@ -436,11 +436,19 @@ test('a subagent runs in its own thread with its instructions and the model that
 
 test('task calls of one step run at the same time, eight at most, and results keep their order', async () => {
   const t = await dm(await newBot());
-  const meet = (key, count, reply) => task(reply, play({ text: reply, meet: [key, count] }));
-  assert.deepEqual(tools(await say(t, play([meet('pair', 2, 'first'), meet('pair', 2, 'second')], 'ok'))).map(answer), ['first', 'second']);
-  // The ninth starts only after another has finished, so nine never wait together.
-  const nine = tools(await say(t, play(Array.from({ length: 9 }, (_, i) => meet('nine', 9, `r${i}`)), 'ok')));
-  assert.equal(nine.filter((p) => answer(p) === 'waited alone').length, 8);
+  const nine = Array.from({ length: 9 }, (_, i) => `nine${i}`);
+  const prompts = nine.map((k) => play({ gate: k, text: k }));
+  const started = () => nine.filter((_, i) => requestFor(prompts[i]));
+  mock.requests.length = 0;
+  await send(t, play(prompts.map((p, i) => task(nine[i], p)), 'ok'));
+  // None is answered yet, so all that have started are running together.
+  await until(() => started().length >= 8, 'eight subagents at once');
+  await sleep(300); // a ninth would show up by now
+  assert.deepEqual(started(), nine.slice(0, 8));
+  mock.gates.add('nine5');
+  await until(() => started().length === 9, 'the ninth, once another has finished');
+  for (const k of nine) mock.gates.add(k);
+  assert.deepEqual(tools(await finished(t, 'the reply after all nine')).map(answer), nine);
 });
 
 test('subagents nest two deep', async () => {
