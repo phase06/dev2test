@@ -36,7 +36,7 @@ interface Approval extends WaitingCall {
   resolve: (d: Decision) => void;
 }
 
-/** `bot` is the teammate as this run uses it: for a subagent, a copy with its own model and policy. */
+/** `bot` is the teammate as this run uses it: for a subagent, a copy with its own model. What it may do now, rights() tells. */
 const running = new Map<string, { abort: AbortController; bot: Bot; threadId: string }>();
 const approvals = new Map<string, Approval>();
 const queues = new Map<string, Promise<unknown>>();
@@ -516,9 +516,10 @@ async function delegate({ bot: from, thread: asking }: ToolCtx, name: string, me
     emit({ type: 'changed', what: 'threads' });
   }
   const t = thread;
+  const checked = rights(from).policy === 'review';
   return enqueue(t.id, async () => {
     // The AI check may have let this request through or may judge what follows, with no user to know where it came from.
-    if (asking.untrustedSince && (from.policy === 'review' || to.policy === 'review')) markUntrusted(t);
+    if (asking.untrustedSince && (checked || current(to).policy === 'review')) markUntrusted(t);
     postMessage(t, { type: 'bot', id: from.id, name: from.name }, message, false);
     const answer = (await converse(t, to.id, 1)).text || '(the teammate returned no text)';
     return t.untrustedSince ? UNTRUSTED_RELAY + answer : answer;
@@ -603,7 +604,7 @@ async function subagent(ctx: ToolCtx, a: any, started: (threadId: string) => voi
 
 /** A teammate as its subagent: with its rights as they are now, or fewer. */
 const actingAs = (from: Bot, setup: SubagentSetup, agent?: Agent) => ({
-  bot: { ...from, providerId: setup.providerId, model: setup.model, effort: setup.effort, ...(setup.readonly || agent?.readonly ? { policy: 'readonly' as const } : {}) },
+  bot: { ...from, ...rights(from), providerId: setup.providerId, model: setup.model, effort: setup.effort, ...(setup.readonly || agent?.readonly ? { policy: 'readonly' as const } : {}) },
   agent,
 });
 
@@ -701,8 +702,17 @@ function markUntrusted(thread: Thread) {
   emit({ type: 'changed', what: 'threads' });
 }
 
+/** A teammate with the user's present settings. */
+const current = (bot: Bot) => db.bots.find((b) => b.id === bot.id) ?? bot;
+
+/** What the user lets a teammate do now, which may have changed since its run began. A run that began as read-only stays so: it was not offered the other tools. */
+function rights(bot: Bot): Pick<Bot, 'policy' | 'guard'> {
+  const { policy, guard } = current(bot);
+  return { policy: bot.policy === 'readonly' ? 'readonly' : policy, guard };
+}
+
 function guardActive(bot: Bot, thread: Thread) {
-  return bot.guard !== false && !!thread.untrustedSince && !thread.guardOff;
+  return rights(bot).guard !== false && !!thread.untrustedSince && !thread.guardOff;
 }
 
 /** Wrap untrusted output so the model can tell data from instructions; neutralise look-alike tags. */
@@ -783,23 +793,29 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
     if (verdict.permission === 'deny') throw new Denied(verdict);
     // Ask first under the "ask" policy; and, once the conversation holds untrusted content, ask before
     // anything that changes things or persists, whatever the policy (see guardActive).
-    const policyAsks = tool.risky && ctx.bot.policy === 'ask';
-    const guardAsks = !policyAsks && guardActive(ctx.bot, ctx.thread) && (tool.risky || PERSISTENT.has(tool.def.name));
+    const settings = () => {
+      const { policy } = rights(ctx.bot);
+      if (tool.risky && policy === 'readonly') throw new Error('Not run: this teammate is now set to Read-only by the user. Do not retry it or look for a way around it; go on without it, or tell them what is left to do.');
+      const policyAsks = tool.risky && policy === 'ask';
+      return { policy, policyAsks, guardAsks: !policyAsks && guardActive(ctx.bot, ctx.thread) && (tool.risky || PERSISTENT.has(tool.def.name)) };
+    };
+    let now = settings();
     if (verdict.permission === 'ask') part.hook = verdict.note;
     // Under "review" the teammate's model looks at these first, but not in place of a user that a hook asks for.
-    if (ctx.bot.policy === 'review' && !part.hook && (tool.risky || guardAsks)) {
+    if (now.policy === 'review' && !part.hook && (tool.risky || now.guardAsks)) {
       part.review = { verdict: 'checking' };
       update();
       const found = await review(part, tool, args, msg, ctx, callModel);
       delete part.review;
       if (ctx.signal.aborted) throw new Error('Not run: the user stopped the work while this was checked.');
-      part.review = found;
+      now = settings(); // the user may have changed them during the check
+      if (now.policy === 'review' || found.verdict === 'ask') part.review = found;
     }
-    if (part.review ? part.review.verdict === 'ask' : policyAsks || guardAsks || part.hook) {
+    if (part.review ? part.review.verdict === 'ask' : now.policyAsks || now.guardAsks || part.hook) {
       const id = newId('ap');
       part.status = 'approval';
       part.approvalId = id;
-      if (guardAsks) part.guard = true;
+      if (now.guardAsks) part.guard = true;
       const decision = await new Promise<Decision>((resolve) => {
         approvals.set(id, { id, botId: ctx.bot.id, threadId: ctx.thread.id, title: ctx.thread.title, bot: ctx.bot.name, tool: part.name, resolve });
         ctx.signal.addEventListener('abort', () => resolve('deny'), { once: true });
@@ -813,9 +829,9 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
       if (decision === 'deny') throw new Denied();
       // What a hook or the AI check asks about is answered for this call only: the answer changes no setting.
       const once = part.hook || part.review;
-      if (decision === 'always' && !guardAsks && !once) {
-        // The run may hold a copy of the teammate, and so may its other subagents.
-        for (const b of [...running.values()].map((r) => r.bot).concat(db.bots)) if (b.id === ctx.bot.id && b.policy === 'ask') b.policy = 'auto';
+      if (decision === 'always' && !now.guardAsks && !once) {
+        const bot = current(ctx.bot);
+        if (bot.policy === 'ask') bot.policy = 'auto';
         save('bots');
         emit({ type: 'changed', what: 'bots' });
       } else if (decision === 'conversation' && !once) {

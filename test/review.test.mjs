@@ -412,6 +412,186 @@ test('the other policies ask the user as before, and no check is made', async ()
   assert.equal(checks().length, 0);
 });
 
+// ---------- a setting that changes during a run ----------
+
+const firstDone = (t) => until(async () => tools(await lastBot(t))[0]?.status === 'done', 'the first call');
+/** Start a run that stops at a gate before its second step, change the teammate there, and let the run go on. */
+async function changedMidRun(from, to, ...steps) {
+  const bot = await newBot(from);
+  const t = await dm(bot);
+  const gate = `mid${++n}`;
+  await send(t, play([['list_dir', {}]], { gate, tools: steps }, 'ok'));
+  await firstDone(t);
+  await api('PUT', `/api/bots/${bot.id}`, to);
+  mock.gates.add(gate);
+  return { bot, t, call: async () => tools(await lastBot(t))[1] };
+}
+
+test('a run follows the autonomy setting as it is now, not as it was at the start', async () => {
+  const stopped = await changedMidRun({ policy: 'auto' }, { policy: 'readonly' }, write());
+  await idle();
+  const part = await stopped.call();
+  assert.equal(part.status, 'error');
+  assert.match(part.result, /set to Read-only/);
+  assert.equal(fs.existsSync(inWs(stopped.bot, 'note.txt')), false);
+
+  const careful = await changedMidRun({ policy: 'auto' }, { policy: 'ask' }, write());
+  const ask = await asksFor(careful.t);
+  assert.deepEqual([ask.review, ask.guard], [undefined, undefined]);
+  await decide(ask, 'deny');
+  await idle();
+  assert.equal(checks().length, 0);
+
+  const checked = await changedMidRun({ policy: 'auto' }, { policy: 'review' }, write());
+  await idle();
+  assert.equal((await checked.call()).review.verdict, 'approve');
+
+  const freed = await changedMidRun({ policy: 'ask' }, { policy: 'auto' }, write());
+  await idle();
+  assert.deepEqual([(await freed.call()).status, (await freed.call()).decision], ['done', undefined]);
+});
+
+test('a run follows the switch for outside content as it is now', async () => {
+  const bot = await newBot({ policy: 'auto', guard: false });
+  const t = await dm(bot);
+  await send(t, play([fetchPage()], { gate: 'guard', tools: [write()] }, 'ok'));
+  await firstDone(t);
+  await api('PUT', `/api/bots/${bot.id}`, { guard: true });
+  mock.gates.add('guard');
+  const ask = await asksFor(t);
+  assert.equal(ask.guard, true);
+  await decide(ask, 'deny');
+  await idle();
+});
+
+test('a setting that changes during the check counts, whatever the check says', async () => {
+  for (const [to, more] of [['readonly'], ['ask'], ['auto', [fetchPage()]], ['auto']]) {
+    const bot = await newBot();
+    const t = await dm(bot);
+    const gate = `check${++n}`;
+    mock.requests.length = 0;
+    mock.review = { gate, text: 'APPROVE\nFine.' };
+    await send(t, play(...(more ? [more] : []), [write()], 'ok'));
+    await until(() => checks().length, 'the check');
+    await api('PUT', `/api/bots/${bot.id}`, { policy: to });
+    mock.gates.add(gate);
+    if (to === 'ask' || more) {
+      const ask = await asksFor(t);
+      assert.deepEqual([ask.review, ask.guard], [undefined, more ? true : undefined], `${to}: asked as that setting asks`);
+      await decide(ask, 'deny');
+    }
+    await idle();
+    const part = tools(await lastBot(t)).at(-1);
+    assert.equal(part.status, to === 'readonly' ? 'error' : to === 'ask' || more ? 'denied' : 'done', to);
+    assert.equal(fs.existsSync(inWs(bot, 'note.txt')), to === 'auto' && !more, to);
+  }
+});
+
+test('a check that says ask still asks after a switch to Autonomous', async () => {
+  const bot = await newBot();
+  const t = await dm(bot);
+  mock.review = { ...ASK, gate: 'ask-stands' };
+  await send(t, play([write()], 'ok'));
+  await until(() => checks().length, 'the check');
+  await api('PUT', `/api/bots/${bot.id}`, { policy: 'auto' });
+  mock.gates.add('ask-stands');
+  const ask = await asksFor(t);
+  assert.equal(ask.review.reason, 'It sends your notes to a stranger.');
+  await decide(ask, 'deny');
+  await idle();
+});
+
+test('"always" on an open prompt turns Ask first into Autonomous and undoes no setting made since', async () => {
+  for (const [from, outside, to, then] of [
+    ['ask', false, 'readonly', 'readonly'],
+    ['ask', false, 'review', 'review'],
+    ['auto', true, 'ask', 'ask'],
+    ['ask', true, undefined, 'auto'],
+  ]) {
+    const what = `${from}${outside ? ' with outside content' : ''}, then ${to}`;
+    const bot = await newBot({ policy: from });
+    const t = await dm(bot);
+    await send(t, play(...(outside ? [[fetchPage()]] : []), [write()], 'ok'));
+    const ask = await asksFor(t);
+    assert.equal(ask.guard, from === 'auto' ? true : undefined, what);
+    if (to) await api('PUT', `/api/bots/${bot.id}`, { policy: to });
+    await decide(ask, 'always');
+    await idle();
+    assert.equal((await botNow(bot)).policy, then, what);
+    assert.equal(tools(await lastBot(t)).at(-1).status, 'done', `${what}: the user allowed this very call`);
+  }
+});
+
+test('outside content follows a request of a teammate whose actions are checked only since its run began', async () => {
+  const works = await newBot({ policy: 'auto', guard: false });
+  const asks = await newBot({ policy: 'auto', guard: false });
+  const t = await dm(asks);
+  await send(t, play([fetchPage()], { gate: 'now-checked', tools: [['ask_teammate', { teammate: works.name, message: 'Hello' }]] }, 'ok'));
+  await firstDone(t);
+  await api('PUT', `/api/bots/${asks.id}`, { policy: 'review' });
+  mock.gates.add('now-checked');
+  await idle();
+  assert.ok((await api('GET', '/api/threads')).find((x) => x.kind === 'internal' && x.members.includes(works.id)).untrustedSince);
+});
+
+test('a changed setting reaches running subagents, and one that may only read stays that way', async () => {
+  const plugin = await hooked({ sessionStart: '' }); // subagents come with a plugin
+  for (const readonly of [false, true]) {
+    const bot = await newBot({ policy: readonly ? 'ask' : 'auto', plugins: [plugin] });
+    const t = await dm(bot);
+    const gate = `sub${++n}`;
+    const inner = play([['list_dir', {}]], { gate, tools: [write()] }, 'sub done');
+    await send(t, play([['task', { description: 'sub', prompt: inner, readonly }]], [write('y', 'main.txt')], 'ok'));
+    await firstDone(await until(async () => tools(await lastBot(t))[0]?.threadId, 'the subagent'));
+    await api('PUT', `/api/bots/${bot.id}`, { policy: readonly ? 'auto' : 'readonly' });
+    mock.gates.add(gate);
+    await idle();
+    const [task, main] = tools(await lastBot(t));
+    const part = tools(await lastBot(task.threadId))[1];
+    assert.deepEqual([part.status, fs.existsSync(inWs(bot, 'note.txt'))], ['error', false]);
+    assert.match(part.result, readonly ? /Unknown tool/ : /set to Read-only/);
+    assert.equal(main.status, readonly ? 'done' : 'error', 'the run that started it follows the setting too');
+  }
+});
+
+test('outside content follows a request to a teammate that waited while a setting changed', async () => {
+  for (const [asker, worker, change] of [['review', 'auto', { asker: 'ask' }], ['auto', 'readonly', { worker: 'review' }]]) {
+    const works = await newBot({ policy: worker });
+    const asks = await newBot({ policy: asker, guard: asker !== 'auto' });
+    const ask = (...script) => ['ask_teammate', { teammate: works.name, message: play(...script) }];
+    const gate = `busy${++n}`;
+    const [first, t] = [await dm(asks), await dm(asks)];
+    await send(first, play([ask({ gate, text: 'FIRST' })], 'ok'));
+    await until(async () => (await status()).bots[works.id] === 'working', 'the first request');
+    await send(t, play([fetchPage()], [ask([write()], 'REPLY')], 'ok'));
+    await until(async () => tools(await lastBot(t))[1]?.status === 'running', 'the second request');
+    if (change.asker) await api('PUT', `/api/bots/${asks.id}`, { policy: change.asker });
+    if (change.worker) await api('PUT', `/api/bots/${works.id}`, { policy: change.worker });
+    mock.gates.add(gate);
+    const between = (await api('GET', '/api/threads')).find((x) => x.kind === 'internal' && x.members.includes(works.id)).id;
+    if (change.asker) {
+      const prompt = await asksFor(between);
+      assert.equal(prompt.guard, true, 'the teammate asks the user before it writes');
+      await decide(prompt, 'deny');
+    }
+    await idle();
+    assert.equal(fs.existsSync(inWs(works, 'note.txt')), !change.asker);
+    if (change.worker) assert.match(section(checks().at(-1), 'setting')[0], /holds content from outside/);
+  }
+});
+
+test('a subagent started after the change gets the setting as it is now', async () => {
+  const bot = await newBot({ policy: 'auto', plugins: [await hooked({ sessionStart: '' })] });
+  const t = await dm(bot);
+  await send(t, play([['list_dir', {}]], { gate: 'late-sub', tools: [['task', { description: 'sub', prompt: play([write()], 'sub done') }]] }, 'ok'));
+  await firstDone(t);
+  await api('PUT', `/api/bots/${bot.id}`, { policy: 'readonly' });
+  mock.gates.add('late-sub');
+  await idle();
+  const [, task] = tools(await lastBot(t));
+  assert.match(tools(await lastBot(task.threadId))[0].result, /Unknown tool/, 'it is not even offered the tool');
+});
+
 // ---------- who wrote what ----------
 
 test('the check gets the user\'s words, the profile and earlier calls, each in its own section', async () => {

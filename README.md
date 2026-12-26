@@ -228,7 +228,9 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 - **The AI check is a judgement, not a sandbox.** "Ask when unsure" relies on the teammate's own model, which
   can be wrong and can be tricked. It also doesn't know what a tool returned, so it can miss that an
   action rests on something planted there. Use "Ask first" where a mistake would be costly.
-- **A changed autonomy setting counts from the teammate's next run.** Press Stop to end the current one.
+- **A changed autonomy setting counts from the teammate's next action**, also in work that is under way. An
+  action that already runs goes on until you press Stop, except that "Read-only" ends the servers of the teammate's
+  plugins at once. Turning off a tool, such as the shell, and loosening "Read-only" count from the next run.
 - **A routine's instructions count as your words** in that check, also when a teammate saved the routine.
   Read a saved routine before you rely on it.
 - **Single user.** One access token per runtime, which can be rotated; no accounts or roles.
