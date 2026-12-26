@@ -32,7 +32,7 @@ function decide(body) {
   if (body.model === 'responses-or-none' && body.reasoning_effort !== 'none')
     return { status: 400, error: "This model only supports reasoning via the Responses API. Use /v1/responses or set reasoning_effort to 'none'." };
   // "do [step, ...]" plays a script, one step per model call: a list of [tool, args] pairs called together,
-  // a reply text, or { text, meet: [key, n] } to answer only once n requests wait at that key, or { hang: true }.
+  // a reply text, or { hang: true }.
   // { gate: key, text } or { gate: key, tools: [[tool, args], ...] } answers once the test adds key to server.gates.
   const scriptIdx = body.messages.findLastIndex((m) => m.role === 'user' && SCRIPT.test(textOf(m)));
   if (scriptIdx >= 0) {
@@ -130,12 +130,6 @@ export function startMock(port = 0) {
       }
       if (d.hang) return void server.hung.push(res);
       while (d.gate && !server.gates.has(d.gate) && !res.destroyed) await new Promise((r) => setTimeout(r, 10));
-      if (d.meet) {
-        const [key, n] = d.meet;
-        server.met[key] = (server.met[key] ?? 0) + 1;
-        for (const end = Date.now() + 3000; server.met[key] < n && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
-        if (server.met[key] < n) d.text = 'waited alone';
-      }
       const calls = d.tools ?? (d.tool ? [d.tool] : []);
       if (anthropic) {
         const nr = server.requests.length;
@@ -178,7 +172,6 @@ export function startMock(port = 0) {
   });
   server.requests = [];
   server.headers = [];
-  server.met = {};
   server.hung = [];
   server.review = { text: 'APPROVE\nIt is what you asked for.' };
   server.gates = new Set();
