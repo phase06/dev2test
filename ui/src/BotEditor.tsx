@@ -144,7 +144,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
             </Field>
             <Field
               label="Effort"
-              hint="How hard the model thinks before acting. Higher is slower and costs more. Claude Opus 5.5 defaults to Medium; other models may ignore or reject this."
+              hint="How hard the model thinks before acting. Higher is slower and costs more. Claude Opus 5.5 and 5.6, Sonnet 5.6 and Haiku 5.5 default to Medium; other models may ignore or reject this."
             >
               <select value={d.effort ?? ''} onChange={(e) => set({ effort: (e.target.value || undefined) as Bot['effort'] })}>
                 <option value="">Model default</option>

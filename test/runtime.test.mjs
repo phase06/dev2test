@@ -894,6 +894,21 @@ test('Claude 5: a fallback mid-reply runs only the fallback model\'s tool calls 
   }
 });
 
+test('Claude 5: a fallback is asked for only on models that have one', async () => {
+  const { srv, seen, url } = await claudeServer(() => ({ blocks: [{ type: 'text', text: 'ok' }] }));
+  try {
+    for (const [model, has] of [['claude-opus-5-6', true], ['claude-sonnet-5-6', true], ['claude-sonnet-5-5', true], ['claude-sonnet-5', false], ['claude-haiku-5-5', false]]) {
+      const bot = await claudeBot(`Fb${model}`, url, model, { provider: { fallbacks: true } });
+      const t = await api('POST', '/api/threads', { members: [bot.id] });
+      await say(t.id, 'hi');
+      const { body, beta } = seen.at(-1);
+      assert.deepEqual([body.model, body.fallbacks, beta.includes('server-side-fallback-2026-07-01')], [model, has ? 'default' : undefined, has]);
+    }
+  } finally {
+    srv.close();
+  }
+});
+
 test('effort maps to reasoning_effort on OpenAI-compatible providers', async () => {
   const bot = await api('POST', '/api/bots', { name: 'Eff', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host', effort: 'xhigh' });
   const t = await api('POST', '/api/threads', { members: [bot.id] });

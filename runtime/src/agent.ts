@@ -783,7 +783,8 @@ async function review(part: ToolPart, tool: Tool, args: object, msg: Message, { 
       earlier: msg.parts.slice(0, msg.parts.indexOf(part)).filter((p): p is ToolPart => p.type === 'tool'),
       action: { def: tool.def, mcp: tool.mcp, args },
     });
-    return readVerdict(await call(request, [], { signal: AbortSignal.any([signal, timeout]) }));
+    // No fallback: after one, the API can send the same check straight to the other model, and nothing in the answer would say so.
+    return readVerdict(await call(request, [], { signal: AbortSignal.any([signal, timeout]), fallbacks: false }));
   } catch (e: any) {
     return askUser(timeout.aborted ? `The AI check gave no answer within ${REVIEW_SECONDS} seconds.` : `The AI check could not be made. ${e?.message || e}`);
   }
