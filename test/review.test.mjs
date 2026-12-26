@@ -166,7 +166,7 @@ for (const [what, review, reason] of [
   ['more than the word in the first line', { text: 'APPROVE it\nFine.' }, /no clear answer/],
   ['the word in lower case', { text: 'approve\nFine.' }, /no clear answer/],
   ['a word that starts the same', { text: 'APPROVED' }, /no clear answer/],
-  ['a refusal', { text: 'APPROVE\nFine.', stop: 'content_filter' }, /declined/],
+  ['a refusal', { text: 'APPROVE\nFine.', stop: 'content_filter' }, /declined .* nothing has checked it\. .* where it sends data\.$/],
   ['an answer that was cut off', { text: 'APPROVE\nFi', stop: 'length' }, /cut off/],
   ['a stop for an unknown reason', { text: 'APPROVE\nFine.', stop: 'pause' }, /no clear answer/],
   ['an answer without a stop reason', { text: 'APPROVE\nFi', stop: null }, /no clear answer/],
@@ -194,7 +194,7 @@ async function rawProvider(kind, stream, reply) {
       res.end(body.stream && events ? events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') : JSON.stringify(whole));
     };
     if (kind === 'anthropic') {
-      const { content, stop_reason } = check ? reply : data.includes('tool_result') ? { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' } : { content: [{ type: 'tool_use', id: 't1', name: 'write_file', input: { path: 'note.txt', content: 'x' } }], stop_reason: 'tool_use' };
+      const { content, stop_reason, stop_details } = check ? reply : data.includes('tool_result') ? { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' } : { content: [{ type: 'tool_use', id: 't1', name: 'write_file', input: { path: 'note.txt', content: 'x' } }], stop_reason: 'tool_use' };
       const usage = { input_tokens: 1, output_tokens: 1 };
       const start = { type: 'message_start', message: { model: body.model, usage } };
       const blocks = content.flatMap((b, index) => [
@@ -202,7 +202,7 @@ async function rawProvider(kind, stream, reply) {
         ...(b.type === 'tool_use' ? [{ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } }] : []),
         { type: 'content_block_stop', index },
       ]);
-      return answer([start, ...blocks, ...(stop_reason ? [{ type: 'message_delta', delta: { stop_reason }, usage }, { type: 'message_stop' }] : [])], { model: body.model, content, stop_reason, usage });
+      return answer([start, ...blocks, ...(stop_reason ? [{ type: 'message_delta', delta: { stop_reason, stop_details }, usage }, { type: 'message_stop' }] : [])], { model: body.model, content, stop_reason, stop_details, usage });
     }
     // This model takes tools on /v1/responses only, so its checks go there too.
     if (!req.url.endsWith('/responses')) return answer(null, { error: { message: 'Function tools with reasoning_effort are not supported in /v1/chat/completions. To use function tools, use /v1/responses.' } }, 400);
@@ -224,6 +224,7 @@ for (const [what, kind, reply, reason, streams = [true, false]] of [
   ['Claude: a finished approval', 'anthropic', { content: approve, stop_reason: 'end_turn' }, null],
   ['Claude: an approval before another model took over', 'anthropic', { content: [...fallback, { type: 'text', text: 'ASK\nIt deletes files.' }], stop_reason: 'end_turn' }, /declined/],
   ['Claude: an approval after the first model declined', 'anthropic', { content: [fallback[1], ...approve], stop_reason: 'end_turn' }, /declined/],
+  ['Claude: a refusal that says why', 'anthropic', { content: [], stop_reason: 'refusal', stop_details: { category: 'cyber', explanation: 'Looks like stolen data.' } }, /nothing has checked it\. .* \(category: cyber — Looks like stolen data\)$/],
   ['Claude: a stream that ended early', 'anthropic', { content: approve }, /no clear answer/, [true]],
   ['Responses API: a finished approval', 'openai', { status: 'completed', text: 'APPROVE\nFine.' }, null],
   ['Responses API: an answer that was cut off', 'openai', { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, text: 'APPROVE\nFi' }, /cut off/],

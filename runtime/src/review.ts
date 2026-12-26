@@ -1,7 +1,7 @@
 // The AI check behind "Ask when unsure": what the model is shown about a call, and how its answer is read.
 // A model or a page may have written what is judged here, so the check always knows who wrote what.
 import type { Review, ToolStatus } from './types';
-import type { ChatMsg, ChatResult, ToolDef } from './providers';
+import { whyDeclined, type ChatMsg, type ChatResult, type ToolDef } from './providers';
 import { clip, type Tool } from './tools';
 
 /** Everything is counted in characters. */
@@ -114,7 +114,10 @@ export const askUser = (reason: string): Review => ({ verdict: 'ask', reason: sh
 
 /** Read the model's answer. Whatever is not a clear and finished approval goes to the user. */
 export function readVerdict(res: ChatResult): Review {
-  if (res.refusal || res.fellBack || res.stopReason === 'refusal') return askUser('The model declined to check this action.');
+  if (res.refusal || res.fellBack || res.stopReason === 'refusal') {
+    const why = whyDeclined(res);
+    return askUser(`The model declined to judge this action, so nothing has checked it. That can mean that it looks harmful. Look closely at what it does and where it sends data.${why ? ` (${why})` : ''}`);
+  }
   if (res.stopReason === 'max_tokens') return askUser('The answer of the AI check was cut off.');
   const [word, ...rest] = res.content.trim().split('\n').map((l) => l.trim());
   const reason = short(rest.join(' ').replace(/\s+/g, ' ').trim());

@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { AutoSource, Bot, BotStatus, Message, Part, Review, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
-import { chat, ProviderError, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef } from './providers';
+import { chat, ProviderError, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef } from './providers';
 import { HOME, closeStore, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
@@ -1115,7 +1115,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         msg.parts.length = stepStart;
         msg.stepStarts.pop();
         msg.refusal = res.refusal ?? {};
-        const why = [res.refusal?.category && `category: ${res.refusal.category}`, res.refusal?.explanation?.replace(/\.\s*$/, '')].filter(Boolean).join(' — ');
+        const why = whyDeclined(res);
         throw new Error(`${bot.model} declined this request${why ? ` (${why})` : ''}. Rephrase it, or give ${bot.name} a different model.`);
       }
       if (res.raw?.length) {
