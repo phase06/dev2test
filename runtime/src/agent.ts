@@ -1,16 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { AutoSource, Bot, BotStatus, Message, Part, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
+import type { AutoSource, Bot, BotStatus, Message, Part, Review, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
-import { chat, ProviderError, type ChatMsg, type ChatResult, type ImageInput, type ToolDef } from './providers';
-import { closeStore, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
+import { chat, ProviderError, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef } from './providers';
+import { HOME, closeStore, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
 import { startServers } from './servers';
 import { afterTool, beforeTool, dropTranscripts, fire, type Verdict } from './hooks';
 import { charge, chargeUnmetered, overLimit, priceFor } from './pricing';
 import { record, type RunRecord } from './history';
+import { askUser, readVerdict, reviewRequest } from './review';
 
 /** Thrown to stop a run at a spending limit. */
 class LimitReached extends Error {}
@@ -27,6 +28,7 @@ const IMAGE_TOKENS = 1600; // rough cost of one image, for the context estimate
 const MAX_RESTARTS = 3; // times a run goes on after a restart; it may be what brings the runtime down
 const MAX_OFF = 24 * 3600_000; // work cut off longer ago than this does not go on by itself
 const MAX_WAIT = 10_000; // how long cut-off work waits for the connectors to start
+const REVIEW_SECONDS = 60; // how long the AI check of a call may take
 
 type ToolPart = Extract<Part, { type: 'tool' }>;
 interface Approval extends WaitingCall {
@@ -55,6 +57,7 @@ const emitStatus = () => emit({ type: 'status', status: snapshot() });
 /**
  * approve / deny: this call. always: switch the teammate to Autonomous (ask-policy approvals).
  * conversation: stop asking because of untrusted content in this conversation (guard approvals).
+ * When a plugin's hook or the AI check wants the user to look, the last two are plain approvals.
  */
 export type Decision = 'approve' | 'deny' | 'always' | 'conversation';
 
@@ -376,7 +379,7 @@ async function compactRun(ctx: ToolCtx, msg: Message, o: CtxOpts, tools: ToolDef
   await fire(ctx, 'preCompact', { tokens: total, limit: budget, messages: open.length, folding: open.indexOf(keepFrom), first: !msg.runSummary });
   try {
     const context = [...buildContext(bot, thread, o), { role: 'user' as const, content: RUN_SUMMARISER }];
-    const res = await call(context, tools, 'none');
+    const res = await call(context, tools, { toolChoice: 'none' });
     const text = res.content.trim();
     if (!text) throw new Error('empty summary');
     msg.runSummary = { text, upTo: keepFrom };
@@ -404,7 +407,8 @@ function estimateTokensOfParts(m: Message, from: number, to: number) {
   return Math.ceil(chars / 4) + images * IMAGE_TOKENS;
 }
 
-type CallFn = (ctx: ChatMsg[], tools: ToolDef[], toolChoice?: 'auto' | 'none', onDelta?: (t: string) => void, onNote?: (t: string) => void) => Promise<ChatResult>;
+/** Call the run's model. Throws when a spending limit is reached, and counts the cost otherwise. */
+type CallFn = (ctx: ChatMsg[], tools: ToolDef[], opts?: Opts) => Promise<ChatResult>;
 
 /** Models (provider id + model) that rejected image input; their requests are sent without images. */
 const noVision = new Set<string>();
@@ -500,7 +504,7 @@ function route(thread: Thread, msg: Message) {
   for (const id of targets) wake(thread, id, msg);
 }
 
-async function delegate(from: Bot, name: string, message: string): Promise<string> {
+async function delegate({ bot: from, thread: asking }: ToolCtx, name: string, message: string): Promise<string> {
   const to = db.bots.find((b) => b.id !== from.id && b.name.toLowerCase() === name.trim().replace(/^@/, '').toLowerCase());
   if (!to) return `No teammate named "${name}". Teammates: ${db.bots.filter((b) => b.id !== from.id).map((b) => b.name).join(', ') || '(none)'}`;
   const key = [from.id, to.id].sort();
@@ -513,6 +517,8 @@ async function delegate(from: Bot, name: string, message: string): Promise<strin
   }
   const t = thread;
   return enqueue(t.id, async () => {
+    // The AI check may have let this request through or may judge what follows, with no user to know where it came from.
+    if (asking.untrustedSince && (from.policy === 'review' || to.policy === 'review')) markUntrusted(t);
     postMessage(t, { type: 'bot', id: from.id, name: from.name }, message, false);
     const answer = (await converse(t, to.id, 1)).text || '(the teammate returned no text)';
     return t.untrustedSince ? UNTRUSTED_RELAY + answer : answer;
@@ -710,7 +716,47 @@ class Denied extends Error {
   }
 }
 
-async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCtx) {
+/** What the user wrote in a thread, a routine's prompt included, as far as a run has taken it in: a hook may still block the rest. */
+function wordsIn(thread: Thread): Message[] {
+  const all = messages(thread.id);
+  const joined = new Set(all.flatMap((m) => m.joined?.map((j) => j.id) ?? []));
+  const last = all.findLastIndex((m) => m.author.type === 'bot' && !!(m.stepStarts ?? m.parts).length);
+  // Crew's notices in a routine's thread differ from its prompt only in the name.
+  const byUser = (m: Message) => m.author.type === 'user' || (thread.kind === 'routine' && m.author.type === 'system' && !m.auto && m.author.name !== 'Crew');
+  return all.filter((m, i) => m.blocked === undefined && byUser(m) && (i < last || joined.has(m.id)));
+}
+
+/** What AI teammates wrote to give the teammate its work in a thread. */
+function requestsIn(thread: Thread, bot: Bot): Message[] {
+  const all = messages(thread.id);
+  if (thread.parentId) return all.filter((m) => m.author.type === 'system' && !m.auto);
+  // Two teammates share a thread, whoever asks: earlier ones may be answers.
+  const last = thread.kind === 'internal' && all.findLast((m) => m.author.type === 'bot' && m.author.id !== bot.id);
+  return last ? [last] : [];
+}
+
+/** Let the teammate's model check a call. Whatever goes wrong, the user decides. */
+async function review(part: ToolPart, tool: Tool, args: object, msg: Message, { bot, thread, ws, signal }: ToolCtx, call: CallFn): Promise<Review> {
+  const chain: Thread[] = [];
+  for (let t: Thread | undefined = thread; t; t = db.threads.find((p) => p.id === t!.parentId)) chain.unshift(t);
+  const timeout = AbortSignal.timeout(REVIEW_SECONDS * 1000);
+  try {
+    const request = reviewRequest({
+      user: chain.flatMap((t) => wordsIn(t).map(textOf)),
+      requests: chain.flatMap((t) => requestsIn(t, bot).map(textOf)),
+      teammate: bot,
+      runsIn: { container: bot.isolation === 'container', network: db.config.sandbox.network, os: os.platform(), workspace: ws, crewData: HOME },
+      outside: !!thread.untrustedSince,
+      earlier: msg.parts.slice(0, msg.parts.indexOf(part)).filter((p): p is ToolPart => p.type === 'tool'),
+      action: { def: tool.def, mcp: tool.mcp, args },
+    });
+    return readVerdict(await call(request, [], { signal: AbortSignal.any([signal, timeout]) }));
+  } catch (e: any) {
+    return askUser(timeout.aborted ? `The AI check gave no answer within ${REVIEW_SECONDS} seconds.` : `The AI check could not be made. ${e?.message || e}`);
+  }
+}
+
+async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCtx, callModel: CallFn) {
   const update = () => emit({ type: 'message', message: msg });
   const added: (string | undefined)[] = []; // what hooks add to the result
   let call: Parameters<typeof beforeTool>[1] | undefined;
@@ -740,7 +786,16 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
     const policyAsks = tool.risky && ctx.bot.policy === 'ask';
     const guardAsks = !policyAsks && guardActive(ctx.bot, ctx.thread) && (tool.risky || PERSISTENT.has(tool.def.name));
     if (verdict.permission === 'ask') part.hook = verdict.note;
-    if (policyAsks || guardAsks || part.hook) {
+    // Under "review" the teammate's model looks at these first, but not in place of a user that a hook asks for.
+    if (ctx.bot.policy === 'review' && !part.hook && (tool.risky || guardAsks)) {
+      part.review = { verdict: 'checking' };
+      update();
+      const found = await review(part, tool, args, msg, ctx, callModel);
+      delete part.review;
+      if (ctx.signal.aborted) throw new Error('Not run: the user stopped the work while this was checked.');
+      part.review = found;
+    }
+    if (part.review ? part.review.verdict === 'ask' : policyAsks || guardAsks || part.hook) {
       const id = newId('ap');
       part.status = 'approval';
       part.approvalId = id;
@@ -756,13 +811,14 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
       part.decision = decision;
       emitStatus();
       if (decision === 'deny') throw new Denied();
-      // What a hook asks about is answered for this call only: the answer changes no setting.
-      if (decision === 'always' && !guardAsks && !part.hook) {
+      // What a hook or the AI check asks about is answered for this call only: the answer changes no setting.
+      const once = part.hook || part.review;
+      if (decision === 'always' && !guardAsks && !once) {
         // The run may hold a copy of the teammate, and so may its other subagents.
         for (const b of [...running.values()].map((r) => r.bot).concat(db.bots)) if (b.id === ctx.bot.id && b.policy === 'ask') b.policy = 'auto';
         save('bots');
         emit({ type: 'changed', what: 'bots' });
-      } else if (decision === 'conversation' && !part.hook) {
+      } else if (decision === 'conversation' && !once) {
         ctx.thread.guardOff = true;
         save('threads');
         emit({ type: 'changed', what: 'threads' });
@@ -913,7 +969,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
   const run = { abort, bot, threadId };
   running.set(msg.id, run);
   emitStatus();
-  const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, delegate: (n, m) => delegate(bot, n, m), subagent: (a, started) => subagent(ctx, a, started) };
+  const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, delegate: (n, m) => delegate(ctx, n, m), subagent: (a, started) => subagent(ctx, a, started) };
 
   try {
     const provider = db.config.providers.find((p) => p.id === bot.providerId);
@@ -952,11 +1008,11 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const defs = tools.map((t) => t.def);
     const visionKey = `${provider.id}\u0000${bot.model}`;
     const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0, ...msg.usage };
-    const call: CallFn = async (messagesIn, toolDefs, toolChoice, onDelta, onNote) => {
+    const call: CallFn = async (messagesIn, toolDefs, more) => {
       checkLimit();
       let res: ChatResult;
       const hasImages = messagesIn.some((m) => m.images?.length);
-      const opts = { signal: abort.signal, onDelta, onNote, toolChoice, effort: bot.effort };
+      const opts: Opts = { signal: abort.signal, effort: bot.effort, ...more };
       try {
         res = await chat(provider, bot.model, messagesIn, toolDefs, opts);
       } catch (e) {
@@ -1014,7 +1070,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       const stepStart = msg.parts.length;
       msg.stepStarts.push(stepStart);
       await join(msg.stepStarts.length - 1);
-      const res = await call(context(), defs, 'auto', onDelta, onNote);
+      const res = await call(context(), defs, { onDelta, onNote });
       if (res.stopReason === 'refusal') {
         // A decline can come after partial output; that partial is not a real answer, so drop it.
         msg.parts.length = stepStart;
@@ -1043,7 +1099,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         const next = parts.slice(from, i).values();
         await Promise.all(
           Array.from({ length: Math.min(i - from, MAX_SUBAGENTS) }, async () => {
-            for (const p of next) if (!abort.signal.aborted) await execTool(p, tools, msg, ctx);
+            for (const p of next) if (!abort.signal.aborted) await execTool(p, tools, msg, ctx, call);
           }),
         );
       }
@@ -1081,7 +1137,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       ...(thread.untrustedSince ? { untrusted: true } : {}),
       tools: msg.parts
         .filter((p): p is ToolPart => p.type === 'tool')
-        .map((p) => ({ name: p.name, args: p.args.slice(0, 300), status: p.status, ...(p.decision ? { decision: p.decision } : {}), ...(p.untrusted ? { untrusted: true } : {}) })),
+        .map((p) => ({ name: p.name, args: p.args.slice(0, 300), status: p.status, ...(p.review ? { review: p.review.verdict } : {}), ...(p.decision ? { decision: p.decision } : {}), ...(p.untrusted ? { untrusted: true } : {}) })),
     });
     save(`messages/${threadId}`);
     touch(thread);

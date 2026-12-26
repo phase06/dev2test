@@ -97,6 +97,7 @@ function cutOff(m: Message) {
           : 'Crew restarted while this ran. It may have done all of its work, a part or nothing. Check before you run it again.';
     p.status = 'error';
     delete p.approvalId;
+    if (p.review?.verdict === 'checking') delete p.review;
     delete p.untrusted; // nothing it returned is here
   }
 }

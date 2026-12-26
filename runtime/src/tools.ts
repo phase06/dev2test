@@ -30,7 +30,7 @@ export interface ToolCtx {
 }
 export interface Tool {
   def: ToolDef;
-  /** Risky tools need approval under the "ask" policy and are removed under "readonly". */
+  /** Risky tools need approval under the "ask" policy, get an AI check under "review" and are removed under "readonly". */
   risky?: boolean;
   /** Output comes from outside (web, browser, connectors) and may carry injected instructions. Decided per call when a function. */
   untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
@@ -63,7 +63,7 @@ async function saveImages(ws: string, dir: string, images: { mediaType: string; 
 }
 
 const MAX_OUT = 16000;
-const clip = (s: string, max = MAX_OUT) =>
+export const clip = (s: string, max = MAX_OUT) =>
   s.length <= max ? s : s.slice(0, max / 2) + `\n…[${s.length - max} characters omitted]…\n` + s.slice(-max / 2);
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({

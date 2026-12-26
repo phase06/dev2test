@@ -234,7 +234,7 @@ function Home({ rt, go, openDm }: { rt: Runtime; go: (v: View) => void; openDm: 
               <dl>
                 <dt>Status</dt><dd className={st}>{st === 'approval' ? 'Needs your approval' : st === 'working' ? 'Working' : 'Idle'}</dd>
                 <dt>Model</dt><dd>{prov ? `${b.model || '—'} · ${prov.name}` : 'No provider'}</dd>
-                <dt>Autonomy</dt><dd>{{ ask: 'Asks first', auto: 'Autonomous', readonly: 'Read-only' }[b.policy]}</dd>
+                <dt>Autonomy</dt><dd>{{ ask: 'Asks first', review: 'Asks when unsure', auto: 'Autonomous', readonly: 'Read-only' }[b.policy]}</dd>
                 <dt>Runs in</dt><dd>{b.isolation === 'container' ? 'Own container' : 'Host'}</dd>
                 <dt>This month</dt>
                 <dd className={b.monthlyLimit && (rt.spend?.bots[b.id] ?? 0) >= b.monthlyLimit * 0.8 ? 'approval' : ''}>

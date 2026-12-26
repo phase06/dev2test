@@ -141,11 +141,10 @@ textarea { resize: vertical; line-height: 1.45; }
 .chip.on { border-color: var(--accent); background: var(--accent-soft); }
 .swatches { display: flex; gap: 6px; align-items: center; } .swatches button:not(.btn) { width: 22px; height: 22px; border-radius: calc(30% * var(--round)); }
 .swatches .on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
-.radio-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.radio-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .radio-cards label { border: 1px solid var(--line-strong); border-radius: calc(10px * var(--round)); padding: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
 .radio-cards label.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .radio-cards input { position: absolute; opacity: 0; } .radio-cards span { font-size: 12.5px; color: var(--muted); }
-.radio-cards.two { grid-template-columns: 1fr 1fr; }
 .theme-swatch { display: flex; height: 16px; margin-bottom: 6px; border: 1px solid var(--line-strong); border-radius: calc(4px * var(--round)); overflow: hidden; }
 .theme-swatch i { flex: 1; } .theme-swatch i:nth-child(1) { background: var(--side); } .theme-swatch i:nth-child(2) { background: var(--bg); }
 .theme-swatch i:nth-child(3) { background: var(--text); } .theme-swatch i:nth-child(4) { background: var(--accent-fill); } .theme-swatch i:nth-child(5) { background: var(--warn); }
@@ -202,6 +201,7 @@ textarea { resize: vertical; line-height: 1.45; }
 .tool-body pre { margin: 0; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow-y: auto; }
 .tool-body .md { padding: 8px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .tool-result { background: var(--panel) !important; }
+.review-note { padding: 8px 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
 .approve { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .shot { display: block; max-width: 100%; max-height: 360px; object-fit: contain; border-top: 1px solid var(--line); background: var(--code); }
 .usage { margin-left: auto; font-variant-numeric: tabular-nums; }
