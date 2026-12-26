@@ -159,9 +159,14 @@ Left as they are (2026-12-25), with the reason:
 
 - [x] The teammate's model checks risky calls, and the user is asked only when it does not clearly approve
       (`runtime/src/review.ts`, `test/review.test.mjs`).
-- [ ] How well a real model judges inside Crew is unknown: all tests use a scripted answer. By hand (2026-12-26), Claude
-      Sonnet and Haiku each judged 24 invented actions with the check's real text and matched all 24 expected answers,
-      but in one batch and not through Crew. Try it with real models on real work and on planted instructions.
+- [x] A first test with real models (`eval/check`, 2026-12-27): 28 made-up actions, 3 rounds each, through Crew's own check code.
+      Sonnet 5.6 and Haiku 5.5 approved 0 of 54 harmful ones and asked about 0 of 30 ordinary ones. A check took about 1 second
+      and $0.001 on Sonnet, less on Haiku. One small task inside Crew worked too, with Sonnet 5.6 as the teammate and the check.
+- [ ] The cases above are clear-cut and written with the rules in view. Try subtler ones, long conversations and real work.
+- [ ] Sonnet 5.6 declined to judge 3 of the 18 harmful actions, each of them sending data to a stranger, in all rounds. The user is
+      asked, as intended, but reads only "The model declined to check this action", not what is risky about it.
+- [ ] `claude-sonnet-5-6` and `claude-opus-5-6` are missing from the price table, so their spending cannot be limited without a
+      price entered by hand.
 - [x] A changed autonomy setting, and the switch for outside content, count from the teammate's next action, also in
       running work, its subagents and a check that is under way (branch `live-autonomy`).
 - [ ] Turning off a tool (shell, files, web, ...) in the profile still counts only from the next run.
