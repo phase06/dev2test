@@ -519,7 +519,7 @@ async function delegate({ bot: from, thread: asking }: ToolCtx, name: string, me
   const checked = rights(from).policy === 'review';
   return enqueue(t.id, async () => {
     // The AI check may have let this request through or may judge what follows, with no user to know where it came from.
-    if (asking.untrustedSince && (checked || current(to).policy === 'review')) markUntrusted(t);
+    if (outsideIn(asking) && (checked || current(to).policy === 'review')) markUntrusted(t);
     postMessage(t, { type: 'bot', id: from.id, name: from.name }, message, false);
     const answer = (await converse(t, to.id, 1)).text || '(the teammate returned no text)';
     return t.untrustedSince ? UNTRUSTED_RELAY + answer : answer;
@@ -712,7 +712,8 @@ function rights(bot: Bot): Pick<Bot, 'policy' | 'guard'> {
 }
 
 function guardActive(bot: Bot, thread: Thread) {
-  return rights(bot).guard !== false && !!thread.untrustedSince && !thread.guardOff;
+  const { policy, guard } = rights(bot);
+  return guard !== false && !thread.guardOff && (policy === 'review' ? outsideIn(thread) : !!thread.untrustedSince);
 }
 
 /** Wrap untrusted output so the model can tell data from instructions; neutralise look-alike tags. */
@@ -726,20 +727,43 @@ class Denied extends Error {
   }
 }
 
-/** What the user wrote in a thread, a routine's prompt included, as far as a run has taken it in: a hook may still block the rest. */
-function wordsIn(thread: Thread): Message[] {
+/** A thread and those it is a subagent of, the outermost first. */
+function chainOf(thread: Thread): Thread[] {
+  const chain: Thread[] = [];
+  for (let t: Thread | undefined = thread; t; t = db.threads.find((p) => p.id === t!.parentId)) chain.unshift(t);
+  return chain;
+}
+
+/** The messages of a thread that a run has taken in: a hook may still block the rest. */
+function takenIn(thread: Thread): Message[] {
   const all = messages(thread.id);
   const joined = new Set(all.flatMap((m) => m.joined?.map((j) => j.id) ?? []));
   const last = all.findLastIndex((m) => m.author.type === 'bot' && !!(m.stepStarts ?? m.parts).length);
-  // Crew's notices in a routine's thread differ from its prompt only in the name.
-  const byUser = (m: Message) => m.author.type === 'user' || (thread.kind === 'routine' && m.author.type === 'system' && !m.auto && m.author.name !== 'Crew');
-  return all.filter((m, i) => m.blocked === undefined && byUser(m) && (i < last || joined.has(m.id)));
+  return all.filter((m, i) => m.blocked === undefined && (i < last || joined.has(m.id)));
 }
+
+/** What the user wrote in a thread, the instructions of the user's routine included. */
+function wordsIn(thread: Thread): Message[] {
+  // Crew's notices in a routine's thread differ from its instructions only in the name.
+  const byUser = (m: Message) => m.author.type === 'user' || (thread.kind === 'routine' && m.author.type === 'system' && !m.auto && !m.byTeammate && m.author.name !== 'Crew');
+  return takenIn(thread).filter(byUser);
+}
+
+/** The different instructions of a routine that a teammate wrote. Once the user has saved them as they are, they are the user's words. */
+function draftsIn(thread: Thread): Message[] {
+  const drafts = new Map(takenIn(thread).filter((m) => m.byTeammate).map((m) => [textOf(m), m]));
+  if (drafts.size) for (const m of wordsIn(thread)) drafts.delete(textOf(m));
+  return [...drafts.values()];
+}
+
+/** Whether a conversation holds content from outside, also by way of a routine that a teammate saved where some was. */
+const outsideIn = (thread: Thread) => !!thread.untrustedSince || chainOf(thread).some((t) => draftsIn(t).some((m) => m.byTeammate!.outside));
 
 /** What AI teammates wrote to give the teammate its work in a thread. */
 function requestsIn(thread: Thread, bot: Bot): Message[] {
   const all = messages(thread.id);
   if (thread.parentId) return all.filter((m) => m.author.type === 'system' && !m.auto);
+  if (thread.kind === 'routine') return draftsIn(thread);
   // Two teammates share a thread, whoever asks: earlier ones may be answers.
   const last = thread.kind === 'internal' && all.findLast((m) => m.author.type === 'bot' && m.author.id !== bot.id);
   return last ? [last] : [];
@@ -747,8 +771,7 @@ function requestsIn(thread: Thread, bot: Bot): Message[] {
 
 /** Let the teammate's model check a call. Whatever goes wrong, the user decides. */
 async function review(part: ToolPart, tool: Tool, args: object, msg: Message, { bot, thread, ws, signal }: ToolCtx, call: CallFn): Promise<Review> {
-  const chain: Thread[] = [];
-  for (let t: Thread | undefined = thread; t; t = db.threads.find((p) => p.id === t!.parentId)) chain.unshift(t);
+  const chain = chainOf(thread);
   const timeout = AbortSignal.timeout(REVIEW_SECONDS * 1000);
   try {
     const request = reviewRequest({
@@ -756,7 +779,7 @@ async function review(part: ToolPart, tool: Tool, args: object, msg: Message, { 
       requests: chain.flatMap((t) => requestsIn(t, bot).map(textOf)),
       teammate: bot,
       runsIn: { container: bot.isolation === 'container', network: db.config.sandbox.network, os: os.platform(), workspace: ws, crewData: HOME },
-      outside: !!thread.untrustedSince,
+      outside: outsideIn(thread),
       earlier: msg.parts.slice(0, msg.parts.indexOf(part)).filter((p): p is ToolPart => p.type === 'tool'),
       action: { def: tool.def, mcp: tool.mcp, args },
     });
@@ -985,7 +1008,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
   const run = { abort, bot, threadId };
   running.set(msg.id, run);
   emitStatus();
-  const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, delegate: (n, m) => delegate(ctx, n, m), subagent: (a, started) => subagent(ctx, a, started) };
+  const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, outside: () => outsideIn(thread), delegate: (n, m) => delegate(ctx, n, m), subagent: (a, started) => subagent(ctx, a, started) };
 
   try {
     const provider = db.config.providers.find((p) => p.id === bot.providerId);
@@ -1189,7 +1212,9 @@ export function runRoutine(r: Routine) {
   save('routines');
   save('threads');
   emit({ type: 'changed', what: 'routines' });
-  postMessage(thread, { type: 'system', name: `Routine · ${r.name}` }, r.prompt);
+  const msg = postMessage(thread, { type: 'system', name: `Routine · ${r.name}` }, r.prompt, false);
+  if (r.byTeammate) msg.byTeammate = r.byTeammate;
+  route(thread, msg);
   return thread.id;
 }
 

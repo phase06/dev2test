@@ -169,7 +169,8 @@ Left as they are (2026-12-25), with the reason:
       about outside content in the asker's conversation: that is passed on when the request starts.
 - [ ] A model that writes its reasoning into the answer, such as some local ones, never starts with APPROVE or ASK, so
       every call goes to the user.
-- [ ] A routine does not record who wrote it, so the check takes one that a teammate saved for the user's words.
+- [x] A routine that a teammate saved is the teammate's words for the check until the user saves it on the Routines page.
+      If it was saved where outside content was, the check is told so (branch `routine-writer`).
 
 ## Spending limits: known limits
 

@@ -195,6 +195,8 @@ export interface Message {
   author: { type: 'user' | 'bot' | 'system'; id?: string; name: string };
   /** Set when Crew posted this by itself: neither a person nor a teammate wrote it. */
   auto?: AutoSource;
+  /** Set on a routine's instructions when a teammate wrote them and the user had not saved them: see Routine. */
+  byTeammate?: Routine['byTeammate'];
   /** A plugin's hook kept this message from the models, for this reason. */
   blocked?: string;
   parts: Part[];
@@ -246,6 +248,8 @@ export interface Routine {
   name: string;
   botId: string;
   prompt: string;
+  /** A teammate wrote the prompt, and the user has not saved it since. `outside`: that conversation held content from outside. */
+  byTeammate?: { outside: boolean };
   /** 5-field cron in the runtime's local time; empty = manual only. */
   cron: string;
   enabled: boolean;

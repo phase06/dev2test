@@ -231,8 +231,9 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 - **A changed autonomy setting counts from the teammate's next action**, also in work that is under way. An
   action that already runs goes on until you press Stop, except that "Read-only" ends the servers of the teammate's
   plugins at once. Turning off a tool, such as the shell, and loosening "Read-only" count from the next run.
-- **A routine's instructions count as your words** in that check, also when a teammate saved the routine.
-  Read a saved routine before you rely on it.
+- **A routine that a teammate saved counts as the teammate's words** in that check, so it asks you more. The
+  Routines page marks it. Once you open it there, read it and save it, it counts as your own words. Routines saved
+  by a version of Crew that did not record the writer count as yours.
 - **Single user.** One access token per runtime, which can be rotated; no accounts or roles.
 - **Plugins:** a container teammate's shell can read every installed plugin, not only the ones it has on,
   and a host teammate's shell can change their files. Such a teammate could change a hook or an MCP server
