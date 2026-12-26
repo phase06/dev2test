@@ -50,7 +50,11 @@ async function addBot(role, policy) {
   await page.getByRole('button', { name: role }).click();
   if (policy) await page.getByText(policy, { exact: true }).click();
   await page.getByText('Host', { exact: true }).click(); // keep the smoke test independent of Docker
-  if (role === 'Reviewer') await shot('teammate-profile');
+  if (role === 'Reviewer') {
+    await shot('teammate-profile');
+    await page.getByRole('heading', { name: 'Autonomy' }).scrollIntoViewIfNeeded();
+    await shot('teammate-autonomy');
+  }
   await page.getByRole('button', { name: 'Add teammate' }).last().click();
   await page.getByPlaceholder(/^Message /).waitFor();
 }
@@ -349,6 +353,30 @@ try {
   await page.getByRole('button', { name: 'Settings changes' }).click();
   await page.locator('.fields code', { hasText: 'historyMonths' }).first().waitFor();
   await shot('history-retention-log');
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+
+  // "Ask when unsure": the AI check says why the user has to look, and leaves a trace when it approves.
+  mock.review = { text: 'ASK\nThe note goes somewhere you did not mention.' };
+  await addBot('Ops assistant', 'Ask when unsure');
+  await send('write a note');
+  await page.getByText('The AI check wants you to look at this: The note goes somewhere you did not mention.').waitFor();
+  const choices = await page.locator('.approve button').allTextContents();
+  if (choices.join() !== 'Approve,Deny') errors.push(`after the AI check the user can choose ${choices.join()}`);
+  await shot('ai-check-asks');
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.getByText(/Done\. Result:/).waitFor();
+  mock.review = { gate: 'checked', text: 'APPROVE\nYou asked for this note.' };
+  await send('write it again');
+  await page.locator('.tool').last().getByText('checking…').waitFor();
+  await shot('ai-check-runs');
+  mock.gates.add('checked');
+  await page.getByText(/Done\. Result:/).nth(1).waitFor();
+  await page.locator('.tool-head').last().click();
+  await page.getByText('Approved by the AI check: You asked for this note.').waitFor();
+  await shot('ai-check-approved');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByText('1 checked by AI').first().waitFor();
+  await shot('ai-check-history');
   await page.getByRole('button', { name: 'Team', exact: true }).click();
 
   // Connect the "remote VM", switch to it, set it up, and copy a teammate across.

@@ -57,7 +57,8 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
   // Approvals are known per teammate, not per thread, so this can only say that the subagent may be the one waiting.
   const subMayAsk = !!sub && (part.status === 'running' || inBackground) && rt.status.bots[sub.members[0]] === 'approval';
   const hookBlocked = part.status === 'denied' && !!part.hook && !part.decision;
-  const status = subMayAsk ? 'may need approval' : inBackground ? 'still working…' : hookBlocked ? 'blocked by plugin' : STATUS_TEXT[part.status];
+  const checking = part.status === 'pending' && part.review?.verdict === 'checking';
+  const status = subMayAsk ? 'may need approval' : inBackground ? 'still working…' : hookBlocked ? 'blocked by plugin' : checking ? 'checking…' : STATUS_TEXT[part.status];
   const decide = (decision: string) => rt.client.post(`/api/approvals/${part.approvalId}`, { decision }).catch(() => {});
   return (
     <div className={`tool ${subMayAsk ? 'approval' : part.status}`}>
@@ -65,6 +66,7 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
       {(open || asking) && (
         <div className="tool-body">
           <pre>{part.name === 'shell' ? `$ ${detail}` : part.args}</pre>
+          {part.review?.verdict === 'approve' && <div className="review-note">Approved by the AI check{part.review.reason ? `: ${part.review.reason}` : '.'}</div>}
           {part.result !== undefined && <pre className="tool-result">{part.result}</pre>}
         </div>
       )}
@@ -74,6 +76,7 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
         </a>
       ))}
       {(asking || hookBlocked) && part.hook && <div className="guard-note">{asking ? 'A plugin asks you to check this: ' : 'A plugin blocked this: '}{part.hook}</div>}
+      {asking && part.review && <div className="guard-note">The AI check wants you to look at this: {part.review.reason}</div>}
       {asking && part.guard && (
         <div className="guard-note">
           This conversation contains content from outside (a web page, the browser or a connector), which could carry instructions
@@ -84,7 +87,7 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
         <div className="approve">
           <button className="btn primary sm" onClick={() => decide('approve')}>Approve</button>
           <button className="btn sm" onClick={() => decide('deny')}>Deny</button>
-          {part.hook ? null : part.guard ? (
+          {part.hook || part.review ? null : part.guard ? (
             <button className="btn ghost sm" onClick={() => decide('conversation')} title="Stop asking because of outside content in this conversation">Allow for this conversation</button>
           ) : (
             <button className="btn ghost sm" onClick={() => decide('always')} title="Switch this teammate to the Autonomous policy">Always allow for this teammate</button>
@@ -339,7 +342,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
           <h1>{thread.title}</h1>
           <span>{kind} · runs on {rt.info?.name ?? rt.conn.name}</span>
           {thread.untrustedSince && (
-            <span className="badge" title={`Since ${new Date(thread.untrustedSince).toLocaleString()}. Teammates ask before acting on it${thread.guardOff ? ' (turned off for this conversation)' : ''}.`}>
+            <span className="badge" title={`Since ${new Date(thread.untrustedSince).toLocaleString()}. Teammates ask, or let an AI check look, before acting on it${thread.guardOff ? ' (turned off for this conversation)' : ''}.`}>
               Contains web content{thread.guardOff ? ' · checks off' : ''}
             </span>
           )}

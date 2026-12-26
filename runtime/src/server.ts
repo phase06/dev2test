@@ -77,7 +77,7 @@ function botFrom(body: any, old?: Bot): Bot {
     instructions: String(body.instructions ?? old?.instructions ?? ''),
     providerId: String(body.providerId ?? old?.providerId ?? db.config.providers[0]?.id ?? ''),
     model: String(body.model ?? old?.model ?? ''),
-    policy: ['auto', 'ask', 'readonly'].includes(body.policy) ? body.policy : old?.policy || 'ask',
+    policy: ['auto', 'review', 'ask', 'readonly'].includes(body.policy) ? body.policy : old?.policy || 'ask',
     // '' clears the setting back to the model's default
     effort: body.effort === '' ? undefined : EFFORTS.includes(body.effort) ? body.effort : old?.effort,
     monthlyLimit: limitFrom(body.monthlyLimit, old?.monthlyLimit),

@@ -30,7 +30,8 @@ export interface RunRecord {
   cost?: number;
   /** The conversation contained untrusted (outside) content during this run. */
   untrusted?: boolean;
-  tools: { name: string; args: string; status: string; decision?: string; untrusted?: boolean }[];
+  /** `review` is what the AI check said ("approve" or "ask"), `decision` what the user answered. */
+  tools: { name: string; args: string; status: string; review?: string; decision?: string; untrusted?: boolean }[];
 }
 
 export interface ChangeRecord {

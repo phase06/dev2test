@@ -15,7 +15,8 @@ const TOOL_INFO: [keyof Bot['tools'], string, string][] = [
 ];
 const POLICIES: [Bot['policy'], string, string][] = [
   ['ask', 'Ask first', 'Pauses for your approval before commands, file changes and connector calls. Best on your own computer.'],
-  ['auto', 'Autonomous', 'Acts without asking. Best on a dedicated VM, and required for unattended routines.'],
+  ['review', 'Ask when unsure', 'An AI check, by this teammate\'s own model, approves actions that are clearly safe and part of your request, and asks you when it is unsure or something looks suspicious.'],
+  ['auto', 'Autonomous', 'Acts without asking. Best on a dedicated VM, and for routines that must never wait for you.'],
   ['readonly', 'Read-only', 'Can read, browse and think, but cannot run commands or change anything.'],
 ];
 
@@ -179,6 +180,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
           <span>
             <strong>Ask before acting on outside content.</strong> Once a conversation includes a web page, browser output or connector
             results, ask before commands, file changes, connector calls, memory, routines or delegation — even when Autonomous.
+            With “Ask when unsure”, the AI check looks at these too and asks you only when it is unsure.
             Protects against instructions hidden in that content.
           </span>
         </label>
@@ -186,7 +188,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
 
       <section>
         <h3>Where it runs</h3>
-        <div className="radio-cards two">
+        <div className="radio-cards">
           <label className={d.isolation === 'container' ? 'on' : ''}>
             <input type="radio" name="isolation" checked={d.isolation === 'container'} onChange={() => set({ isolation: 'container' })} />
             <strong>Own container</strong>

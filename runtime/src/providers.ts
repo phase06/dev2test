@@ -43,6 +43,8 @@ export interface ChatResult {
   stopReason?: string;
   /** Set when stopReason is 'refusal'. */
   refusal?: { category?: string | null; explanation?: string };
+  /** Anthropic only: the model declined and another one took over, so `content` may hold words of both. */
+  fellBack?: boolean;
   /** Anthropic only: the content blocks to replay for this turn (see ChatMsg.raw). */
   raw?: unknown[];
 }
@@ -54,12 +56,12 @@ const normStop = (s?: string | null) =>
       ? 'end'
       : s === 'tool_calls'
         ? 'tool_use'
-        : s === 'length'
+        : s === 'length' || s === 'max_output_tokens'
           ? 'max_tokens'
           : s === 'content_filter'
             ? 'refusal'
             : s;
-interface Opts {
+export interface Opts {
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
   /** "none" offers the tools (so the cached prefix matches) but forbids calling them. */
@@ -289,7 +291,7 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
     }
   }
 
-  const finish = (output: any[], usage: ChatResult['usage'], served?: string, notify = false): ChatResult => {
+  const finish = (output: any[], usage: ChatResult['usage'], served: string | undefined, stop: string | undefined, notify: boolean): ChatResult => {
     const parsed = readResponsesOutput(output, o, notify);
     return {
       content: parsed.content,
@@ -297,14 +299,16 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
       raw: output,
       usage,
       model: served,
-      stopReason: parsed.stopReason || (parsed.toolCalls.length ? 'tool_use' : 'end'),
+      stopReason: parsed.stopReason || (stop === 'end' && parsed.toolCalls.length ? 'tool_use' : stop),
       ...(parsed.refusal ? { refusal: parsed.refusal } : {}),
     };
   };
 
+  const stopOf = (response: any, event?: string) => (response.status === 'incomplete' || event === 'response.incomplete' ? normStop(response.incomplete_details?.reason || 'incomplete') : 'end');
+
   if (!stream) {
     const j: any = await r.json();
-    const res = finish(j.output || [], responsesUsage(j.usage), j.model, true);
+    const res = finish(j.output || [], responsesUsage(j.usage), j.model, stopOf(j), true);
     if (res.content) o.onDelta?.(res.content);
     return res;
   }
@@ -313,6 +317,7 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
   let noted = false;
   let usage: ChatResult['usage'];
   let served: string | undefined;
+  let stop: string | undefined;
   let output: any[] = [];
   for await (const ev of sse(r)) {
     if (ev.type === 'error' || ev.error) throw new Error(`Model provider error: ${ev.error?.message || ev.message || JSON.stringify(ev.error || ev)}`);
@@ -323,13 +328,14 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
       noted = true;
       o.onNote?.(ev.delta);
     } else if (ev.type === 'response.output_item.done' && ev.item) output.push(ev.item);
-    else if (ev.type === 'response.completed' && ev.response) {
+    else if ((ev.type === 'response.completed' || ev.type === 'response.incomplete') && ev.response) {
       if (ev.response.output) output = ev.response.output;
       usage = responsesUsage(ev.response.usage);
       served = ev.response.model;
+      stop = stopOf(ev.response, ev.type);
     }
   }
-  const res = finish(output, usage, served, !noted);
+  const res = finish(output, usage, served, stop, !noted);
   if (!streamed && res.content) o.onDelta?.(res.content);
   return res;
 }
@@ -573,7 +579,7 @@ function splitAtFallback(blocks: any[]) {
   const raw = blocks.filter((b, i) => b && (i >= cut || b.type === 'text') && !(b.type === 'text' && !b.text));
   const live = cut >= 0 ? blocks.slice(cut + 1) : blocks;
   const toolCalls: ToolCall[] = live.filter((b) => b?.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, args: JSON.stringify(b.input ?? {}) }));
-  return { raw, toolCalls, fallbackTo: cut >= 0 ? (blocks[cut].to?.model as string | undefined) : undefined };
+  return { raw, toolCalls, fellBack: cut >= 0, fallbackTo: blocks[cut]?.to?.model as string | undefined };
 }
 
 async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts, feats: Feature[]): Promise<ChatResult> {
@@ -588,7 +594,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
   if (!stream) {
     const j: any = await r.json();
     const blocks: any[] = j.content || [];
-    const { raw, toolCalls } = splitAtFallback(blocks);
+    const { raw, toolCalls, fellBack } = splitAtFallback(blocks);
     const content = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
     if (content) o.onDelta?.(content);
     for (const b of blocks) if (b.type === 'thinking' && b.thinking?.trim()) o.onNote?.(b.thinking.trim());
@@ -596,6 +602,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
       content,
       toolCalls,
       raw,
+      fellBack,
       usage: anthropicUsage(j.usage),
       model: j.model,
       stopReason: normStop(j.stop_reason),
@@ -652,11 +659,12 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
   }
   // Normally done at content_block_stop; repeated here in case a stream ended without one.
   for (const [i, j] of Object.entries(json)) if (blocks[+i]) blocks[+i].input = parse(j);
-  const { raw, toolCalls, fallbackTo } = splitAtFallback(blocks);
+  const { raw, toolCalls, fellBack, fallbackTo } = splitAtFallback(blocks);
   return {
     content,
     usage,
     raw,
+    fellBack,
     toolCalls,
     model: fallbackTo ?? served,
     stopReason: normStop(stop),

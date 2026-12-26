@@ -74,7 +74,8 @@ export interface SandboxCfg {
   asRoot: boolean;
 }
 
-export type Policy = 'auto' | 'ask' | 'readonly';
+/** "review": the teammate's model checks each action, and the user is asked when it is not clearly fine (review.ts). */
+export type Policy = 'auto' | 'review' | 'ask' | 'readonly';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface BotTools {
@@ -153,6 +154,13 @@ export interface SubagentSetup {
 
 export type ToolStatus = 'pending' | 'approval' | 'running' | 'done' | 'error' | 'denied';
 
+/** The AI check of a call. While it is `checking`, the call is `pending`. */
+export interface Review {
+  verdict: 'checking' | 'approve' | 'ask';
+  /** For the user. */
+  reason?: string;
+}
+
 export type Part =
   | { type: 'text'; text: string }
   /** A progress note the model wrote between tool calls (shown to the user, not replayed as text). */
@@ -174,6 +182,8 @@ export type Part =
       guard?: boolean;
       /** Why a plugin's hook asked for approval or blocked the call, for the user. */
       hook?: string;
+      /** Unset: no AI check was made. */
+      review?: Review;
       /** The user's answer when approval was asked. */
       decision?: 'approve' | 'deny' | 'always' | 'conversation';
     };

@@ -205,7 +205,7 @@ function Appearance() {
     <section>
       <h3>Appearance</h3>
       <p className="lede">Saved on this device only.</p>
-      <div className="radio-cards two">
+      <div className="radio-cards">
         {THEMES.map((t) => (
           <label key={t.id} className={pref.theme === t.id ? 'on' : ''}>
             <input type="radio" name="theme" checked={pref.theme === t.id} onChange={() => setPref({ ...pref, theme: t.id })} />

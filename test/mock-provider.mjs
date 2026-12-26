@@ -7,6 +7,9 @@ const q0 = (m) => (typeof m.content === 'string' ? m.content : '').toLowerCase()
 
 const SCRIPT = /(?:^|\s)do (\[[\s\S]*?\])(?=\n\n(?:<skill |\[Hook )|$)/;
 
+/** Whether a request is Crew's safety check of a call. The test sets the answer in server.review: { text, stop, ... } as decide() returns (stop: null sends no reason), or a function of the request. */
+export const isReview = (body) => /^You are the safety check /.test(body.messages[0].content);
+
 function decide(body) {
   const sys = body.messages.find((m) => m.role === 'system')?.content || '';
   const me = /You are ([\w-]+)/.exec(sys)?.[1] || 'Bot';
@@ -119,12 +122,13 @@ export function startMock(port = 0) {
         return res.end('data: [DONE]\n\n');
       }
       const anthropic = req.url.endsWith('/messages');
-      const d = decide(anthropic ? fromAnthropic(body) : body);
+      const asked = anthropic ? fromAnthropic(body) : body;
+      const d = !isReview(asked) ? decide(asked) : typeof server.review === 'function' ? server.review(asked) : { ...server.review };
       if (d.status) {
         res.writeHead(d.status, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: { message: d.error } }));
       }
-      if (d.hang) return;
+      if (d.hang) return void server.hung.push(res);
       while (d.gate && !server.gates.has(d.gate) && !res.destroyed) await new Promise((r) => setTimeout(r, 10));
       if (d.meet) {
         const [key, n] = d.meet;
@@ -142,12 +146,13 @@ export function startMock(port = 0) {
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ model: body.model, content, stop_reason: calls.length ? 'tool_use' : 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }));
       }
+      const stop = d.stop === undefined ? (calls.length ? 'tool_calls' : 'stop') : d.stop;
       if (!body.stream) {
         res.writeHead(200, { 'content-type': 'application/json' });
         const message = calls.length
           ? { role: 'assistant', content: null, tool_calls: calls.map((c, i) => ({ id: `call_${i + 1}`, type: 'function', function: { name: c.name, arguments: c.args } })) }
           : { role: 'assistant', content: d.text };
-        return res.end(JSON.stringify({ choices: [{ message }] }));
+        return res.end(JSON.stringify({ choices: [{ message, finish_reason: stop }] }));
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (delta) => res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
@@ -165,6 +170,7 @@ export function startMock(port = 0) {
           await new Promise((r) => setTimeout(r, 8));
         }
       }
+      if (stop) res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: stop }] })}\n\n`);
       if (body.stream_options?.include_usage)
         res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 100, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 60 } } })}\n\n`);
       res.end('data: [DONE]\n\n');
@@ -173,6 +179,8 @@ export function startMock(port = 0) {
   server.requests = [];
   server.headers = [];
   server.met = {};
+  server.hung = [];
+  server.review = { text: 'APPROVE\nIt is what you asked for.' };
   server.gates = new Set();
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
 }

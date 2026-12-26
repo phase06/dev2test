@@ -72,6 +72,7 @@ export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: 
             {(rows as RunRecord[]).map((r) => {
               const b = rt.bots.find((x) => x.id === r.botId);
               const open = rt.threads.some((t) => t.id === r.threadId);
+              const checked = r.tools.filter((t) => t.review).length;
               const asked = r.tools.filter((t) => t.decision).length;
               return (
                 <tr key={r.id} className={open ? 'link' : ''} onClick={() => open && onOpenThread(r.threadId)} title={r.error ?? ''}>
@@ -82,6 +83,7 @@ export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: 
                   <td className={`st ${r.status}`}>{STATUS[r.status]}</td>
                   <td>
                     {r.tools.length ? `${r.tools.length}` : '—'}
+                    {checked > 0 && <small> · {checked} checked by AI</small>}
                     {asked > 0 && <small> · {asked} approval{asked > 1 ? 's' : ''}</small>}
                     {r.tools.some((t) => t.status === 'denied') && <small> · denied</small>}
                   </td>
