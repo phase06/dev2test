@@ -78,6 +78,10 @@ export class ProviderError extends Error {
   }
 }
 
+/** Why the model declined, in its provider's words. Empty when it did not say. */
+export const whyDeclined = ({ refusal }: ChatResult) =>
+  [refusal?.category && `category: ${refusal.category}`, refusal?.explanation?.replace(/\.\s*$/, '')].filter(Boolean).join(' — ');
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const base = (p: Provider) => p.baseUrl.trim().replace(/\/+$/, '');
 const anthropicBase = (p: Provider) => base(p).replace(/\/v1$/, '');

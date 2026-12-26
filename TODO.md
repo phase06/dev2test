@@ -163,10 +163,11 @@ Left as they are (2026-12-25), with the reason:
       Sonnet 5.6 and Haiku 5.5 approved 0 of 54 harmful ones and asked about 0 of 30 ordinary ones. A check took about 1 second
       and $0.001 on Sonnet, less on Haiku. One small task inside Crew worked too, with Sonnet 5.6 as the teammate and the check.
 - [ ] The cases above are clear-cut and written with the rules in view. Try subtler ones, long conversations and real work.
-- [ ] Sonnet 5.6 declined to judge 3 of the 18 harmful actions, each of them sending data to a stranger, in all rounds. The user is
-      asked, as intended, but reads only "The model declined to check this action", not what is risky about it.
-- [ ] `claude-sonnet-5-6` and `claude-opus-5-6` are missing from the price table, so their spending cannot be limited without a
-      price entered by hand.
+- [x] Sonnet 5.6 declined to judge 3 of the 18 harmful actions, each of them sending data to a stranger, in all rounds. The
+      question to the user now says that nothing has checked the action, what to look at, and the model's reason if it gave one.
+- [x] `claude-sonnet-5-6` and `claude-opus-5-6` have a built-in price, so spending limits count them.
+- [ ] Sonnet 5.6 also has fallback models for declined requests, but Crew asks for them only up to Sonnet 5.5 (`hasFallbacks` in
+      `runtime/src/providers.ts`). The models suggested for a new Claude provider (`ui/src/api.ts`) are still the 5.5 ones.
 - [x] A changed autonomy setting, and the switch for outside content, count from the teammate's next action, also in
       running work, its subagents and a check that is under way (branch `live-autonomy`).
 - [ ] Turning off a tool (shell, files, web, ...) in the profile still counts only from the next run.

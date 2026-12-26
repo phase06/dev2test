@@ -1041,6 +1041,12 @@ test('spending: built-in Claude prices are used when the provider sets none', as
   }
 });
 
+test('spending: the newest Claude models have a built-in price', async () => {
+  const prices = await api('GET', '/api/prices');
+  assert.deepEqual(prices['claude-opus-5-6'], { input: 4, output: 20, cacheRead: 0.2 });
+  assert.deepEqual(prices['claude-sonnet-5-6'], { input: 2, output: 10, cacheRead: 0.1 });
+});
+
 // ---------- prompt injection ----------
 test('outside content is wrapped as untrusted, and afterwards even an autonomous teammate asks before acting', async () => {
   const http = await import('node:http');

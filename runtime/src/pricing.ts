@@ -3,7 +3,7 @@ import type { Bot, Ledger, Price, Provider, Routine, Usage } from './types';
 import { db, save } from './store';
 
 /**
- * Built-in prices, USD per million tokens, from Anthropic's published list (checked 2026-11).
+ * Built-in prices, USD per million tokens, from Anthropic's published list (checked 2026-12).
  * Prices change: a provider's own `prices` entry overrides these, and models not listed here
  * (Grok, OpenAI, local models, ...) need one before their spending can be limited.
  * cacheRead defaults to 0.1x input and cacheWrite to 1.25x input (5-minute cache) when omitted.
@@ -14,11 +14,13 @@ export const BUILTIN_PRICES: Record<string, Price> = {
   'claude-fable-5-1': { input: 10, output: 50, cacheRead: 0.25 },
   'claude-mythos-5-1': { input: 10, output: 50, cacheRead: 0.25 },
   'claude-fable-5': { input: 10, output: 50 },
+  'claude-opus-5-6': { input: 4, output: 20, cacheRead: 0.2 },
   'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2 },
   'claude-opus-5': { input: 5, output: 25 },
   'claude-opus-4-8': { input: 5, output: 25 },
   'claude-opus-4-7': { input: 5, output: 25 },
   'claude-opus-4-6': { input: 5, output: 25 },
+  'claude-sonnet-5-6': { input: 2, output: 10, cacheRead: 0.1 },
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
   'claude-sonnet-5': { input: 2, output: 10 },
   'claude-sonnet-4-6': { input: 3, output: 15 },
