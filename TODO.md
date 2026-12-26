@@ -162,8 +162,11 @@ Left as they are (2026-12-25), with the reason:
 - [ ] How well a real model judges inside Crew is unknown: all tests use a scripted answer. By hand (2026-12-26), Claude
       Sonnet and Haiku each judged 24 invented actions with the check's real text and matched all 24 expected answers,
       but in one batch and not through Crew. Try it with real models on real work and on planted instructions.
-- [ ] A run keeps the autonomy setting it started with. If the user picks "Ask first" or "Read-only" while a check runs,
-      an approved call still goes ahead. The other settings already worked this way.
+- [x] A changed autonomy setting, and the switch for outside content, count from the teammate's next action, also in
+      running work, its subagents and a check that is under way (branch `live-autonomy`).
+- [ ] Turning off a tool (shell, files, web, ...) in the profile still counts only from the next run.
+- [ ] If two teammates get this setting only after one has asked the other for something, the other's check is not told
+      about outside content in the asker's conversation: that is passed on when the request starts.
 - [ ] A model that writes its reasoning into the answer, such as some local ones, never starts with APPROVE or ASK, so
       every call goes to the user.
 - [ ] A routine does not record who wrote it, so the check takes one that a teammate saved for the user's words.
