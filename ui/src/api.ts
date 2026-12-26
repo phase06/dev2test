@@ -191,7 +191,7 @@ export function useRuntime(conn: Conn): Runtime {
 export const PRESETS: { label: string; kind: 'openai' | 'anthropic'; baseUrl: string; models: string[]; keyHint: string }[] = [
   { label: 'xAI (Grok)', kind: 'openai', baseUrl: 'https://api.x.ai/v1', models: [], keyHint: 'xai-…' },
   { label: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', models: [], keyHint: 'sk-…' },
-  { label: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com', models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'], keyHint: 'sk-ant-…' },
+  { label: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com', models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'], keyHint: 'sk-ant-…' },
   { label: 'OpenRouter', kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1', models: [], keyHint: 'sk-or-…' },
   { label: 'Ollama (local models)', kind: 'openai', baseUrl: 'http://localhost:11434/v1', models: [], keyHint: 'not needed' },
   { label: 'LM Studio (local models)', kind: 'openai', baseUrl: 'http://localhost:1234/v1', models: [], keyHint: 'not needed' },

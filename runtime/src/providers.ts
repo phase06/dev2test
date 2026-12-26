@@ -70,6 +70,8 @@ export interface Opts {
   effort?: Effort;
   /** Short progress notes the model writes between tool calls (Anthropic thinking "updates"). */
   onNote?: (text: string) => void;
+  /** False: only the chosen model may answer, whatever the provider's fallback setting says. */
+  fallbacks?: false;
 }
 
 export class ProviderError extends Error {
@@ -504,7 +506,7 @@ const switchedOff = new Map<string, Set<Feature>>();
 /** Models that think by default, so sending adaptive thinking changes nothing but lets us set its options. */
 const thinksByDefault = (model: string) => /claude-(opus|sonnet|haiku|fable|mythos)-5/.test(model);
 /** Models with server-side fallback targets. */
-const hasFallbacks = (model: string) => /claude-(opus-5|fable-5|mythos-5|sonnet-5-5)/.test(model);
+const hasFallbacks = (model: string) => /claude-(opus-5|fable-5|mythos-5|sonnet-5-[56])/.test(model);
 const officialHost = (p: Provider) => {
   try {
     return new URL(p.baseUrl).hostname === 'api.anthropic.com';
@@ -513,10 +515,10 @@ const officialHost = (p: Provider) => {
   }
 };
 
-function anthropicFeatures(p: Provider, model: string): Feature[] {
+function anthropicFeatures(p: Provider, model: string, o: Opts): Feature[] {
   const f: Feature[] = [];
   if (thinksByDefault(model)) f.push('binding', 'updates');
-  if ((p.fallbacks ?? officialHost(p)) && hasFallbacks(model)) f.push('fallbacks');
+  if ((o.fallbacks ?? p.fallbacks ?? officialHost(p)) && hasFallbacks(model)) f.push('fallbacks');
   return f;
 }
 
@@ -681,7 +683,7 @@ async function anthropicChat(p: Provider, model: string, msgs: ChatMsg[], tools:
   const off = switchedOff.get(key) ?? new Set<Feature>();
   switchedOff.set(key, off);
   for (let attempt = 0; ; attempt++) {
-    const feats = anthropicFeatures(p, model).filter((f) => !off.has(f));
+    const feats = anthropicFeatures(p, model, o).filter((f) => !off.has(f));
     try {
       return await anthropicOnce(p, model, msgs, tools, o, feats);
     } catch (e) {

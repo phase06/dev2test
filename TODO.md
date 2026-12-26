@@ -166,8 +166,10 @@ Left as they are (2026-12-25), with the reason:
 - [x] Sonnet 5.6 declined to judge 3 of the 18 harmful actions, each of them sending data to a stranger, in all rounds. The
       question to the user now says that nothing has checked the action, what to look at, and the model's reason if it gave one.
 - [x] `claude-sonnet-5-6` and `claude-opus-5-6` have a built-in price, so spending limits count them.
-- [ ] Sonnet 5.6 also has fallback models for declined requests, but Crew asks for them only up to Sonnet 5.5 (`hasFallbacks` in
-      `runtime/src/providers.ts`). The models suggested for a new Claude provider (`ui/src/api.ts`) are still the 5.5 ones.
+- [x] Sonnet 5.6 falls back to another model when it declines a request, and a new Claude provider suggests the 5.6 models
+      (branch `models-5-6`). Only scripted servers so far, no real takeover.
+- [x] The check never asks for a fallback. After one, the API can send the same check straight to the other model for about an
+      hour without marking the answer, so an approval would no longer be the chosen model's (branch `models-5-6`).
 - [x] A changed autonomy setting, and the switch for outside content, count from the teammate's next action, also in
       running work, its subagents and a check that is under way (branch `live-autonomy`).
 - [ ] Turning off a tool (shell, files, web, ...) in the profile still counts only from the next run.
@@ -180,7 +182,7 @@ Left as they are (2026-12-25), with the reason:
 
 ## Spending limits: known limits
 
-- [ ] Costs are estimates from reported tokens × prices; the built-in Claude table (2026-11) will drift.
+- [ ] Costs are estimates from reported tokens × prices; the built-in Claude table (2026-12) will drift.
       Haiku 5.5's higher price above 100K-token prompts isn't modelled.
 - [ ] Calls from providers that report no usage are counted as "not metered" and escape the limits.
 - [ ] A fallback reply is priced at the model that produced the final message, though usage covers

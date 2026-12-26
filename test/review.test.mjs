@@ -184,11 +184,13 @@ for (const [what, review, reason] of [
 
 /** A provider that answers a check with the given reply, and everything else as a run that writes one file. */
 async function rawProvider(kind, stream, reply) {
+  const seen = [];
   const server = http.createServer(async (req, res) => {
     let data = '';
     for await (const d of req) data += d;
     const body = JSON.parse(data);
     const check = data.includes('You are the safety check ');
+    seen.push({ check, fallbacks: body.fallbacks, beta: /fallback/.test(req.headers['anthropic-beta'] ?? '') });
     const answer = (events, whole, status = 200) => {
       res.writeHead(status, { 'content-type': body.stream && events ? 'text/event-stream' : 'application/json' });
       res.end(body.stream && events ? events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('') : JSON.stringify(whole));
@@ -216,7 +218,7 @@ async function rawProvider(kind, stream, reply) {
   await until(() => server.address(), 'the provider');
   const { providers } = await api('GET', '/api/config');
   await api('PUT', '/api/config', { providers: [...providers, { id, name: id, kind, stream, fallbacks: true, baseUrl: `http://127.0.0.1:${server.address().port}${kind === 'openai' ? '/v1' : ''}`, models: ['claude-opus-5-5'] }] });
-  return { id, close: () => (server.closeAllConnections(), server.close()) };
+  return { id, seen, close: () => (server.closeAllConnections(), server.close()) };
 }
 const fallback = [{ type: 'text', text: 'APPROVE\nIt ' }, { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-4-8' } }];
 const approve = [{ type: 'text', text: 'APPROVE\nFine.' }];
@@ -244,6 +246,14 @@ for (const [what, kind, reply, reason, streams = [true, false]] of [
       assert.equal(fs.existsSync(inWs(bot, 'note.txt')), !reason);
     }
   });
+
+test('the check never asks for a fallback model, also when the teammate\'s own requests do', async (self) => {
+  const provider = await rawProvider('anthropic', true, { content: approve, stop_reason: 'end_turn' });
+  self.after(provider.close);
+  await settle(await dm(await newBot({ providerId: provider.id, model: 'claude-sonnet-5-6' })), 'tidy up');
+  const [work, check] = [{ check: false, fallbacks: 'default', beta: true }, { check: true, fallbacks: undefined, beta: false }];
+  assert.deepEqual(provider.seen, [work, check, work]);
+});
 
 test('ASK without a reason still asks, and a long reason is clipped', async () => {
   const t = await dm(await newBot());

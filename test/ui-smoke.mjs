@@ -36,6 +36,10 @@ async function addProvider() {
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Add provider' }).click();
   const dlg = page.getByRole('dialog');
+  await dlg.locator('select').first().selectOption({ label: 'Anthropic' });
+  await dlg.getByLabel('claude-sonnet-5-6 input price').waitFor();
+  const builtIn = await dlg.getByLabel(/ input price$/).evaluateAll((all) => all.map((i) => i.placeholder));
+  if (builtIn.length < 3 || !builtIn.every((p) => /^[\d.]+ in$/.test(p))) throw new Error(`Suggested Claude models without a built-in price: ${builtIn}`);
   await dlg.locator('select').first().selectOption({ label: 'Custom OpenAI-compatible' });
   await dlg.getByLabel('Name', { exact: true }).fill('Company gateway');
   await dlg.getByLabel('Base URL').fill(mockUrl);
