@@ -604,7 +604,7 @@ async function subagent(ctx: ToolCtx, a: any, started: (threadId: string) => voi
 
 /** A teammate as its subagent: with its rights as they are now, or fewer. */
 const actingAs = (from: Bot, setup: SubagentSetup, agent?: Agent) => ({
-  bot: { ...from, ...rights(from), providerId: setup.providerId, model: setup.model, effort: setup.effort, ...(setup.readonly || agent?.readonly ? { policy: 'readonly' as const } : {}) },
+  bot: { ...from, ...rights(from), tools: current(from).tools, providerId: setup.providerId, model: setup.model, effort: setup.effort, ...(setup.readonly || agent?.readonly ? { policy: 'readonly' as const } : {}) },
   agent,
 });
 
@@ -819,6 +819,8 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
     // anything that changes things or persists, whatever the policy (see guardActive).
     const settings = () => {
       const { policy } = rights(ctx.bot);
+      // The model still sees the tool: another list of tools in mid-run would cost the prompt cache.
+      if (tool.needs && !current(ctx.bot).tools[tool.needs]) throw new Error('Not run: the user has turned off this tool for this teammate. Do not retry it or look for a way around it; go on without it, or tell them what is left to do.');
       if (tool.risky && policy === 'readonly') throw new Error('Not run: this teammate is now set to Read-only by the user. Do not retry it or look for a way around it; go on without it, or tell them what is left to do.');
       const policyAsks = tool.risky && policy === 'ask';
       return { policy, policyAsks, guardAsks: !policyAsks && guardActive(ctx.bot, ctx.thread) && (tool.risky || PERSISTENT.has(tool.def.name)) };

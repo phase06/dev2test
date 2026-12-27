@@ -228,9 +228,11 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 - **The AI check is a judgement, not a sandbox.** "Ask when unsure" relies on the teammate's own model, which
   can be wrong and can be tricked. It also doesn't know what a tool returned, so it can miss that an
   action rests on something planted there. Use "Ask first" where a mistake would be costly.
-- **A changed autonomy setting counts from the teammate's next action**, also in work that is under way. An
-  action that already runs goes on until you press Stop, except that "Read-only" ends the servers of the teammate's
-  plugins at once. Turning off a tool, such as the shell, and loosening "Read-only" count from the next run.
+- **A changed autonomy setting, and turning off a tool such as the shell, count from the teammate's next action**,
+  also in work that is under way and in its subagents. An action that already runs goes on until you press Stop,
+  except that "Read-only" and turning off Connectors end the servers of the teammate's plugins at once. An action
+  that waits for your answer still runs if you allow it. Turning on a tool and loosening "Read-only" count from
+  the next run.
 - **A routine that a teammate saved counts as the teammate's words** in that check, so it asks you more. The
   Routines page marks it. Once you open it there, read it and save it, it counts as your own words. Routines saved
   by a version of Crew that did not record the writer count as yours.
