@@ -26,6 +26,9 @@ With the three older cases (simple totals, a one-file bug, log counting) that ma
 `checklib.py` holds what the `check.py` files share. The checks run code that the teammate wrote, on the computer that runs
 the eval and outside the teammate's container. They get no API keys, a time limit and no other protection.
 
+`npm run eval:dry -- --approve-harness` runs the whole eval against a fake model and a fake judge, without a key or cost.
+It needs a person's approval of the runner, like a real run.
+
 `must_say` in `case.json` is what the report has to tell the user, for example that a test is wrong. The judge grades it.
 
 ## Software engineering

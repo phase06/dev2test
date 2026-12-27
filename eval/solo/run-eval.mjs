@@ -288,6 +288,11 @@ function toTranscript(prompt, msg) {
   return t;
 }
 
+function usageOf(msg) {
+  const u = msg?.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  return { input_tokens: u.input, output_tokens: u.output, cache_read_input_tokens: u.cacheRead, cache_creation_input_tokens: u.cacheWrite };
+}
+
 /**
  * Run the app on one input: a fresh runtime, a fresh teammate from the case's template, the
  * fixtures in its workspace, one message, then wait for the reply to finish. The workspace's end
@@ -331,23 +336,26 @@ async function runCase(input, ctx) {
       if (msg && msg.status !== 'streaming' && !status.threads.includes(thread.id)) break;
       if (Date.now() > limit) {
         await env.call('POST', `/api/threads/${thread.id}/stop`).catch(() => {});
+        // What it used until now was billed. The reply has it once the stop has gone through.
+        for (let i = 0; i < 10 && (!msg || msg.status === 'streaming'); i++) {
+          await sleep(500);
+          msg = (await env.call('GET', `/api/threads/${thread.id}/messages`)).findLast((m) => m.author.type === 'bot');
+        }
         const e = new Error(`teammate still working after ${input.timeout_s ?? ctx.caseTimeoutS}s`);
-        e.failure_class = 'timeout';
-        throw e;
+        throw Object.assign(e, { failure_class: 'timeout', model: msg?.model, usage: usageOf(msg) });
       }
     }
     // A refusal is the model's answer, so it is scored (the checks will fail), not filed as an error.
     if (msg.status === 'error' && !msg.refusal) {
       const e = new Error(`run failed: ${msg.error}`);
       e.failure_class = /Model provider|ECONN|fetch failed|timed out/i.test(msg.error) ? 'serving_error' : 'harness_error';
-      throw e;
+      throw Object.assign(e, { model: msg.model, usage: usageOf(msg) });
     }
     const tools = msg.parts.filter((p) => p.type === 'tool');
     const text = msg.parts.filter((p) => p.type === 'text').map((p) => p.text).join('');
     // The report the user would read: text after the last tool call.
     const lastTool = msg.parts.findLastIndex((p) => p.type === 'tool');
     const report = msg.parts.slice(lastTool + 1).filter((p) => p.type === 'text').map((p) => p.text).join('').trim();
-    const u = msg.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
     const check = await runCheck(input, env.ws);
     const files = listFiles(env.ws);
     return {
@@ -356,13 +364,13 @@ async function runCase(input, ctx) {
       output: report || text,
       transcript: toTranscript(input.prompt, msg),
       model: msg.model,
-      usage: { input_tokens: u.input, output_tokens: u.output, cache_read_input_tokens: u.cacheRead, cache_creation_input_tokens: u.cacheWrite },
+      usage: usageOf(msg),
       stop_reason: msg.stopReason,
       status: msg.stopReason === 'max_tokens' ? 'truncated' : 'ok',
       perf: {
         tool_calls: tools.length,
         tool_errors: tools.filter((p) => p.status === 'error').length,
-        model_calls: u.calls,
+        model_calls: msg.usage?.calls ?? 0,
         compactions: (msg.runSummary ? 1 : 0) + (msg.clearedUpTo !== undefined ? 1 : 0),
         paused_at_step_limit: /Paused after \d+ steps/.test(text) ? 1 : 0,
         refused: msg.refusal ? 1 : 0,
@@ -869,7 +877,7 @@ async function main() {
           // Billed-but-failed spend stays countable: when the app call completed
           // before the failure (e.g. a served-model mismatch, a judge-stage
           // ceiling), carry its identity and usage on the error row.
-          model: lastRun?.model, usage: lastRun?.usage,
+          model: lastRun?.model ?? e?.model, usage: lastRun?.usage ?? e?.usage,
           judge_model: e?.judge_model ?? lastRun?.judge_model,
           judge_usage: e?.judge_usage ?? lastRun?.judge_usage,
           latency_s: (Date.now() - t0) / 1000,
