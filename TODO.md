@@ -175,7 +175,8 @@ Left as they are (2026-12-25), with the reason:
 - [x] Turning off a tool (shell, files, web, ...) in the profile counts from the teammate's next action too, also in
       running subagents (branch `tool-switch`).
 - [x] Turning off a plugin in the profile counts from the next action too: its skills, files, subagent types and hooks as
-      well as its MCP servers (branch `todo-batch`). A subagent that is already at work keeps its instructions.
+      well as its MCP servers, and what it added when the conversation began (branch `todo-batch`). What a run has
+      already read, such as a rule, stays until the run ends.
 - [ ] If two teammates get this setting only after one has asked the other for something, the other's check is not told
       about outside content in the asker's conversation: that is passed on when the request starts.
 - [ ] A model that writes its reasoning into the answer, such as some local ones, never starts with APPROVE or ASK, so
@@ -189,6 +190,10 @@ Left as they are (2026-12-25), with the reason:
 - [x] Haiku 5.5's higher price above 100K-token prompts (branch `todo-batch`).
 - [ ] Calls from providers that report no usage are counted as "not metered" and escape the limits.
 - [x] Each attempt of a fallback reply is priced at its own model (branch `todo-batch`).
+- [x] A model that answers under a dated name (`claude-haiku-4-5-20251001`) has the price of its plain name. It had none,
+      so it escaped the limits (branch `todo-batch`).
+- [ ] A reply that is stopped or breaks off is not counted, since the usage comes with its end. The first event of a
+      Claude stream already has the input tokens.
 - [ ] An attempt that is declined before any output is counted, though Anthropic bills that only for some categories
       (`trigger.category` of the fallback block tells them apart, and the list can change). So the estimate errs high.
 

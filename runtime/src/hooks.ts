@@ -6,11 +6,11 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { Bot, Message, Thread } from './types';
+import type { Bot, Message, SessionPart, Thread } from './types';
 import { HOME, db, emit, mayQuoteOutside, messages, newId, safePath, wsDir } from './store';
 import { launch, place, pluginEnv, type Place, type Proc } from './launch';
 import { cleanName } from './mcp';
-import { PLUGINS_DIR, hooksFor, pluginFile } from './plugins';
+import { PLUGINS_DIR, hasPlugins, hooksFor, pluginFile } from './plugins';
 
 /** The version of Cursor whose hooks documentation this follows, for scripts that check it. */
 const CURSOR_VERSION = '1.7.2';
@@ -48,7 +48,8 @@ export interface Verdict {
   args?: any;
   /** Text to add to what the model sees. */
   context?: string;
-  env?: Record<string, string>;
+  /** What each plugin adds to a conversation that begins. */
+  session?: SessionPart[];
   /** What the teammate should go on with. */
   followup?: { plugin: string; title: string; text: string };
 }
@@ -467,7 +468,7 @@ async function exec(hook: Hook, bot: Bot, input: object, cwd: string, env: Recor
 }
 
 /** One hook's answer. `failure` says what was wrong with it, for the user. */
-type Answer = Omit<Verdict, 'followup'> & { followup?: string; failure?: string };
+type Answer = Omit<Verdict, 'followup' | 'session'> & { followup?: string; failure?: string; env?: Record<string, string> };
 
 const first = (...texts: unknown[]) => (texts.find((t) => typeof t === 'string' && t.trim()) as string | undefined)?.trim() ?? '';
 
@@ -539,7 +540,7 @@ const merge = (a: Verdict, b: Verdict): Verdict => ({
   note: [a.note, b.note].filter(Boolean).join('\n'),
   args: b.args ?? a.args,
   context: b.context || a.context,
-  env: { ...a.env, ...b.env },
+  session: [...(a.session ?? []), ...(b.session ?? [])],
   followup: b.followup ?? a.followup,
 });
 
@@ -548,6 +549,12 @@ const topOf = (t: Thread): Thread => {
   const parent = t.parentId && db.threads.find((p) => p.id === t.parentId);
   return parent ? topOf(parent) : t;
 };
+
+/** What the plugins that are still on added when the conversation began. Of several texts the last one counts. */
+export function sessionOf(thread: Thread, bot: Bot): Omit<SessionPart, 'plugin'> {
+  const parts = [thread.sessions?.[bot.id] ?? []].flat().filter((p) => !p.plugin || hasPlugins(bot, p.plugin));
+  return { context: parts.findLast((p) => p.context)?.context, env: Object.assign({}, ...parts.map((p) => p.env)) };
+}
 
 /** Run the hooks of the teammate's plugins for an event, one after another. Throws when the run is stopped. */
 export async function fire<E extends HookEvent>(run: HookRun, event: E, data: EventData[E]): Promise<Verdict> {
@@ -558,6 +565,9 @@ export async function fire<E extends HookEvent>(run: HookRun, event: E, data: Ev
     const { style, title, plugin } = hook;
     if (!applies(hook, spec.match?.(data, style)) || (style === 'claude' && spec.claudeWhen?.(data) === false)) continue;
     if (signal.aborted) throw stopped();
+    // The user may turn the plugin off, or its hooks, while an earlier hook or this one runs.
+    const isOn = () => hooksFor(bot, event).some((h) => h.plugin === plugin);
+    if (!isOn()) continue;
     const where = place(bot);
     const at: At = { ...where, style, run, transcript: (t) => writeTranscript(bot, t, where) };
     const top = topOf(thread);
@@ -569,7 +579,7 @@ export async function fire<E extends HookEvent>(run: HookRun, event: E, data: Ev
         : { session_id: about.id, transcript_path: file, cwd: at.ws, hook_event_name: spec.claude, ...(thread.parentId ? { agent_id: thread.id, agent_type: agentNames(thread.setup?.type, style)[0] } : {}) };
     const root = at.plugin(plugin);
     const env = {
-      ...top.sessions?.[bot.id]?.env,
+      ...sessionOf(top, bot).env,
       ...pluginEnv(bot, plugin),
       CURSOR_VERSION,
       ...(file ? { CURSOR_TRANSCRIPT_PATH: file } : {}),
@@ -577,17 +587,19 @@ export async function fire<E extends HookEvent>(run: HookRun, event: E, data: Ev
     const input = { ...common, ...(await spec.input(data, at)) };
     const a = readAnswer(hook, await exec(hook, bot, input, event === 'stop' || event === 'subagentStop' ? at.ws : root, env, signal));
     noteFailure(hook, a.failure);
+    if (!isOn()) continue;
     const held = a.permission !== 'allow';
     const args = a.args && !isDeepStrictEqual(a.args, (input as any).tool_input) ? toolArgs(data as ToolCall, a.args, at) : undefined;
     const changed = args && !isDeepStrictEqual(args, (data as ToolCall).args);
     const loops = (data as Partial<Ended>).loops ?? 0;
+    const context = a.context && `[Hook ${title}] ${a.context.slice(0, MAX_CONTEXT)}`;
     verdict = merge(verdict, {
       permission: event === 'subagentStart' && a.permission === 'ask' ? 'deny' : a.permission,
       reason: held ? `[Hook ${title}] ${a.reason || 'It gave no reason.'}` : '',
       note: held ? `${title}: ${a.note || 'it gave no reason'}` : '',
       ...(changed ? { args } : {}),
-      ...(a.context ? { context: `[Hook ${title}] ${a.context.slice(0, MAX_CONTEXT)}` } : {}),
-      env: a.env,
+      context,
+      ...(event === 'sessionStart' ? { session: [{ plugin, context, env: a.env }] } : {}),
       ...(a.followup && (hook.loopLimit === null || loops < hook.loopLimit) ? { followup: { plugin, title, text: a.followup } } : {}),
     });
     // The next hook checks what would run now.

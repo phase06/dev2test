@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Bot, PluginInfo, PluginInstall, PluginRecord, SkillInfo } from './types';
-import { HOME, childEnv, current, db, newId, publicSource, safePath, save, wsDir } from './store';
+import { HOME, childEnv, db, newId, publicSource, safePath, save, wsDir } from './store';
 import { hookErrors, parseHooks, type Hook, type HookEvent } from './hooks';
 import { parseServers, serverError, signInFor, syncServers, withoutServers, type PluginServer } from './servers';
 import { keepSignIns, signOut } from './signin';
@@ -482,7 +482,7 @@ export const removePlugin = (name: string) =>
 
 /** The plugins that are on for a teammate as a run knows it, less those the user has turned off since the run began. */
 function enabled(bot: Bot): Plugin[] {
-  const now = current(bot).plugins ?? [];
+  const now = db.bots.find((b) => b.id === bot.id)?.plugins ?? []; // none once the teammate is deleted
   return (bot.plugins ?? []).filter((n) => now.includes(n)).flatMap((n) => load(n) ?? []);
 }
 export const hasPlugins = (bot: Bot, name?: string) => enabled(bot).some((p) => !name || p.name === name);

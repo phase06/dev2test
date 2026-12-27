@@ -33,7 +33,10 @@ export const BUILTIN_PRICES: Record<string, Price> = {
 export const bareModel = (model: string) => model.split('/').pop()!.replace(/^anthropic\./, '');
 
 export function priceFor(provider: Provider | undefined, model: string): Price | null {
-  return provider?.prices?.[model] ?? provider?.prices?.[bareModel(model)] ?? BUILTIN_PRICES[bareModel(model)] ?? null;
+  // Asked for a plain name, a provider may answer under a dated one: claude-haiku-4-5-20251001, gpt-x-2026-08-01.
+  const plain = model.replace(/[-@](\d{8}|\d{4}-\d{2}-\d{2})$/, '');
+  for (const m of [model, bareModel(model), plain, bareModel(plain)]) if (provider?.prices?.[m]) return provider.prices[m];
+  return BUILTIN_PRICES[bareModel(plain)] ?? null;
 }
 
 export function costOf({ long, ...base }: Price, u: Tokens): number {

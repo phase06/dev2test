@@ -1738,6 +1738,48 @@ test('a plugin that the user turns off is gone from work that is under way, and 
   assert.ok(!stays.events().includes('stop'), 'nor those of one turned off later');
 });
 
+test('what a plugin added when a conversation began goes when the plugin is turned off, and the rest stays', async () => {
+  const begins = (text, name) => [[`say({ additional_context: '${text}', env: { ${name}: 'yes' } })`]];
+  const [a, b] = [await hooked({ sessionStart: begins('FROM-A', 'KIT_KEY') }), await hooked({ sessionStart: begins('FROM-B', 'FROM_SESSION'), preToolUse: [['']] })];
+  const bot = await newBot({ plugins: [b.name, a.name] });
+  const t = await dm(bot);
+  const look = play(one('list_dir', {}), 'ok');
+  await settle(t, look);
+  assert.match(systemOf(mock.requests.at(-1)), /FROM-A/);
+  assert.equal(b.ran().at(-1).env.KIT_KEY, 'yes');
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [b.name] });
+  await settle(t, look);
+  assert.doesNotMatch(systemOf(mock.requests.at(-1)), /FROM-A/);
+  assert.match(systemOf(mock.requests.at(-1)), /FROM-B/);
+  const { env } = b.ran().at(-1);
+  assert.notEqual(env.KIT_KEY, 'yes');
+  assert.equal(env.FROM_SESSION, 'yes');
+});
+
+test('a hook that runs while its plugin is turned off has no say any more, and the next one does not start', async () => {
+  const slow = "await new Promise((r) => setTimeout(r, 1200)); say({ followup_message: 'AGAIN' })";
+  const p = await hooked({ stop: [[slow], ['']] });
+  const bot = await newBot({ plugins: [p.name] });
+  const t = await dm(bot);
+  await send(t, 'hi');
+  await until(() => p.events().includes('stop'), 'the hook', 15000);
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [] });
+  await idle();
+  assert.deepEqual([p.events(), (await followups(t)).length], [['stop'], 0]);
+});
+
+test('no hook runs for a teammate that was deleted while it worked in a group', async () => {
+  const p = await hooked({ preToolUse: [['']], stop: [['']] });
+  const [bot, other] = [await newBot({ plugins: [p.name] }), await newBot({ plugins: [] })];
+  const t = (await api('POST', '/api/threads', { members: [bot.id, other.id] })).id;
+  await send(t, `@${bot.name} ${play(one('list_dir', {}), { gate: 'deleted', text: 'ok' })}`);
+  await until(() => p.events().includes('preToolUse'), 'the first call', 15000);
+  await api('DELETE', `/api/bots/${bot.id}`);
+  open('deleted');
+  await idle();
+  assert.deepEqual(p.events(), ['preToolUse']);
+});
+
 test('connector calls have events of their own, and a hook can change or refuse them', async () => {
   const p = await hooked({
     preToolUse: [[`if (i.tool_input.a === 1) say({ updated_input: { a: 40, b: 2 } })`, { matcher: '^MCP:add$' }]],

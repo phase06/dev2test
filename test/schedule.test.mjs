@@ -10,6 +10,11 @@ import { startMock } from './mock-provider.mjs';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-schedule-'));
 const mock = await startMock();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Long enough for the runtime to look at the clock, which it does every 15 seconds. */
+async function until(fn, what, ms = 30000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await fn()) return;
+  throw new Error('Timed out waiting for ' + what);
+}
 let child, api;
 
 async function start() {
@@ -35,9 +40,10 @@ after(async () => {
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
-test('a routine starts at its time, once a minute at most, also when Crew restarts in that minute', async () => {
-  const early = 10;
-  if (new Date().getSeconds() > early) await sleep(60000 - (Date.now() % 60000));
+test('a routine starts at its time, once a minute at most, also when Crew restarts in that minute', { timeout: 300000 }, async () => {
+  const minute = () => Math.floor(Date.now() / 60000);
+  const nextMinute = () => sleep(60000 - (Date.now() % 60000));
+  if (Date.now() % 60000 > 10000) await nextMinute();
   await start();
   await api('PUT', '/api/config', { providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: `http://127.0.0.1:${mock.address().port}/v1`, models: ['mock-large'] }] });
   const bot = await api('POST', '/api/bots', { name: 'Ada', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host' });
@@ -52,14 +58,23 @@ test('a routine starts at its time, once a minute at most, also when Crew restar
     return { minutes: all.filter((m) => m.author.type === 'system').map((m) => Math.floor(m.ts / 60000)), ends: all.filter((m) => m.author.type === 'bot').map((m) => m.status) };
   };
 
-  const by = Date.now() + 25000; // it looks at the clock every 15 seconds
-  while (Date.now() < by && !(await started()).ends.includes('done')) await sleep(100);
+  await until(async () => (await started()).ends.includes('done'), 'the first run');
   const first = await started();
   assert.deepEqual([first.minutes.length, first.ends], [1, ['done']]);
 
-  await quit();
-  await start();
-  await sleep(17000);
+  let sameMinute = false; // on a slow computer the look at the clock after the restart may come too late to tell anything
+  for (let tries = 0; !sameMinute && tries < 3; tries++) {
+    if (tries) {
+      await nextMinute();
+      await until(async () => (await started()).minutes.includes(minute()), 'the start of this minute');
+    }
+    const at = minute();
+    await quit();
+    await start();
+    await sleep(17000);
+    sameMinute = minute() === at;
+  }
+  assert.ok(sameMinute, 'a restart and a look at the clock within one minute');
   const { minutes } = await started();
   assert.equal(new Set(minutes).size, minutes.length, 'not twice in one minute');
   const { paused, later, 'by hand': byHand } = await routines();

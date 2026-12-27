@@ -131,7 +131,7 @@ export interface Thread {
   /** A background subagent that has not reported yet. */
   background?: boolean;
   /** What each teammate's sessionStart hooks returned here, by bot id. An entry means they have run. */
-  sessions?: Record<string, { context?: string; env?: Record<string, string> }>;
+  sessions?: Record<string, SessionPart[]>;
   /** Turns that teammates still owe here, each with the message that asks for it. Kept until the turn ends, so that a restart loses none. */
   due?: { botId: string; messageId: string }[];
   createdAt: number;
@@ -244,6 +244,14 @@ export interface Usage {
   cacheWrite: number;
   calls: number;
 }
+/** What one plugin added when a conversation began. */
+export interface SessionPart {
+  /** Unset in conversations of earlier versions, which kept a single part for all plugins, not in a list. */
+  plugin?: string;
+  context?: string;
+  env?: Record<string, string>;
+}
+
 export type Tokens = Omit<Usage, 'calls'>;
 
 export interface Routine {

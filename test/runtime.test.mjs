@@ -1008,6 +1008,26 @@ test('spending: a reply that another Claude model took over costs what each of t
   }
 });
 
+test('spending: a model that answers under a dated name has the price of its plain name', async () => {
+  let model;
+  const { srv, url } = await claudeServer(() => ({ model, usage: { output_tokens: 1000 }, blocks: [{ type: 'text', text: 'ok' }] }));
+  try {
+    for (const [i, [asked, served, input, output, prices]] of [
+      ['claude-haiku-4-5', 'claude-haiku-4-5-20251001', 1, 5],
+      ['claude-haiku-4-5', 'claude-haiku-4-5@20251001', 1, 5],
+      ['gpt-x', 'gpt-x-2026-08-01', 3, 7, { 'gpt-x': { input: 3, output: 7 } }],
+      ['gpt-x', 'gpt-x-2026-08-01', 9, 9, { 'gpt-x': { input: 3, output: 7 }, 'gpt-x-2026-08-01': { input: 9, output: 9 } }],
+    ].entries()) {
+      model = served;
+      const bot = await claudeBot(`Dated${i}`, url, asked, { provider: { prices } });
+      const [reply] = await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi');
+      assert.ok(near(reply.cost ?? 0, (10 * input + 1000 * output) / 1e6), `${served}: ${reply.cost}`);
+    }
+  } finally {
+    srv.close();
+  }
+});
+
 test('spending: Haiku 5.5 costs more for a prompt of over 100,000 tokens, cached ones included', async () => {
   let usage;
   const { srv, url } = await claudeServer(() => ({ usage, blocks: [{ type: 'text', text: 'ok' }] }));

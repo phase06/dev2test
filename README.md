@@ -230,11 +230,13 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   action rests on something planted there. Use "Ask first" where a mistake would be costly.
 - **A changed autonomy setting, and turning off a tool or a plugin, count from the teammate's next action**, also in
   work that is under way and in its subagents. An action that already runs goes on until you press Stop, except that
-  "Read-only", turning off Connectors and turning off a plugin end the plugin servers concerned at once. A subagent
-  that is already at work keeps the instructions it got from a plugin. An action that waits for your answer still
-  runs if you allow it. Turning on a tool or a plugin and loosening "Read-only" count from the next run.
+  "Read-only", turning off Connectors and turning off a plugin end the plugin servers concerned at once. What a run
+  has already read from a plugin (its rules, a loaded skill, a subagent's instructions) stays until that run ends. An
+  action that waits for your answer still runs if you allow it. Turning on a tool or a plugin and loosening
+  "Read-only" count from the next run.
 - **Costs are estimates**, from the tokens a provider reports and the prices in Crew. A Claude model that declines a
-  request before it writes anything is counted, although Anthropic does not bill that for every kind of refusal.
+  request before it writes anything is counted, although Anthropic does not bill that for every kind of refusal. A
+  reply that you stop, or that breaks off, is not counted at all, although the provider may bill it.
 - **A routine's schedule is checked every 15 seconds** while Crew runs. A time that passes while it is off or the
   computer sleeps is skipped.
 - **A routine that a teammate saved counts as the teammate's words** in that check, so it asks you more. The

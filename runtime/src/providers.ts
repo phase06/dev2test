@@ -477,7 +477,7 @@ function anthropicUsage(u: any): Pick<ChatResult, 'usage' | 'attempts'> {
   if (!u) return {};
   const tokens = (x: any): Tokens => ({ input: n(x?.input_tokens), output: n(x?.output_tokens), cacheRead: n(x?.cache_read_input_tokens), cacheWrite: n(x?.cache_creation_input_tokens) });
   if (!Array.isArray(u.iterations) || !u.iterations.length) return { usage: tokens(u) };
-  const attempts: NonNullable<ChatResult['attempts']> = u.iterations.map((x: any) => ({ model: x?.model, usage: tokens(x) }));
+  const attempts: NonNullable<ChatResult['attempts']> = u.iterations.map((x: any) => ({ model: x?.model || undefined, usage: tokens(x) }));
   const sum = (k: keyof Tokens) => attempts.reduce((t, a) => t + a.usage[k], 0);
   return { usage: { input: sum('input'), output: sum('output'), cacheRead: sum('cacheRead'), cacheWrite: sum('cacheWrite') }, attempts };
 }
