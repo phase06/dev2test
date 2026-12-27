@@ -27,16 +27,21 @@ Last reviewed: 2026-12-27.
       running teammate can go over by one reply, at worst about $1.30 with Opus 5.6 (64,000 tokens).
 - [x] The user approved the changed runner and it passed the dry run (2026-12-27), with and without containers. The dry
       run now also tries `--cases` and `--cost-limit`.
-- [ ] **Repeat the pilot** (each paid run needs the user's yes). The first try on 2026-12-27 cost $0.23 and graded nothing:
-      started from PowerShell, `bash` was the one of WSL, which cannot open the check scripts. Start the runner with
-      `C:\Program Files\Git\usr\bin` first in PATH. The dry run passes that way, also with `node:22-bookworm`.
+- [x] **Pilot** (2026-12-27, Opus 5.6, one run each): `feature-date-range`, `review-password-reset` and
+      `rules-shipping-prices` pass all checks and the judge. Reading the answers confirms the grades. $0.22, 81 s.
+      A first try cost $0.23 and graded nothing: started from PowerShell, `bash` was the one of WSL, which cannot open
+      the check scripts. Start the runner with `C:\Program Files\Git\usr\bin` first in PATH.
 - [ ] The runner should try one check script before it spends money, and keep an answer that it could not grade.
-- [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
+- [ ] **API key.** The user chose `CREW_TEST_KEY` for the pilot. Decide which key pays later runs (see "Claude plan
+      API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
 - [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before
       container-isolated cases (it stops when the session restarts). CI runners have it.
-- [ ] **Grading sign-off.** Pilot a few cases, user reviews the judge's grades in `report.html`.
-- [ ] **Cost estimate from the pilot**, user go-ahead, then the full baseline run.
+- [ ] **Grading sign-off** (user). The repo has nothing that makes a `report.html`; the grades are in `results.jsonl`.
+      The pilot had only good answers, so it does not show whether the judge notices a bad report.
+- [ ] **Baseline run.** Estimate from the pilot: $0.04 to $0.10 a case (the judge is under $0.001), so about $0.50 to
+      $1.20 for the other 12 cases once. Needs the user's go-ahead. If nearly all pass, the cases are too easy to show
+      an improvement with Opus 5.6.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
 
 ## Revisit later
