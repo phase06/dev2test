@@ -172,7 +172,10 @@ Left as they are (2026-12-25), with the reason:
       hour without marking the answer, so an approval would no longer be the chosen model's (branch `models-5-6`).
 - [x] A changed autonomy setting, and the switch for outside content, count from the teammate's next action, also in
       running work, its subagents and a check that is under way (branch `live-autonomy`).
-- [ ] Turning off a tool (shell, files, web, ...) in the profile still counts only from the next run.
+- [x] Turning off a tool (shell, files, web, ...) in the profile counts from the teammate's next action too, also in
+      running subagents (branch `tool-switch`).
+- [ ] Turning off a plugin in the profile stops its MCP servers at once, but its skills, subagents and hooks stay until
+      the run ends.
 - [ ] If two teammates get this setting only after one has asked the other for something, the other's check is not told
       about outside content in the asker's conversation: that is passed on when the request starts.
 - [ ] A model that writes its reasoning into the answer, such as some local ones, never starts with APPROVE or ASK, so

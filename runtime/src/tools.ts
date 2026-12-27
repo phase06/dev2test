@@ -38,6 +38,8 @@ export interface Tool {
   untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
   /** The connector or plugin server it belongs to, and its name there. */
   mcp?: { server: string; tool: string; plugin?: string };
+  /** The switch in the teammate's profile that it needs. */
+  needs?: keyof Bot['tools'];
   run: (args: any, ctx: ToolCtx, started: (threadId: string) => void) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
@@ -541,17 +543,20 @@ function mcpTools(bot: Bot): Tool[] {
 
 export function toolsFor(bot: Bot, depth: number): Tool[] {
   const t: Tool[] = [remember, saveRoutine];
+  const add = (needs: keyof Bot['tools'], list: () => Tool[]) => {
+    if (bot.tools[needs]) t.push(...list().map((x) => ({ ...x, needs })));
+  };
   if (hasPlugins(bot)) {
     t.push(skill);
     if (depth < 2) t.push(task(bot)); // a subagent may start subagents, and those may not
   }
-  if (bot.tools.teamMemory) t.push(rememberForTeam);
-  if (bot.tools.shell) t.push(shell);
-  if (bot.tools.files) t.push(...fileTools);
-  if (bot.tools.web) t.push(webFetch);
-  if (bot.tools.browser) t.push(browser);
+  add('teamMemory', () => [rememberForTeam]);
+  add('shell', () => [shell]);
+  add('files', () => fileTools);
+  add('web', () => [webFetch]);
+  add('browser', () => [browser]);
   // Only top-level runs may delegate, which rules out delegation cycles.
-  if (bot.tools.team && depth === 0 && db.bots.length > 1) t.push(askTeammate);
-  if (bot.tools.mcp) t.push(...mcpTools(bot));
+  if (depth === 0 && db.bots.length > 1) add('team', () => [askTeammate]);
+  add('mcp', () => mcpTools(bot));
   return bot.policy === 'readonly' ? t.filter((x) => !x.risky) : t;
 }

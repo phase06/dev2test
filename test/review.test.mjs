@@ -603,6 +603,100 @@ test('a subagent started after the change gets the setting as it is now', async 
   assert.match(tools(await lastBot(task.threadId))[0].result, /Unknown tool/, 'it is not even offered the tool');
 });
 
+test('a tool that the user turns off stops working during a run, and the others go on', async () => {
+  await api('PUT', '/api/config', { mcpServers: [{ name: 'calc', command: `node "${path.join(import.meta.dirname, 'fake-mcp.mjs')}"`, enabled: true }] });
+  await until(async () => (await api('GET', '/api/info')).mcp[0]?.status === 'ready', 'the connector');
+  const mate = await newBot();
+  for (const [setting, ...call] of [
+    ['shell', 'shell', { command: 'echo ran > note.txt' }],
+    ['files', 'read_file', { path: 'AGENTS.md' }],
+    ['web', ...fetchPage()],
+    ['browser', 'browser', { action: 'text' }],
+    ['mcp', 'mcp__calc__add', { a: 2, b: 3 }],
+    ['team', 'ask_teammate', { teammate: mate.name, message: 'Hello' }],
+    ['teamMemory', 'remember_for_team', { note: 'The team likes tea.' }],
+  ]) {
+    const all = { shell: true, files: true, web: true, browser: true, mcp: true, team: true, teamMemory: true };
+    const { bot, t, call: second } = await changedMidRun({ policy: 'auto', tools: all }, { tools: { [setting]: false } }, call, ['remember', { note: 'Still here.' }]);
+    await idle();
+    const part = await second();
+    assert.deepEqual([part.name, part.status], [call[0], 'error'], setting);
+    assert.match(part.result, /turned off/, setting);
+    assert.equal(fs.existsSync(inWs(bot, 'note.txt')), false);
+    assert.equal(tools(await lastBot(t))[2].status, 'done', `${setting}: another tool still works`);
+  }
+  await api('PUT', '/api/config', { mcpServers: [] });
+});
+
+test('a tool that is turned off during the AI check does not run, and nobody is asked', async () => {
+  const bot = await newBot();
+  const t = await dm(bot);
+  mock.review = { ...ASK, gate: 'off-in-check' };
+  await send(t, play([write()], 'ok'));
+  await until(() => checks().length, 'the check');
+  await api('PUT', `/api/bots/${bot.id}`, { tools: { files: false } });
+  mock.gates.add('off-in-check');
+  await idle();
+  const [part] = tools(await lastBot(t));
+  assert.deepEqual([part.status, part.decision], ['error', undefined]);
+  assert.match(part.result, /turned off/);
+  assert.equal(fs.existsSync(inWs(bot, 'note.txt')), false);
+});
+
+test('a call that already waits for the user runs if they allow it after turning its tool off', async () => {
+  const bot = await newBot({ policy: 'ask' });
+  const t = await dm(bot);
+  await send(t, play([write()], [write('y', 'next.txt')], 'ok'));
+  const ask = await asksFor(t);
+  await api('PUT', `/api/bots/${bot.id}`, { tools: { files: false } });
+  await decide(ask, 'approve');
+  await idle();
+  const [allowed, next] = tools(await lastBot(t));
+  assert.deepEqual([allowed.status, next.status], ['done', 'error']);
+  assert.match(next.result, /turned off/);
+});
+
+test('a tool that is turned off spends nothing on a check', async () => {
+  const { call } = await changedMidRun({}, { tools: { files: false } }, write());
+  await idle();
+  assert.match((await call()).result, /turned off/);
+  assert.equal(checks().length, 0);
+});
+
+test('a tool that is turned on again works at once, and one that was off at the start waits for the next run', async () => {
+  const again = await newBot({ policy: 'auto' });
+  const t = await dm(again);
+  await send(t, play([['list_dir', {}]], { gate: 'off', tools: [write()] }, { gate: 'on', tools: [write()] }, 'ok'));
+  await firstDone(t);
+  await api('PUT', `/api/bots/${again.id}`, { tools: { files: false } });
+  mock.gates.add('off');
+  await until(async () => tools(await lastBot(t))[1]?.status === 'error', 'the refused call');
+  await api('PUT', `/api/bots/${again.id}`, { tools: { files: true } });
+  mock.gates.add('on');
+  await idle();
+  assert.equal(tools(await lastBot(t))[2].status, 'done');
+
+  const later = await changedMidRun({ policy: 'auto', tools: { shell: false } }, { tools: { shell: true } }, ['shell', { command: 'echo ran > note.txt' }]);
+  await idle();
+  assert.match((await later.call()).result, /Unknown tool/);
+});
+
+test('a tool that is turned off is gone for running subagents, and not offered to new ones', async () => {
+  const bot = await newBot({ policy: 'auto', plugins: [await hooked({ sessionStart: '' })] });
+  const t = await dm(bot);
+  const task = (...steps) => ['task', { description: 'sub', prompt: play(...steps, 'sub done') }];
+  const shell = ['shell', { command: 'echo ran > note.txt' }];
+  await send(t, play([task([['list_dir', {}]], { gate: 'sub-off', tools: [shell] })], [task([shell])], 'ok'));
+  await firstDone(await until(async () => tools(await lastBot(t))[0]?.threadId, 'the subagent'));
+  await api('PUT', `/api/bots/${bot.id}`, { tools: { shell: false } });
+  mock.gates.add('sub-off');
+  await idle();
+  const [running, late] = await Promise.all(tools(await lastBot(t)).map(async (p) => tools(await lastBot(p.threadId)).at(-1)));
+  assert.match(running.result, /turned off/);
+  assert.match(late.result, /Unknown tool/);
+  assert.equal(fs.existsSync(inWs(bot, 'note.txt')), false);
+});
+
 // ---------- who wrote what ----------
 
 test('the check gets the user\'s words, the profile and earlier calls, each in its own section', async () => {
