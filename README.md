@@ -241,7 +241,8 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   input when the provider reports usage only at the end. A reply is not counted when the provider had not begun to
   answer, or when quitting Crew cut it off.
 - **A routine's schedule is checked every 15 seconds** while Crew runs. A time that passes while it is off or the
-  computer sleeps is skipped.
+  computer sleeps is skipped. As in standard cron, a schedule that names both a day of the month and a weekday runs
+  on either: `0 9 1 * 1` is the 1st and every Monday.
 - **A routine that a teammate saved counts as the teammate's words** in that check, so it asks you more. The
   Routines page marks it. Once you open it there, read it and save it, it counts as your own words. Routines saved
   by a version of Crew that did not record the writer count as yours.

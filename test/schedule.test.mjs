@@ -50,6 +50,14 @@ test('a routine starts at its time, once a minute at most, also when Crew restar
   const soon = new Date(Date.now() + 30 * 60000).getMinutes();
   for (const [name, more] of [['due', {}], ['paused', { enabled: false }], ['later', { cron: `${soon} * * * *` }], ['by hand', { cron: '' }]])
     await api('POST', '/api/routines', { name, botId: bot.id, prompt: 'say hello', cron: '* * * * *', enabled: true, ...more });
+  // Days of the month and weekdays, as lists of two, so that they hold when the test runs past midnight.
+  const days = (from, of) => [from, from + 1].map((n) => of(new Date(Date.now() + n * 86400000))).join();
+  const [day, otherDay] = [0, 10].map((n) => days(n, (d) => d.getDate()));
+  const [weekday, otherWeekday] = [0, 3].map((n) => days(n, (d) => d.getDay()));
+  const byDay = { 'day or weekday, by day': [day, otherWeekday], 'day or weekday, by weekday': [otherDay, weekday] };
+  const notToday = { 'neither': [otherDay, otherWeekday], 'day only': [otherDay, '*'], 'weekday only': ['*', otherWeekday], 'every day and weekday': ['*/1', otherWeekday], 'day and every weekday': [otherDay, '*/1'] };
+  for (const [name, [d, w]] of Object.entries({ ...byDay, ...notToday }))
+    await api('POST', '/api/routines', { name, botId: bot.id, prompt: 'say hello', cron: `* * ${d} * ${w}`, enabled: true });
   const routines = async () => Object.fromEntries((await api('GET', '/api/routines')).map((r) => [r.name, r]));
   /** The minutes in which the routine that is due was started, and how its runs ended. */
   const started = async () => {
@@ -61,6 +69,8 @@ test('a routine starts at its time, once a minute at most, also when Crew restar
   await until(async () => (await started()).ends.includes('done'), 'the first run');
   const first = await started();
   assert.deepEqual([first.minutes.length, first.ends], [1, ['done']]);
+  // One look at the clock starts everything that is due.
+  assert.deepEqual(Object.values(await routines()).filter((r) => r.lastRun).map((r) => r.name).sort(), [...Object.keys(byDay), 'due'].sort());
 
   let sameMinute = false; // on a slow computer the look at the clock after the restart may come too late to tell anything
   for (let tries = 0; !sameMinute && tries < 3; tries++) {
@@ -79,4 +89,5 @@ test('a routine starts at its time, once a minute at most, also when Crew restar
   assert.equal(new Set(minutes).size, minutes.length, 'not twice in one minute');
   const { paused, later, 'by hand': byHand } = await routines();
   assert.deepEqual([paused.lastRun, later.lastRun, byHand.lastRun], [undefined, undefined, undefined]);
+  assert.deepEqual(Object.values(await routines()).filter((r) => r.name in notToday && r.lastRun), []);
 });
