@@ -25,8 +25,8 @@ Last reviewed: 2026-12-27.
 - [x] The runner can run chosen cases (`--cases a,b`) and stop at a cost limit (`--cost-limit USD`, `eval/solo/budget.mjs`).
       The limit covers everything recorded in the same `--flow` and `--variant`. Crew checks before each reply, so every
       running teammate can go over by one reply, at worst about $1.30 with Opus 5.6 (64,000 tokens).
-- [ ] **Approve the runner again** (user) and repeat the dry run. It changed for `--cases` and `--cost-limit` and has not
-      run since. The dry run now also tries both.
+- [x] The user approved the changed runner and it passed the dry run (2026-12-27), with and without containers. The dry
+      run now also tries `--cases` and `--cost-limit`.
 - [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
 - [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before
