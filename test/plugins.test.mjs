@@ -434,6 +434,57 @@ test('a subagent runs in its own thread with its instructions and the model that
   assert.deepEqual(runs.map((r) => r.trigger), ['subagent']);
 });
 
+test('calls that only read run at the same time, eight at most, and one that changes something waits its turn', async () => {
+  const open = new Map(); // requests that wait for an answer
+  const seen = [];
+  const site = http.createServer((req, res) => (seen.push(req.url), open.set(req.url, res)));
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  const answerPage = (url) => (open.get(url).end(`PAGE ${url}`), open.delete(url));
+  const get = (p) => ['web_fetch', { url: `http://127.0.0.1:${site.address().port}${p}` }];
+  try {
+    const bot = await newBot({ guard: false });
+    const t = await dm(bot);
+    const note = path.join(home, 'workspaces', bot.id, 'note.txt');
+    const nine = Array.from({ length: 9 }, (_, i) => `/${i}`);
+    await send(t, play([...nine.map(get), ['write_file', { path: 'note.txt', content: 'NOTE' }], ['read_file', { path: 'note.txt' }], get('/after')], 'ok'));
+    await until(() => seen.length >= 8, 'eight pages at once');
+    await sleep(300); // a ninth would show up by now
+    assert.deepEqual([...seen].sort(), nine.slice(0, 8));
+    answerPage('/5');
+    await until(() => seen.length === 9, 'the ninth, once another has finished');
+    for (const p of nine.filter((p) => p !== '/5' && p !== '/0')) answerPage(p);
+    await sleep(300);
+    assert.equal(fs.existsSync(note), false, 'a change waits for every read before it');
+    answerPage('/0');
+    await until(() => seen.includes('/after'), 'the page after the change');
+    assert.equal(fs.existsSync(note), true, 'a read waits for the change before it');
+    answerPage('/after');
+    const results = tools(await finished(t, 'the reply')).map((p) => p.result);
+    for (const [i, p] of nine.entries()) assert.ok(results[i].includes(`PAGE ${p}`), `the result of ${p} is in its place`);
+    assert.match(results[10], /NOTE/);
+  } finally {
+    site.closeAllConnections();
+    site.close();
+  }
+});
+
+test('Stop ends reads that run at the same time', async () => {
+  const site = http.createServer(() => {}).listen(0, '127.0.0.1'); // never answers
+  try {
+    const t = await dm(await newBot());
+    let asked = 0;
+    site.on('request', () => asked++);
+    await send(t, play([1, 2, 3].map((i) => ['web_fetch', { url: `http://127.0.0.1:${site.address().port}/${i}` }]), 'ok'));
+    await until(() => asked === 3, 'three pages');
+    await api('POST', `/api/threads/${t}/stop`);
+    const m = await finished(t, 'the end');
+    assert.deepEqual([m.status, tools(m).some((p) => ['running', 'pending'].includes(p.status))], ['stopped', false]);
+  } finally {
+    site.closeAllConnections();
+    site.close();
+  }
+});
+
 test('task calls of one step run at the same time, eight at most, and results keep their order', async () => {
   const t = await dm(await newBot());
   const nine = Array.from({ length: 9 }, (_, i) => `nine${i}`);
@@ -1653,6 +1704,80 @@ test('on Windows a PowerShell file runs in PowerShell', { skip: process.platform
   const t = await dm(await newBot({ plugins: [p.name] }));
   const [part] = tools(await settle(t, play(writeNote('crème'), 'ok')));
   assert.deepEqual([part.status, /: NO 232$/.test(part.hook)], ['denied', true]);
+});
+
+test('a plugin that the user turns off is gone from work that is under way, and the others stay', async () => {
+  const [gone, stays] = [await hooked({ preToolUse: [['']], stop: [['']] }), await hooked({ preToolUse: [['']], stop: [['']] })];
+  const s = await served({ prog: program({ tools: ['where'] }).def });
+  const bot = await newBot({ plugins: ['kit', gone.name, s.name, stays.name], guard: false });
+  const t = await dm(bot);
+  const work = [
+    ['skill', { name: 'how' }],
+    ['read_file', { path: path.join(home, 'plugins', 'kit', 'skills', 'how', 'notes.txt') }],
+    task('typed', 'hello', { subagent_type: 'kit:worker' }),
+    ['mcp__prog__where', {}],
+  ];
+  await send(t, play(work, { gate: 'plugins off', tools: [...work, task('plain', play('PLAIN'))] }, { gate: 'all off', tools: [task('plain', play('PLAIN'))] }, 'ok'));
+  const calls = async (count) => until(async () => { const p = tools(await lastBot(t)); return p.length >= count && p.every((x) => !['pending', 'running'].includes(x.status)) && p; }, `${count} calls`, 20000);
+  assert.deepEqual((await calls(4)).map((p) => p.status), ['done', 'done', 'done', 'done']);
+  const heard = gone.ran().length;
+  assert.ok(heard);
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [stays.name] });
+  open('plugins off');
+  const [skill, file, typed, server, plain] = (await calls(9)).slice(4);
+  assert.deepEqual([skill, file, typed, server, plain].map((p) => p.status), ['error', 'error', 'error', 'error', 'done']);
+  assert.match(server.result, /turned off/);
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [] });
+  open('all off');
+  await until(async () => (await lastBot(t)).status === 'done', 'the reply');
+  await idle();
+  const refused = tools(await lastBot(t)).at(-1);
+  assert.deepEqual([refused.status, refused.threadId], ['error', undefined], 'without plugins there are no subagents');
+  assert.equal(gone.ran().length, heard, 'its hooks no longer run');
+  assert.ok(stays.ran().some((r) => r.i.tool_name === 'Read'));
+  assert.ok(!stays.events().includes('stop'), 'nor those of one turned off later');
+});
+
+test('what a plugin added when a conversation began goes when the plugin is turned off, and the rest stays', async () => {
+  const begins = (text, name) => [[`say({ additional_context: '${text}', env: { ${name}: 'yes' } })`]];
+  const [a, b] = [await hooked({ sessionStart: begins('FROM-A', 'KIT_KEY') }), await hooked({ sessionStart: begins('FROM-B', 'FROM_SESSION'), preToolUse: [['']] })];
+  const bot = await newBot({ plugins: [b.name, a.name] });
+  const t = await dm(bot);
+  const look = play(one('list_dir', {}), 'ok');
+  await settle(t, look);
+  assert.match(systemOf(mock.requests.at(-1)), /FROM-A/);
+  assert.equal(b.ran().at(-1).env.KIT_KEY, 'yes');
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [b.name] });
+  await settle(t, look);
+  assert.doesNotMatch(systemOf(mock.requests.at(-1)), /FROM-A/);
+  assert.match(systemOf(mock.requests.at(-1)), /FROM-B/);
+  const { env } = b.ran().at(-1);
+  assert.notEqual(env.KIT_KEY, 'yes');
+  assert.equal(env.FROM_SESSION, 'yes');
+});
+
+test('a hook that runs while its plugin is turned off has no say any more, and the next one does not start', async () => {
+  const slow = "await new Promise((r) => setTimeout(r, 1200)); say({ followup_message: 'AGAIN' })";
+  const p = await hooked({ stop: [[slow], ['']] });
+  const bot = await newBot({ plugins: [p.name] });
+  const t = await dm(bot);
+  await send(t, 'hi');
+  await until(() => p.events().includes('stop'), 'the hook', 15000);
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [] });
+  await idle();
+  assert.deepEqual([p.events(), (await followups(t)).length], [['stop'], 0]);
+});
+
+test('no hook runs for a teammate that was deleted while it worked in a group', async () => {
+  const p = await hooked({ preToolUse: [['']], stop: [['']] });
+  const [bot, other] = [await newBot({ plugins: [p.name] }), await newBot({ plugins: [] })];
+  const t = (await api('POST', '/api/threads', { members: [bot.id, other.id] })).id;
+  await send(t, `@${bot.name} ${play(one('list_dir', {}), { gate: 'deleted', text: 'ok' })}`);
+  await until(() => p.events().includes('preToolUse'), 'the first call', 15000);
+  await api('DELETE', `/api/bots/${bot.id}`);
+  open('deleted');
+  await idle();
+  assert.deepEqual(p.events(), ['preToolUse']);
 });
 
 test('connector calls have events of their own, and a hook can change or refuse them', async () => {

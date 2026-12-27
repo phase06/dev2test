@@ -55,6 +55,9 @@ export const db = {
   spend: load<Ledger | null>('spend.json', null) as Ledger,
 };
 
+/** A teammate with the user's present settings. A run keeps the teammate as it was when the run began. */
+export const current = (bot: Bot) => db.bots.find((b) => b.id === bot.id) ?? bot;
+
 db.config ??= { name: os.hostname(), providers: [], mcpServers: [], connections: [] } as unknown as Config;
 // No token on first start, or when it was deleted from config.json to rotate it offline.
 if (!db.config.token) {

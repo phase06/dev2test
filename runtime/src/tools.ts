@@ -7,7 +7,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Bot, Effort, Provider, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
-import { childEnv, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
+import { childEnv, current, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
 import { endTree } from './launch';
 import { cleanName, mcpClients, toolName, type McpClient } from './mcp';
@@ -38,8 +38,10 @@ export interface Tool {
   untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
   /** The connector or plugin server it belongs to, and its name there. */
   mcp?: { server: string; tool: string; plugin?: string };
-  /** The switch in the teammate's profile that it needs. */
-  needs?: keyof Bot['tools'];
+  /** Neighbouring calls of one step run together when their tools name the same kind here. Other calls run one at a time, in order. */
+  beside?: 'read' | 'task';
+  /** What it needs to be on in the teammate's profile: one of the tools there, or any plugin. */
+  needs?: keyof Bot['tools'] | 'plugins';
   run: (args: any, ctx: ToolCtx, started: (threadId: string) => void) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
@@ -229,6 +231,7 @@ const shell: Tool = {
 
 const fileTools: Tool[] = [
   {
+    beside: 'read',
     def: {
       name: 'read_file',
       description: 'Read a file from your workspace. Text files return their content; images (PNG, JPEG, GIF, WebP) are shown to you so you can look at charts, screenshots and designs.',
@@ -248,6 +251,7 @@ const fileTools: Tool[] = [
     },
   },
   {
+    beside: 'read',
     def: {
       name: 'list_dir',
       description: 'List files in a workspace directory.',
@@ -346,6 +350,7 @@ const saveRoutine: Tool = {
 };
 
 const webFetch: Tool = {
+  beside: 'read',
   untrusted: true,
   def: {
     name: 'web_fetch',
@@ -449,6 +454,7 @@ const askTeammate: Tool = {
 };
 
 const skill: Tool = {
+  beside: 'read',
   def: {
     name: 'skill',
     description:
@@ -492,6 +498,7 @@ export function resolveModel(bot: Bot, asked: string): Partial<Pick<Bot, 'provid
 }
 
 const task = (bot: Bot): Tool => ({
+  beside: 'task',
   def: {
     name: 'task',
     description: `Start a subagent: another run of you with an empty conversation, for one self-contained piece of work. It shares your workspace and tools but cannot see this conversation, so put everything it needs in the prompt. The call returns its final reply and its id. Several task calls in one step run in parallel.
@@ -541,15 +548,18 @@ function mcpTools(bot: Bot): Tool[] {
   });
 }
 
+const isOn = (bot: Bot, needs: NonNullable<Tool['needs']>) => (needs === 'plugins' ? hasPlugins(bot) : !!current(bot).tools[needs]);
+
+/** Whether the user has turned a tool off since `bot`, the teammate as its run knows it, was offered it. */
+export const turnedOff = (bot: Bot, { needs, mcp }: Tool) => !!(needs && !isOn(bot, needs)) || !!(mcp?.plugin && !hasPlugins(bot, mcp.plugin));
+
 export function toolsFor(bot: Bot, depth: number): Tool[] {
   const t: Tool[] = [remember, saveRoutine];
-  const add = (needs: keyof Bot['tools'], list: () => Tool[]) => {
-    if (bot.tools[needs]) t.push(...list().map((x) => ({ ...x, needs })));
+  const add = (needs: NonNullable<Tool['needs']>, list: () => Tool[]) => {
+    if (isOn(bot, needs)) t.push(...list().map((x) => ({ ...x, needs })));
   };
-  if (hasPlugins(bot)) {
-    t.push(skill);
-    if (depth < 2) t.push(task(bot)); // a subagent may start subagents, and those may not
-  }
+  // A subagent may start subagents, and those may not.
+  add('plugins', () => (depth < 2 ? [skill, task(bot)] : [skill]));
   add('teamMemory', () => [rememberForTeam]);
   add('shell', () => [shell]);
   add('files', () => fileTools);

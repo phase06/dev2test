@@ -990,6 +990,66 @@ test('spending: each reply records its cost, and it adds up per teammate', async
   assert.ok(!spend.unpricedBots.includes(bot.id));
 });
 
+test('spending: a reply that another Claude model took over costs what each of the two charges', async () => {
+  const usage = { output_tokens: 4000, iterations: [
+    { type: 'message', model: 'claude-opus-5-6', input_tokens: 1000, output_tokens: 2000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    { type: 'fallback_message', model: 'claude-opus-4-8', input_tokens: 3000, output_tokens: 4000, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0 },
+  ] };
+  const { srv, url } = await claudeServer(() => ({ usage, blocks: [{ type: 'fallback', from: { model: 'claude-opus-5-6' }, to: { model: 'claude-opus-4-8' } }, { type: 'text', text: 'ok' }] }));
+  try {
+    const bot = await claudeBot('Two', url, 'claude-opus-5-6', { provider: { fallbacks: true } });
+    const [reply] = await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi');
+    const cost = (1000 * 4 + 2000 * 20 + 3000 * 5 + 4000 * 25 + 5000 * 0.5) / 1e6;
+    assert.ok(near(reply.cost, cost), `cost ${reply.cost}`);
+    assert.ok(near((await api('GET', '/api/spend')).bots[bot.id], cost));
+    assert.deepEqual([reply.usage.input, reply.usage.output, reply.usage.calls], [4000, 6000, 1]);
+  } finally {
+    srv.close();
+  }
+});
+
+test('spending: a model that answers under a dated name has the price of its plain name', async () => {
+  let model;
+  const { srv, url } = await claudeServer(() => ({ model, usage: { output_tokens: 1000 }, blocks: [{ type: 'text', text: 'ok' }] }));
+  try {
+    for (const [i, [asked, served, input, output, prices]] of [
+      ['claude-haiku-4-5', 'claude-haiku-4-5-20251001', 1, 5],
+      ['claude-haiku-4-5', 'claude-haiku-4-5@20251001', 1, 5],
+      ['gpt-x', 'gpt-x-2026-08-01', 3, 7, { 'gpt-x': { input: 3, output: 7 } }],
+      ['gpt-x', 'gpt-x-2026-08-01', 9, 9, { 'gpt-x': { input: 3, output: 7 }, 'gpt-x-2026-08-01': { input: 9, output: 9 } }],
+    ].entries()) {
+      model = served;
+      const bot = await claudeBot(`Dated${i}`, url, asked, { provider: { prices } });
+      const [reply] = await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi');
+      assert.ok(near(reply.cost ?? 0, (10 * input + 1000 * output) / 1e6), `${served}: ${reply.cost}`);
+    }
+  } finally {
+    srv.close();
+  }
+});
+
+test('spending: Haiku 5.5 costs more for a prompt of over 100,000 tokens, cached ones included', async () => {
+  let usage;
+  const { srv, url } = await claudeServer(() => ({ usage, blocks: [{ type: 'text', text: 'ok' }] }));
+  try {
+    const costOf = async (name, u, provider) => {
+      usage = u;
+      const bot = await claudeBot(name, url, 'claude-haiku-5-5', { provider });
+      return (await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi'))[0].cost;
+    };
+    // The server's first event has already counted 10 tokens of input.
+    const u = (cached) => ({ output_tokens: 1000, cache_read_input_tokens: cached, cache_creation_input_tokens: 20000 });
+    const at = await costOf('Upto', u(79990));
+    assert.ok(near(at, (10 * 0.1 + 1000 * 0.5 + 79990 * 0.01 + 20000 * 0.125) / 1e6), `cost ${at}`);
+    const over = await costOf('Over', u(79991));
+    assert.ok(near(over, (10 * 0.5 + 1000 * 2.5 + 79991 * 0.05 + 20000 * 0.625) / 1e6), `cost ${over}`);
+    const own = await costOf('Own', u(79991), { prices: { 'claude-haiku-5-5': { input: 1, output: 1 } } });
+    assert.ok(near(own, (10 + 1000 + 79991 * 0.1 + 20000 * 1.25) / 1e6), `a price the user set has no second step: ${own}`);
+  } finally {
+    srv.close();
+  }
+});
+
 test('spending: a teammate at its limit stops before calling the model', async () => {
   const bot = await api('POST', '/api/bots', { name: 'Lim', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host', monthlyLimit: 0.05 });
   const t = await api('POST', '/api/threads', { members: [bot.id] });

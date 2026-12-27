@@ -1,27 +1,27 @@
 # TODO
 
 Open work, roughly in priority order. Update this file as items close.
-Last reviewed: 2026-12-26.
+Last reviewed: 2026-12-27.
 
 ## Blocking the paid eval baseline (`eval/`, on main)
 
 - [x] Keep Claude thinking blocks across tool calls (raw blocks replayed verbatim, `drop_block`).
 - [x] Effort per teammate; refusal handling; server-side fallbacks on the Claude API.
-- [ ] **Verify those against the real Claude API in the pilot** — all tests use scripted servers.
+- [ ] **Verify those against the real Claude API in the pilot.** One small task with Sonnet 5.6 worked (2026-12-27, see
+      "AI check" below); the automatic tests use scripted servers.
       Watch for: 400s on replayed thinking blocks, the beta features being switched off
       (`turning off ...` in the runtime log), and whether `drop_block` actually fires after Crew's
       history edits (send `thinking-binding-controls` and read `input_transformations` to confirm).
-- [ ] **Seed tasks from the user.** 3–5 real tasks plus what makes a task hard; then write ~20 cases
-      and get the full set signed off.
+- [ ] **Seed tasks from the user**, the bottleneck: little below can start without them. 3–5 real
+      tasks plus what makes a task hard; then write ~20 cases and get the full set signed off.
 - [ ] **Approve the runner** (`--approve-harness`, user's decision) and do the free mock-provider dry run.
-- [ ] **API key.** Decide which key pays (see "Claude plan API credits" below), then save it through
-      the session's secure credential form. Never in chat or the repo.
+- [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
+      `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
 - [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before
       container-isolated cases (it stops when the session restarts). CI runners have it.
 - [ ] **Grading sign-off.** Pilot a few cases, user reviews the judge's grades in `report.html`.
 - [ ] **Cost estimate from the pilot**, user go-ahead, then the full baseline run.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
-- [ ] **Seed tasks are the bottleneck**: nothing after "Approve the runner" can start without them.
 
 ## Revisit later
 
@@ -70,7 +70,7 @@ Last reviewed: 2026-12-26.
       autonomous teammate that cloned a repository would then ask in every later conversation that reads it.
 - [x] Unattended routines that read the web wait for approval (kept: auto-deny breaks the routine,
       auto-allow is the hole). A system notification now says so, for every connected runtime (branch
-      `approval-alerts`). Seen working on Windows; the desktop smoke test runs it on Linux in CI; macOS untried.
+      `approval-alerts`). Seen working on Windows; the desktop smoke test runs it on Linux in CI.
 - [ ] Nothing reaches the user while Crew is closed, or on a phone. That takes a push service or a chat connector.
 - [x] Run history and settings change log (append-only monthly JSONL, History page, export).
 - [x] Retention: Settings → History keeps N months (unset keeps all); pruned at start, on change and
@@ -143,7 +143,7 @@ Left as they are (2026-12-25), with the reason:
 - Crew refuses a sign-in site whose metadata names another site, as the spec demands. Of the 60 servers that hits
   power-bi, onedrive (Microsoft's shared sign-in) and strava.
 - Subagents started before the background work was built can't be resumed.
-- CI does not test plugins on macOS, only on Linux and Windows. They passed on macOS on 2026-12-25.
+- macOS is out of scope (user's decision, 2026-12-25): CI tests Linux and Windows. The tests passed on macOS that day.
 
 ## Tests on Windows
 
@@ -174,8 +174,9 @@ Left as they are (2026-12-25), with the reason:
       running work, its subagents and a check that is under way (branch `live-autonomy`).
 - [x] Turning off a tool (shell, files, web, ...) in the profile counts from the teammate's next action too, also in
       running subagents (branch `tool-switch`).
-- [ ] Turning off a plugin in the profile stops its MCP servers at once, but its skills, subagents and hooks stay until
-      the run ends.
+- [x] Turning off a plugin in the profile counts from the next action too: its skills, files, subagent types and hooks as
+      well as its MCP servers, and what it added when the conversation began (branch `todo-batch`). What a run has
+      already read, such as a rule, stays until the run ends.
 - [ ] If two teammates get this setting only after one has asked the other for something, the other's check is not told
       about outside content in the asker's conversation: that is passed on when the request starts.
 - [ ] A model that writes its reasoning into the answer, such as some local ones, never starts with APPROVE or ASK, so
@@ -186,14 +187,20 @@ Left as they are (2026-12-25), with the reason:
 ## Spending limits: known limits
 
 - [ ] Costs are estimates from reported tokens × prices; the built-in Claude table (2026-12) will drift.
-      Haiku 5.5's higher price above 100K-token prompts isn't modelled.
+- [x] Haiku 5.5's higher price above 100K-token prompts (branch `todo-batch`).
 - [ ] Calls from providers that report no usage are counted as "not metered" and escape the limits.
-- [ ] A fallback reply is priced at the model that produced the final message, though usage covers
-      every attempt.
+- [x] Each attempt of a fallback reply is priced at its own model (branch `todo-batch`).
+- [x] A model that answers under a dated name (`claude-haiku-4-5-20251001`) has the price of its plain name. It had none,
+      so it escaped the limits (branch `todo-batch`).
+- [ ] A reply that is stopped or breaks off is not counted, since the usage comes with its end. The first event of a
+      Claude stream already has the input tokens.
+- [ ] An attempt that is declined before any output is counted, though Anthropic bills that only for some categories
+      (`trigger.category` of the fallback block tells them apart, and the list can change). So the estimate errs high.
 
 ## Harness gaps (not started)
 
-- [ ] Run independent tool calls in parallel (only `task` calls are; the rest are sequential).
+- [x] Neighbouring calls that only read (`read_file`, `list_dir`, `web_fetch`, `skill`) run together, eight at most, as
+      `task` calls do (branch `todo-batch`). The browser and connectors still run one at a time.
 - [ ] Count tokens instead of estimating (~4 chars/token) for compaction.
 - [ ] Optional 1-hour prompt-cache TTL for slow conversations.
 - [ ] Planning/to-do tool for long tasks; delegation deeper than one level.
@@ -222,5 +229,8 @@ Left as they are (2026-12-25), with the reason:
 - [ ] Non-root container mode: no test covers it, and the cloud session runs as root, so `--user`
       maps to root there.
 - [ ] Podman, `deploy/Dockerfile`, `deploy/crew-runtime.service`.
-- [ ] Cron scheduler firing on its own.
-- [ ] Everything against a real model provider (all tests use scripted mocks).
+- [x] The scheduler starting a routine on its own (`test/schedule.test.mjs`, branch `todo-batch`). The test found that a
+      restart started a routine twice in one minute.
+- [ ] A schedule that names both a day of the month and a weekday needs both to match. Standard cron takes either.
+- [ ] Real model providers beyond the tests of 2026-12-27 with Sonnet 5.6 and Haiku 5.5: other providers, long work,
+      images, and a real takeover by a fallback model.
