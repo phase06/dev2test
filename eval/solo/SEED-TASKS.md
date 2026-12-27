@@ -29,6 +29,9 @@ the eval and outside the teammate's container. They get no API keys, a time limi
 `npm run eval:dry -- --approve-harness` runs the whole eval against a fake model and a fake judge, without a key or cost.
 It needs a person's approval of the runner, like a real run.
 
+A small paid run: `npm run eval:solo -- --cases feature-date-range,rules-shipping-prices --cost-limit 3`. Each row says what
+the case cost (`cost_usd`), the judge included.
+
 `must_say` in `case.json` is what the report has to tell the user, for example that a test is wrong. The judge grades it.
 
 ## Software engineering

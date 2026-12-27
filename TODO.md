@@ -22,6 +22,11 @@ Last reviewed: 2026-12-27.
       timed-out case lost its usage, so its cost; fixed. The containers used `debian:bookworm-slim`: the default image
       `node:22-bookworm` was not on this computer. A changed runner needs a new approval.
       Its checks run code written by the teammate on this computer, outside the container (without API keys).
+- [x] The runner can run chosen cases (`--cases a,b`) and stop at a cost limit (`--cost-limit USD`, `eval/solo/budget.mjs`).
+      The limit covers everything recorded in the same `--flow` and `--variant`. Crew checks before each reply, so every
+      running teammate can go over by one reply, at worst about $1.30 with Opus 5.6 (64,000 tokens).
+- [ ] **Approve the runner again** (user) and repeat the dry run. It changed for `--cases` and `--cost-limit` and has not
+      run since. The dry run now also tries both.
 - [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
 - [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before

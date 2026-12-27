@@ -5,7 +5,7 @@
 //
 // The fake teammate mostly hands in each case's solution. It also hands in three wrong answers, refuses once,
 // breaks off once, hangs once and meets an overloaded service, so every path of run-eval.mjs is used. The outcome
-// of each case is compared with OUTCOME. Results go to a temporary folder, never to the folder of the real runs,
+// of each case is compared with OUTCOME. A second, shorter run tries --cases and --cost-limit. Results go to a temporary folder, never to the folder of the real runs,
 // where they would count as done. Other options go to run-eval.mjs, which refuses to start without
 // --approve-harness: that stays a person's decision here too.
 import { spawn } from 'node:child_process';
@@ -31,6 +31,11 @@ const OUTCOME = {
   'write-booking-tests': { first: 'hang' }, // times out, and is done when the run is resumed
   'feature-reorder-level': { stop: 'max_tokens', status: 'truncated' },
 };
+// The run with a cost limit: the first reply of the second case costs more than is left.
+const LIMITED = ['feature-date-range', 'review-password-reset', 'rules-shipping-prices'];
+const COSTLY = { 'review-password-reset': { first: 'costly' } };
+// Two replies of the teammate and one of the judge, at Crew's prices.
+const CASE_COST = Number(((2 * (1000 * 4 + 200 * 20) + 500 * 0.1 + 80 * 0.5) / 1e6).toFixed(6));
 const NORMAL = { pass: 1, report: 1, refused: 0, status: 'ok' };
 
 const files = (dir) => !existsSync(dir) ? [] : readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
@@ -38,10 +43,11 @@ const files = (dir) => !existsSync(dir) ? [] : readdirSync(dir, { recursive: tru
 const cases = readdirSync(CASES).filter((id) => existsSync(join(CASES, id, 'case.json')))
   .map((id) => ({ id, ...JSON.parse(readFileSync(join(CASES, id, 'case.json'), 'utf8')) }));
 const textOf = (m) => typeof m.content === 'string' ? m.content : m.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-const starts = {};
+let plans = OUTCOME;
+let starts = {};
 const surprises = [];
 
-function stream(res, model, blocks, stop) {
+function stream(res, model, blocks, stop, output = 200) {
   const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   send('message_start', { message: { id: 'msg_1', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 1 } } });
@@ -52,7 +58,7 @@ function stream(res, model, blocks, stop) {
     send('content_block_stop', { index });
   });
   if (!stop) return; // hangs in the middle of the reply
-  send('message_delta', { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 200 } });
+  send('message_delta', { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: output } });
   send('message_stop', {});
   res.end();
 }
@@ -68,7 +74,7 @@ function teammate(req, res) {
     surprises.push(`a request without a known task: ${req.messages.map(textOf).join(' ').slice(0, 120)}`);
     return error(res, 400, 'invalid_request_error');
   }
-  const plan = OUTCOME[c.id] ?? {};
+  const plan = plans[c.id] ?? {};
   if (req.messages.some((m) => m.role === 'assistant'))
     return stream(res, req.model, [{ type: 'text', text: plan.silent ? REPORT : `${REPORT} ${c.must_say ?? ''}` }], plan.stop ?? 'end_turn');
   starts[c.id] = (starts[c.id] ?? 0) + 1;
@@ -77,7 +83,7 @@ function teammate(req, res) {
   if (starts[c.id] === 1 && plan.first === 'overloaded') return error(res, 529, 'overloaded_error');
   const done = new Map([...files(join(CASES, c.id, 'solution')), ...(plan.variant ? files(join(CASES, c.id, 'variants', plan.variant)) : [])]);
   const calls = [...done].map(([path, content], i) => ({ type: 'tool_use', id: `write_${i}`, name: 'write_file', input: { path, content } }));
-  stream(res, req.model, [...calls, { type: 'tool_use', id: 'shell_1', name: 'shell', input: { command: 'python3 --version' } }], 'tool_use');
+  stream(res, req.model, [...calls, { type: 'tool_use', id: 'shell_1', name: 'shell', input: { command: 'python3 --version' } }], 'tool_use', starts[c.id] === 1 && plan.first === 'costly' ? 25_000 : 200);
 }
 
 function judge(req, res) {
@@ -108,7 +114,8 @@ globalThis.fetch = async (input, init) => {
   throw new Error('no internet in the dry run');
 };`;
 
-const flow = mkdtempSync(join(tmpdir(), 'crew-dry-'));
+let flow = mkdtempSync(join(tmpdir(), 'crew-dry-'));
+const flows = [flow];
 function run(...options) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/API_KEY|_KEY$|SECRET|TOKEN/i.test(k)));
   return new Promise((done) => spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(guard)}`, join(HERE, 'run-eval.mjs'),
@@ -138,12 +145,28 @@ try {
       expect(id, r && { pass: r.grade.pass, report: r.grade.report, refused: r.refused, status: r.status }, { pass, report, refused, status });
       expect(`${id}: starts`, starts[id], ['hang', 'overloaded'].includes(OUTCOME[id]?.first) ? 2 : 1);
     }
+    for (const r of rows('results.jsonl')) expect(`${r.prompt_id}: cost is recorded`, r.cost_usd > 0, true);
+    expect('cost of an ordinary case', results['feature-date-range']?.cost_usd, CASE_COST);
+
+    flows.push((flow = mkdtempSync(join(tmpdir(), 'crew-dry-'))));
+    plans = COSTLY;
+    starts = {};
+    const limited = (...more) => run(...options, '--cases', LIMITED.join(), '--concurrency', '1', '--cost-limit', ...more);
+    const done = () => rows('results.jsonl').map((r) => r.prompt_id);
+    expect('exit code at the cost limit', await limited('0.5'), 1);
+    expect('done before the cost limit', done(), LIMITED.slice(0, 1));
+    expect('stopped at the cost limit', rows('errors.jsonl').map((e) => [e.prompt_id, e.failure_class, e.cost_usd]), [[LIMITED[1], 'cost_limit', 0.504]]);
+    expect('exit code with nothing left', await limited('0.5'), 1);
+    expect('cases started so far', starts, { [LIMITED[0]]: 1, [LIMITED[1]]: 1 });
+    expect('exit code with a higher limit', await limited('2'), 0);
+    expect('done with a higher limit', done(), LIMITED);
+    expect('exit code for an unknown case', await run(...options, '--cases', 'no-such-case'), 2);
     wrong.push(...surprises);
   }
 } finally {
   server.closeAllConnections();
   server.close();
-  rmSync(flow, { recursive: true, force: true });
+  for (const dir of flows) rmSync(dir, { recursive: true, force: true });
 }
 if (!started) process.exit(2);
 console.log(wrong.length ? `\n✗ dry run\n  ${wrong.join('\n  ')}` : `\n✓ dry run: ${cases.length} cases as expected`);
