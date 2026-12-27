@@ -17,7 +17,7 @@ import { askUser, readVerdict, reviewRequest } from './review';
 class LimitReached extends Error {}
 
 const MAX_STEPS = 50;
-const MAX_SUBAGENTS = 8; // `task` calls of one step running at once, and background subagents of one conversation
+const MAX_AT_ONCE = 8; // calls of one step that run together, and background subagents of one conversation
 const MAX_HOPS = 12; // bot-to-bot handoffs allowed per human message in a group chat
 const HISTORY = 200; // hard cap on replayed messages, in case summarisation keeps failing
 const KEEP_RECENT = 10; // messages always replayed verbatim
@@ -583,8 +583,8 @@ async function subagent(ctx: ToolCtx, a: any, started: (threadId: string) => voi
   if (meanwhile) return meanwhile;
   // Only a top-level run is woken by a report, so below it a subagent always waits for its own.
   const background = depth === 0 && String(a.run_in_background ?? agent?.background) === 'true';
-  if (background && db.threads.filter((t) => t.parentId === parent.id && t.background).length >= MAX_SUBAGENTS)
-    throw new Error(`${MAX_SUBAGENTS} background subagents are already running here, which is the most. Start this one after one of them has reported.`);
+  if (background && db.threads.filter((t) => t.parentId === parent.id && t.background).length >= MAX_AT_ONCE)
+    throw new Error(`${MAX_AT_ONCE} background subagents are already running here, which is the most. Start this one after one of them has reported.`);
 
   const t: Thread = old ?? { id, title: '', kind: 'internal', members: [from.id], parentId: parent.id, setup, createdAt: Date.now(), updatedAt: Date.now(), hops: 0 };
   if (!old) db.threads.push(t);
@@ -1045,6 +1045,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const sys = systemPrompt(bot, thread, sub?.agent); // frozen for the whole run, so every step hits the cache
     const tools = toolsFor(bot, depth);
     const defs = tools.map((t) => t.def);
+    const besideOf = (p: ToolPart) => tools.find((t) => t.def.name === p.name)?.beside;
     const visionKey = `${provider.id}\u0000${bot.model}`;
     const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0, ...msg.usage };
     const call: CallFn = async (messagesIn, toolDefs, more) => {
@@ -1130,12 +1131,12 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       emit({ type: 'message', message: msg });
       for (let i = 0; i < parts.length; ) {
         if (abort.signal.aborted) throw new Error('aborted');
-        // One tool at a time, except that neighbouring `task` calls run together.
         const from = i++;
-        if (parts[from].name === 'task') while (parts[i]?.name === 'task') i++;
+        const kind = besideOf(parts[from]);
+        if (kind) while (i < parts.length && besideOf(parts[i]) === kind) i++;
         const next = parts.slice(from, i).values();
         await Promise.all(
-          Array.from({ length: Math.min(i - from, MAX_SUBAGENTS) }, async () => {
+          Array.from({ length: Math.min(i - from, MAX_AT_ONCE) }, async () => {
             for (const p of next) if (!abort.signal.aborted) await execTool(p, tools, msg, ctx, call);
           }),
         );

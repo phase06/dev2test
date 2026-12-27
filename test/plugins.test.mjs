@@ -434,6 +434,57 @@ test('a subagent runs in its own thread with its instructions and the model that
   assert.deepEqual(runs.map((r) => r.trigger), ['subagent']);
 });
 
+test('calls that only read run at the same time, eight at most, and one that changes something waits its turn', async () => {
+  const open = new Map(); // requests that wait for an answer
+  const seen = [];
+  const site = http.createServer((req, res) => (seen.push(req.url), open.set(req.url, res)));
+  await new Promise((r) => site.listen(0, '127.0.0.1', r));
+  const answerPage = (url) => (open.get(url).end(`PAGE ${url}`), open.delete(url));
+  const get = (p) => ['web_fetch', { url: `http://127.0.0.1:${site.address().port}${p}` }];
+  try {
+    const bot = await newBot({ guard: false });
+    const t = await dm(bot);
+    const note = path.join(home, 'workspaces', bot.id, 'note.txt');
+    const nine = Array.from({ length: 9 }, (_, i) => `/${i}`);
+    await send(t, play([...nine.map(get), ['write_file', { path: 'note.txt', content: 'NOTE' }], ['read_file', { path: 'note.txt' }], get('/after')], 'ok'));
+    await until(() => seen.length >= 8, 'eight pages at once');
+    await sleep(300); // a ninth would show up by now
+    assert.deepEqual([...seen].sort(), nine.slice(0, 8));
+    answerPage('/5');
+    await until(() => seen.length === 9, 'the ninth, once another has finished');
+    for (const p of nine.filter((p) => p !== '/5' && p !== '/0')) answerPage(p);
+    await sleep(300);
+    assert.equal(fs.existsSync(note), false, 'a change waits for every read before it');
+    answerPage('/0');
+    await until(() => seen.includes('/after'), 'the page after the change');
+    assert.equal(fs.existsSync(note), true, 'a read waits for the change before it');
+    answerPage('/after');
+    const results = tools(await finished(t, 'the reply')).map((p) => p.result);
+    for (const [i, p] of nine.entries()) assert.ok(results[i].includes(`PAGE ${p}`), `the result of ${p} is in its place`);
+    assert.match(results[10], /NOTE/);
+  } finally {
+    site.closeAllConnections();
+    site.close();
+  }
+});
+
+test('Stop ends reads that run at the same time', async () => {
+  const site = http.createServer(() => {}).listen(0, '127.0.0.1'); // never answers
+  try {
+    const t = await dm(await newBot());
+    let asked = 0;
+    site.on('request', () => asked++);
+    await send(t, play([1, 2, 3].map((i) => ['web_fetch', { url: `http://127.0.0.1:${site.address().port}/${i}` }]), 'ok'));
+    await until(() => asked === 3, 'three pages');
+    await api('POST', `/api/threads/${t}/stop`);
+    const m = await finished(t, 'the end');
+    assert.deepEqual([m.status, tools(m).some((p) => ['running', 'pending'].includes(p.status))], ['stopped', false]);
+  } finally {
+    site.closeAllConnections();
+    site.close();
+  }
+});
+
 test('task calls of one step run at the same time, eight at most, and results keep their order', async () => {
   const t = await dm(await newBot());
   const nine = Array.from({ length: 9 }, (_, i) => `nine${i}`);
