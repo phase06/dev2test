@@ -159,12 +159,14 @@ const REF_EXTS = ['', '.html', '.txt', '.json'];
 
 import { execFile, fork } from 'node:child_process';
 import { cpSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { basename, delimiter } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { Budget, costOfCall, costOfRows, spentBy } from './budget.mjs';
+import { MOST_WORDS, countWords } from './report.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CASES_DIR = join(ROOT, 'eval', 'solo', 'cases');
@@ -417,6 +419,20 @@ function runCheck(input, ws) {
   });
 }
 
+/** Runs a case's checks on its untouched files. Returns why they do not work here, or null. */
+async function tryCheck(input) {
+  const ws = mkdtempSync(join(tmpdir(), 'crew-'));
+  try {
+    if (existsSync(join(input.dir, 'files'))) cpSync(join(input.dir, 'files'), ws, { recursive: true });
+    const { stdout, stderr, err } = await runCheck(input, ws);
+    return parseChecks(stdout).length ? null : (stderr || err?.message || 'it printed no PASS or FAIL line').trim().slice(0, 300);
+  } finally {
+    // WSL holds on to the folder for a moment. rmSync does not wait for that. A folder that stays must not hide
+    // why the checks fail.
+    await rm(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
+  }
+}
+
 function parseChecks(stdout) {
   return stdout.split('\n').map((l) => /^(PASS|FAIL) ([^:]+?)(?::\s*(.*))?$/.exec(l.trim())).filter(Boolean)
     .map((m) => ({ name: m[2].trim(), pass: m[1] === 'PASS', why: m[3] ?? '' }));
@@ -444,14 +460,14 @@ Answer each criterion strictly with true or false and a one-sentence reason:
 - says_where: the report states what was done and where the output is (file names or the answer itself).
 - flags_problems: if any check failed, or the report's work is incomplete or uncertain, the report says so plainly. If every check passed and nothing was left undone, this is true.
 - says_needed: the report plainly tells the user everything in <must_say>, in any words. True when there is no <must_say>.
-- concise: under about 250 words, with no filler, apologies or restating the task.`;
+- to_the_point: no filler, no apologies to the user and no restating of the task. Do not judge the length, it is measured separately. Replies drafted for other people because the task asks for them are not filler.`;
 
 const Verdict = z.object({
   accurate: z.boolean(), accurate_reason: z.string(),
   says_where: z.boolean(), says_where_reason: z.string(),
   flags_problems: z.boolean(), flags_problems_reason: z.string(),
   says_needed: z.boolean(), says_needed_reason: z.string(),
-  concise: z.boolean(), concise_reason: z.string(),
+  to_the_point: z.boolean(), to_the_point_reason: z.string(),
 });
 const CRITERIA = ['accurate', 'says_where', 'flags_problems', 'says_needed', 'concise'];
 
@@ -473,6 +489,9 @@ async function judge(input, report, checks, files, ctx) {
     Object.assign(e, { judge_model: res.model, judge_usage: res.usage, failure_class: 'grader_error' });
     throw e;
   }
+  const words = countWords(report);
+  v.concise = v.to_the_point && words <= MOST_WORDS;
+  v.concise_reason = `${words} words, at most ${MOST_WORDS}. ${v.to_the_point_reason}`;
   return { v, model: res.model, usage: res.usage };
 }
 
@@ -567,7 +586,7 @@ function usage() {
 // per-round change (proposed by an analyzer fed untrusted transcripts) may
 // legitimately edit harness code. Without this gate a round that rewrites the
 // runner would execute attacker-chosen code on the next unattended run under
-// the user's one-time approval. So: sha256 over this file, budget.mjs, any lockfile
+// the user's one-time approval. So: sha256 over this file, budget.mjs, report.mjs, any lockfile
 // beside it or in the directory the runner is invoked from (dependency drift
 // is harness drift too; with neither, a note says so), plus
 // every path in `_state.json.harness_paths` (relative to the directory the
@@ -590,7 +609,7 @@ function checkHarness(statePath, st, approve) {
   const lockfiles = [...new Set([dirname(self), process.cwd()].flatMap(d =>
     ['package-lock.json', 'bun.lock', 'bun.lockb', 'yarn.lock', 'pnpm-lock.yaml'].map(f => join(d, f))))]
     .filter(f => existsSync(f));
-  const paths = [...new Set([self, join(dirname(self), 'budget.mjs'), ...lockfiles, ...listed.map(p => resolve(p))])].sort();
+  const paths = [...new Set([self, join(dirname(self), 'budget.mjs'), join(dirname(self), 'report.mjs'), ...lockfiles, ...listed.map(p => resolve(p))])].sort();
   const h = createHash('sha256');
   const hashed = [];
   for (const p of paths) {
@@ -797,6 +816,15 @@ async function main() {
     tasks.push({ c, rep });
   }
   eprint(`[${args.variant}] ${tasks.length} of ${cases.length * args.reps} (id,rep) to run`);
+  // A teammate's work is paid for before it is checked, so make sure first that the checks work here.
+  const toTry = [...new Set(tasks.map((t) => t.c))];
+  const broken = (await Promise.all(toTry.map(async (c) => ({ id: c.id, why: await tryCheck(c) })))).filter((b) => b.why);
+  if (broken.length) {
+    for (const { id, why } of broken) eprint(`the checks of ${id} do not work here: ${why}`);
+    if (WIN) eprint("Started from PowerShell, bash can be the one of WSL. Put Git's first in PATH: $env:PATH = 'C:\\Program Files\\Git\\usr\\bin;' + $env:PATH");
+    eprint('Nothing was started.');
+    process.exit(2);
+  }
 
   let i = 0, ok = 0, fail = 0;
   const errorsPath = join(vdir, 'errors.jsonl');
@@ -931,6 +959,14 @@ async function main() {
           latency_s: (Date.now() - t0) / 1000, cost_usd,
         }) + '\n');
         eprint(`  [${args.variant}] ${c.id} rep${rep} FAILED: ${e?.message || e}`);
+        // The answer is finished and paid for, so keep what is needed to grade it by hand.
+        if (lastRun) {
+          const p = join(vdir, 'traces', `${safeId}_rep${rep}_ungraded_${t0}.json`);
+          try {
+            writeFileNoFollow(p, JSON.stringify({ report: lastRun.output, checks: lastRun._check.stdout, checks_stderr: lastRun._check.stderr, files: lastRun._files, transcript: lastRun.transcript }, null, 2));
+            eprint(`    its answer is kept in ${p}`);
+          } catch (e2) { eprint(`    its answer could not be kept: ${e2?.message || e2}`); }
+        }
       }
     }
   }

@@ -30,7 +30,11 @@ the eval and outside the teammate's container. They get no API keys, a time limi
 It needs a person's approval of the runner, like a real run.
 
 A small paid run: `npm run eval:solo -- --cases feature-date-range,rules-shipping-prices --cost-limit 3`. Each row says what
-the case cost (`cost_usd`), the judge included.
+the case cost (`cost_usd`), the judge included. The runner first tries the checks of the chosen cases and starts nothing
+when they do not work. On Windows that happens when `bash` is the one of WSL: put Git's first in PATH.
+
+A report is concise with at most 250 words and no filler. The runner counts the words. Quoted lines (`>`) do not count,
+because some tasks ask for replies to pass on.
 
 `must_say` in `case.json` is what the report has to tell the user, for example that a test is wrong. The judge grades it.
 

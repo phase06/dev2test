@@ -31,7 +31,8 @@ Last reviewed: 2026-12-27.
       `rules-shipping-prices` pass all checks and the judge. Reading the answers confirms the grades. $0.22, 81 s.
       A first try cost $0.23 and graded nothing: started from PowerShell, `bash` was the one of WSL, which cannot open
       the check scripts. Start the runner with `C:\Program Files\Git\usr\bin` first in PATH.
-- [ ] The runner should try one check script before it spends money, and keep an answer that it could not grade.
+- [x] The runner tries the checks of every chosen case before it spends money, and keeps an answer that it could not
+      grade (`traces/<case>_rep<n>_ungraded_<time>.json`).
 - [ ] **API key.** The user chose `CREW_TEST_KEY` for the pilot. Decide which key pays later runs (see "Claude plan
       API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
@@ -39,9 +40,12 @@ Last reviewed: 2026-12-27.
       container-isolated cases (it stops when the session restarts). CI runners have it.
 - [x] **Baseline run** (2026-12-27, Opus 5.6, all 15 cases once, three of them from the pilot): 15 of 15 pass every
       check. $1.28 for all 15 ($0.03 to $0.18 each), about 7 minutes. Reading the answers confirms the passes.
-- [ ] **The judge miscounts words.** The only criterion it ever marked down was "concise" (6 of 15), and two of those are
+- [x] **The judge miscounted words.** The only criterion it ever marked down was "concise" (6 of 15), and two of those are
       wrong by its own rule: `csv-region-totals` has about 151 words, not 250, and `write-booking-tests` about 240, not
-      290. Count the words in code. Leave out draft replies that the task asked for (`complaints-*`).
+      290. The runner now counts them (`eval/solo/report.mjs`, at most 250) and leaves out quoted lines, such as the
+      replies that the `complaints-*` tasks ask for. By that count 3 of the 15 are too long, not 6. The report grades of
+      the baseline were made with the old rule, so don't compare them with later ones.
+- [ ] **Approve the changed runner** (user) and repeat the dry run, which now covers all three changes.
 - [ ] **Grading sign-off** (user), after that. No report was inaccurate, so the run does not show whether the judge
       notices a wrong claim. The grades are in `results.jsonl`; nothing in the repo makes a `report.html`.
 - [ ] **The cases are too easy for Opus 5.6** to show an improvement. Add harder ones, or measure with a smaller model.
