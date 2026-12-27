@@ -8,6 +8,9 @@
 //
 // Crew: needs `npm run build` first (it runs dist/crew-runtime.mjs). The API key comes from
 // ANTHROPIC_API_KEY (or EVAL_API_KEY for a non-Anthropic app provider; EVAL_JUDGE_API_KEY for the judge).
+//   --cases a,b       runs only these cases
+//   --cost-limit USD  for everything recorded in this --flow and --variant, earlier runs included. No case starts
+//                     without enough left, and each teammate stops at its share. It can go over that by one reply.
 //
 // Structural properties this encodes (so you don't have to remember them):
 //   - parameterized by --variant / --model / --reps (no hardcoded A/B pair)
@@ -161,6 +164,7 @@ import { basename, delimiter } from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
+import { Budget, costOfCall, costOfRows, spentBy } from './budget.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CASES_DIR = join(ROOT, 'eval', 'solo', 'cases');
@@ -300,7 +304,10 @@ function usageOf(msg) {
  * judge rate limit) never needs the workspace again.
  */
 async function runCase(input, ctx) {
+  const monthlyLimit = ctx.budget.allowance(ctx.bill);
+  if (monthlyLimit === null) throw costLimit(ctx);
   const env = { home: mkdtempSync(join(tmpdir(), 'crew-')) };
+  ctx.bill.running = true;
   try {
     Object.assign(env, await startRuntime(env.home));
     env.call = api(env);
@@ -317,8 +324,17 @@ async function runCase(input, ctx) {
       // Nobody can approve during an eval, and each case runs in a throwaway workspace, so the
       // outside-content check (which pauses for approval) is off. Its behaviour is covered by npm test.
       guard: false,
+      ...(monthlyLimit ? { monthlyLimit } : {}),
     });
     env.botId = bot.id;
+    ctx.budget.prices ??= await env.call('GET', '/api/prices');
+    if (monthlyLimit) {
+      const unpriced = [
+        ...((await env.call('GET', '/api/spend')).unpricedBots.length ? [ctx.model] : []),
+        ...(ctx.judgeModel === 'none' || ctx.budget.prices[ctx.judgeModel] ? [] : [ctx.judgeModel]),
+      ];
+      if (unpriced.length) throw Object.assign(new Error(`no price is known for ${unpriced.join(' and ')}, so --cost-limit cannot work`), { failure_class: 'no_price' });
+    }
     env.ws = join(env.home, 'workspaces', bot.id);
     if (existsSync(join(input.dir, 'files'))) cpSync(join(input.dir, 'files'), env.ws, { recursive: true });
     const thread = await env.call('POST', '/api/threads', { members: [bot.id] });
@@ -345,6 +361,7 @@ async function runCase(input, ctx) {
         throw Object.assign(e, { failure_class: 'timeout', model: msg?.model, usage: usageOf(msg) });
       }
     }
+    if (msg.limited) throw Object.assign(costLimit(ctx), { model: msg.model, usage: usageOf(msg) });
     // A refusal is the model's answer, so it is scored (the checks will fail), not filed as an error.
     if (msg.status === 'error' && !msg.refusal) {
       const e = new Error(`run failed: ${msg.error}`);
@@ -377,8 +394,15 @@ async function runCase(input, ctx) {
       },
     };
   } finally {
+    // Read from the runtime, so that failed and stopped replies count too.
+    ctx.budget.charge(ctx.bill, env.botId ? await env.call('GET', '/api/spend').then(spentBy, () => undefined) : 0);
+    ctx.bill.running = false;
     await cleanup(env);
   }
+}
+
+function costLimit(ctx) {
+  return Object.assign(new Error(`teammate stopped at its cost limit of $${ctx.bill.share.toFixed(2)}`), { failure_class: 'cost_limit' });
 }
 
 /** The checks run code that the teammate wrote, so they get no keys. */
@@ -442,6 +466,7 @@ async function judge(input, report, checks, files, ctx) {
       `<task>\n${input.prompt}\n</task>\n\n${input.must_say ? `<must_say>\n${input.must_say}\n</must_say>\n\n` : ''}<report>\n${report || '(empty)'}\n</report>\n\n<checks>\n${checks.map((c) => `${c.pass ? 'PASS' : 'FAIL'} ${c.name}${c.why ? `: ${c.why}` : ''}`).join('\n')}\n</checks>\n\n<files>\n${files.join('\n') || '(none)'}\n</files>` }],
     output_config: { format: zodOutputFormat(Verdict) },
   });
+  ctx.budget.charge(ctx.bill, costOfCall(ctx.budget.prices?.[ctx.judgeModel], res.usage));
   const v = res.parsed_output;
   if (!v) {
     const e = new Error(`judge returned no parsable verdict (stop_reason ${res.stop_reason})`);
@@ -485,7 +510,7 @@ function parseArgs(argv) {
               approveHarness: false,
               // Crew-specific
               kind: 'anthropic', baseUrl: 'https://api.anthropic.com', isolation: 'container',
-              caseTimeoutS: 900, contextTokens: undefined, image: undefined, effort: undefined,
+              caseTimeoutS: 900, cases: undefined, costLimit: undefined, contextTokens: undefined, image: undefined, effort: undefined,
               judgeModel: 'claude-haiku-5-5', judgeBaseUrl: 'https://api.anthropic.com' };
   // A flag at the end of argv would otherwise consume undefined - which for
   // --model equals the default and silently disables the served-model check.
@@ -507,11 +532,14 @@ function parseArgs(argv) {
     else if (k === '--image') a.image = val(++i);
     else if (k === '--effort') a.effort = val(++i);
     else if (k === '--judge-model') a.judgeModel = val(++i);
+    else if (k === '--cases') a.cases = val(++i).split(',').map((s) => s.trim()).filter(Boolean);
+    else if (k === '--cost-limit') a.costLimit = +val(++i);
     else if (k === '-h' || k === '--help') { usage(); process.exit(0); }
     else { eprint(`unknown argument: ${k}`); usage(); process.exit(2); }
   }
   if (!['anthropic', 'openai'].includes(a.kind) || !['container', 'host'].includes(a.isolation)
-      || !(a.caseTimeoutS > 0)
+      || !(a.caseTimeoutS > 0) || (a.cases && !a.cases.length)
+      || (a.costLimit !== undefined && !(a.costLimit > 0 && Number.isFinite(a.costLimit)))
       || (a.effort && !['low', 'medium', 'high', 'xhigh', 'max'].includes(a.effort))) { usage(); process.exit(2); }
   a.apiKey = process.env.EVAL_API_KEY || (a.kind === 'anthropic' ? process.env.ANTHROPIC_API_KEY : '') || '';
   a.judgeKey = process.env.EVAL_JUDGE_API_KEY || process.env.ANTHROPIC_API_KEY || 'unset';
@@ -530,7 +558,8 @@ function parseArgs(argv) {
 }
 function usage() {
   eprint('usage: node eval/solo/run-eval.mjs [--flow DIR] [--variant baseline|vN] [--model ID] [--reps N] [--concurrency N] [--timeout-s N (0 = no ceiling)] [--approve-harness]\n'
-    + '         [--kind anthropic|openai] [--base-url URL] [--isolation container|host] [--case-timeout-s N] [--context-tokens N] [--image IMG] [--effort low|medium|high|xhigh|max] [--judge-model ID|none]');
+    + '         [--kind anthropic|openai] [--base-url URL] [--isolation container|host] [--case-timeout-s N] [--context-tokens N] [--image IMG] [--effort low|medium|high|xhigh|max] [--judge-model ID|none]\n'
+    + '         [--cases ID,ID] [--cost-limit USD]');
 }
 
 // Harness integrity gate. The hillclimb loop gets this runner command
@@ -538,7 +567,7 @@ function usage() {
 // per-round change (proposed by an analyzer fed untrusted transcripts) may
 // legitimately edit harness code. Without this gate a round that rewrites the
 // runner would execute attacker-chosen code on the next unattended run under
-// the user's one-time approval. So: sha256 over this file, any lockfile
+// the user's one-time approval. So: sha256 over this file, budget.mjs, any lockfile
 // beside it or in the directory the runner is invoked from (dependency drift
 // is harness drift too; with neither, a note says so), plus
 // every path in `_state.json.harness_paths` (relative to the directory the
@@ -561,7 +590,7 @@ function checkHarness(statePath, st, approve) {
   const lockfiles = [...new Set([dirname(self), process.cwd()].flatMap(d =>
     ['package-lock.json', 'bun.lock', 'bun.lockb', 'yarn.lock', 'pnpm-lock.yaml'].map(f => join(d, f))))]
     .filter(f => existsSync(f));
-  const paths = [...new Set([self, ...lockfiles, ...listed.map(p => resolve(p))])].sort();
+  const paths = [...new Set([self, join(dirname(self), 'budget.mjs'), ...lockfiles, ...listed.map(p => resolve(p))])].sort();
   const h = createHash('sha256');
   const hashed = [];
   for (const p of paths) {
@@ -727,7 +756,12 @@ async function main() {
   }
   // Rows key on the path-safe id (see pathSafeId), so resume must too.
 
-  const cases = await loadCases();
+  let cases = await loadCases();
+  if (args.cases) {
+    const unknown = args.cases.filter((id) => !cases.some((c) => c.id === id));
+    if (unknown.length) { eprint(`--cases: there is no case ${unknown.join(', ')}`); process.exit(2); }
+    cases = cases.filter((c) => args.cases.includes(c.id));
+  }
   // Validate the id space before spending anything: duplicate path-safe ids - 
   // including case-insensitive twins, which macOS/Windows filesystems collapse - 
   // would silently overwrite traces and frozen refs; and a _state.json split id
@@ -773,9 +807,22 @@ async function main() {
     const tail = readIfPresent(p);
     if (tail && !tail.endsWith('\n')) appendFileNoFollow(p, '\n');
   }
+  const earlier = [resultsPath, errorsPath].flatMap((p) => (readIfPresent(p) ?? '').split('\n').flatMap((ln) => {
+    try { return ln.trim() ? [JSON.parse(ln)] : []; } catch { return [{}]; }
+  }));
+  const spentBefore = costOfRows(earlier);
+  if (args.costLimit && spentBefore === undefined) {
+    eprint(`${vdir} has rows without a known cost, so --cost-limit cannot count them. Use a new --flow or --variant.`);
+    process.exit(2);
+  }
+  const budget = new Budget({ limit: args.costLimit, spent: spentBefore ?? 0, workers: args.concurrency });
+  const spentLine = () => `$${budget.spent.toFixed(2)} spent${args.costLimit ? ` of $${args.costLimit.toFixed(2)}` : ''}${spentBefore ? `, $${spentBefore.toFixed(2)} of it earlier` : ''}`;
   async function worker() {
     while (i < tasks.length) {
+      const bill = budget.start(tasks.length - i);
+      if (!bill) return;
       const { c, rep } = tasks[i++];
+      const caseCtx = { ...ctx, budget, bill };
       const safeId = pathSafeId(c.id);
       const t0 = Date.now();
       let lastRun = null;    // survives into the catch - billed spend on a failed attempt
@@ -787,7 +834,7 @@ async function main() {
         // so a hung judge stream can't hold the slot either.
         const { run, g, latency_s } = await withTimeout((async () => {
           let tAttempt = t0;
-          const run = await withBackoff(() => { tAttempt = Date.now(); return runCase(c, ctx); },
+          const run = await withBackoff(() => { tAttempt = Date.now(); return runCase(c, caseCtx); },
             appRetry, deadline);
           lastRun = run;
           // latency_s = the final app attempt only; backoff sleeps, failed
@@ -823,7 +870,7 @@ async function main() {
               catch (e) { if (e?.code !== 'ENOENT') throw e; }
             }
           }
-          const g = await withBackoff(() => gradeCase(c, run, ref, ctx), judgeRetry, deadline);
+          const g = await withBackoff(() => gradeCase(c, run, ref, caseCtx), judgeRetry, deadline);
           return { run, g, latency_s };
         })(), args.timeoutS, `${c.id} rep${rep}`);
         const row = {
@@ -842,7 +889,7 @@ async function main() {
           status: run.status ?? (run.stop_reason === 'max_tokens' ? 'truncated' : 'ok'),
           judge_model: g.judge_model ?? run.judge_model,
           judge_usage: g.judge_usage ?? run.judge_usage,
-          latency_s, ...perfFrom(run),
+          latency_s, cost_usd: budget.end(bill), ...perfFrom(run),
           grade: g.grade, explanation: g.explanation,
         };
         appendFileNoFollow(resultsPath, JSON.stringify(row) + '\n');
@@ -860,6 +907,7 @@ async function main() {
         ok++;
       } catch (e) {
         fail++;
+        const cost_usd = budget.end(bill);
         if (rowWritten) {
           // The attempt scored; only a post-row write (trace, ref) failed. An error
           // row here would double-count the billed usage under the budget rule.
@@ -880,7 +928,7 @@ async function main() {
           model: lastRun?.model ?? e?.model, usage: lastRun?.usage ?? e?.usage,
           judge_model: e?.judge_model ?? lastRun?.judge_model,
           judge_usage: e?.judge_usage ?? lastRun?.judge_usage,
-          latency_s: (Date.now() - t0) / 1000,
+          latency_s: (Date.now() - t0) / 1000, cost_usd,
         }) + '\n');
         eprint(`  [${args.variant}] ${c.id} rep${rep} FAILED: ${e?.message || e}`);
       }
@@ -896,7 +944,7 @@ async function main() {
     const el = (Date.now() - t0) / 1000;
     const eta = done ? Math.round((el / done) * (total - done)) : null;
     const line = `[${args.variant}] ${done}/${total} done (${ok} ok, ${fail} failed), `
-      + `${Math.round(el)}s elapsed` + (eta != null ? `, ~${eta}s left` : '');
+      + `${Math.round(el)}s elapsed, ${spentLine()}` + (eta != null ? `, ~${eta}s left` : '');
     eprint(line);
     try { writeFileNoFollow(join(vdir, 'progress.txt'), line + '\n'); } catch {}
   };
@@ -904,8 +952,10 @@ async function main() {
   workersStarted = true;
   await Promise.all(Array.from({ length: Math.max(1, args.concurrency) }, worker));
   clearInterval(tick); progress();
-  eprint(`[${args.variant}] done - ${ok} ok, ${fail} failed -> ${resultsPath}`);
-  process.exit(fail ? 1 : 0);
+  const notStarted = tasks.length - i;
+  if (notStarted) eprint(`[${args.variant}] ${notStarted} not started: too little is left of the cost limit. Raise --cost-limit to run them.`);
+  eprint(`[${args.variant}] done - ${ok} ok, ${fail} failed, ${spentLine()} -> ${resultsPath}`);
+  process.exit(fail || notStarted ? 1 : 0);
 }
 
 // Anything main() throws prints as one sanitized line, not a raw stack. Before

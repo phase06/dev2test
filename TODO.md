@@ -14,18 +14,34 @@ Last reviewed: 2026-12-27.
       history edits (send `thinking-binding-controls` and read `input_transformations` to confirm).
 - [x] Seed tasks: the user chose six engineering tasks from published research (`eval/solo/SEED-TASKS.md`, 2026-12-27).
       Two cases each are built, with the three older ones that makes 15.
-- [ ] **Sign off the 15 cases** (user): the prompts in `eval/solo/cases/*/case.json` and what each one checks.
+- [x] The user signed off the 15 cases as they are (2026-12-27): the prompts and what each one checks.
+      Known and accepted: the prompt of `log-error-triage` does not say that only ERROR lines count. A teammate that also
+      counts the warnings (156 for E1042) fails, so read that answer before calling it a mistake.
 - [x] Runner approved by the user and free dry run with a fake model done (`npm run eval:dry -- --approve-harness`,
       2026-12-27), on Windows with and without containers. All 15 cases were graded as expected. It showed that a
       timed-out case lost its usage, so its cost; fixed. The containers used `debian:bookworm-slim`: the default image
       `node:22-bookworm` was not on this computer. A changed runner needs a new approval.
       Its checks run code written by the teammate on this computer, outside the container (without API keys).
-- [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
+- [x] The runner can run chosen cases (`--cases a,b`) and stop at a cost limit (`--cost-limit USD`, `eval/solo/budget.mjs`).
+      The limit covers everything recorded in the same `--flow` and `--variant`. Crew checks before each reply, so every
+      running teammate can go over by one reply, at worst about $1.30 with Opus 5.6 (64,000 tokens).
+- [x] The user approved the changed runner and it passed the dry run (2026-12-27), with and without containers. The dry
+      run now also tries `--cases` and `--cost-limit`.
+- [x] **Pilot** (2026-12-27, Opus 5.6, one run each): `feature-date-range`, `review-password-reset` and
+      `rules-shipping-prices` pass all checks and the judge. Reading the answers confirms the grades. $0.22, 81 s.
+      A first try cost $0.23 and graded nothing: started from PowerShell, `bash` was the one of WSL, which cannot open
+      the check scripts. Start the runner with `C:\Program Files\Git\usr\bin` first in PATH.
+- [ ] The runner should try one check script before it spends money, and keep an answer that it could not grade.
+- [ ] **API key.** The user chose `CREW_TEST_KEY` for the pilot. Decide which key pays later runs (see "Claude plan
+      API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
 - [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before
       container-isolated cases (it stops when the session restarts). CI runners have it.
-- [ ] **Grading sign-off.** Pilot a few cases, user reviews the judge's grades in `report.html`.
-- [ ] **Cost estimate from the pilot**, user go-ahead, then the full baseline run.
+- [ ] **Grading sign-off** (user). The repo has nothing that makes a `report.html`; the grades are in `results.jsonl`.
+      The pilot had only good answers, so it does not show whether the judge notices a bad report.
+- [ ] **Baseline run.** Estimate from the pilot: $0.04 to $0.10 a case (the judge is under $0.001), so about $0.50 to
+      $1.20 for the other 12 cases once. Needs the user's go-ahead. If nearly all pass, the cases are too easy to show
+      an improvement with Opus 5.6.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
 
 ## Revisit later
