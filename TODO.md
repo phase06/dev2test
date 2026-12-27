@@ -12,8 +12,9 @@ Last reviewed: 2026-12-27.
       Watch for: 400s on replayed thinking blocks, the beta features being switched off
       (`turning off ...` in the runtime log), and whether `drop_block` actually fires after Crew's
       history edits (send `thinking-binding-controls` and read `input_transformations` to confirm).
-- [ ] **Seed tasks from the user**, the bottleneck: little below can start without them. 3–5 real
-      tasks plus what makes a task hard; then write ~20 cases and get the full set signed off.
+- [ ] **Seed tasks**, the bottleneck: little below can start without them. Five tasks from published research are
+      proposed in `eval/solo/SEED-TASKS.md` (2026-12-27); the user still has to approve, correct or replace them.
+      Then write ~20 cases and get the full set signed off.
 - [ ] **Approve the runner** (`--approve-harness`, user's decision) and do the free mock-provider dry run.
 - [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
