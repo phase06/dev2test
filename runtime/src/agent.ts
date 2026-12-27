@@ -4,8 +4,8 @@ import os from 'node:os';
 import type { AutoSource, Bot, BotStatus, Message, Part, Review, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
 import { chat, ProviderError, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef } from './providers';
-import { HOME, closeStore, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
-import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, type Tool, type ToolCtx } from './tools';
+import { HOME, closeStore, current, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
+import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, turnedOff, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
 import { startServers } from './servers';
 import { afterTool, beforeTool, dropTranscripts, fire, type Verdict } from './hooks';
@@ -702,9 +702,6 @@ function markUntrusted(thread: Thread) {
   emit({ type: 'changed', what: 'threads' });
 }
 
-/** A teammate with the user's present settings. */
-const current = (bot: Bot) => db.bots.find((b) => b.id === bot.id) ?? bot;
-
 /** What the user lets a teammate do now, which may have changed since its run began. A run that began as read-only stays so: it was not offered the other tools. */
 function rights(bot: Bot): Pick<Bot, 'policy' | 'guard'> {
   const { policy, guard } = current(bot);
@@ -820,7 +817,7 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
     const settings = () => {
       const { policy } = rights(ctx.bot);
       // The model still sees the tool: another list of tools in mid-run would cost the prompt cache.
-      if (tool.needs && !current(ctx.bot).tools[tool.needs]) throw new Error('Not run: the user has turned off this tool for this teammate. Do not retry it or look for a way around it; go on without it, or tell them what is left to do.');
+      if (turnedOff(ctx.bot, tool)) throw new Error('Not run: the user has turned off this tool for this teammate. Do not retry it or look for a way around it; go on without it, or tell them what is left to do.');
       if (tool.risky && policy === 'readonly') throw new Error('Not run: this teammate is now set to Read-only by the user. Do not retry it or look for a way around it; go on without it, or tell them what is left to do.');
       const policyAsks = tool.risky && policy === 'ask';
       return { policy, policyAsks, guardAsks: !policyAsks && guardActive(ctx.bot, ctx.thread) && (tool.risky || PERSISTENT.has(tool.def.name)) };

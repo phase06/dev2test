@@ -1655,6 +1655,38 @@ test('on Windows a PowerShell file runs in PowerShell', { skip: process.platform
   assert.deepEqual([part.status, /: NO 232$/.test(part.hook)], ['denied', true]);
 });
 
+test('a plugin that the user turns off is gone from work that is under way, and the others stay', async () => {
+  const [gone, stays] = [await hooked({ preToolUse: [['']], stop: [['']] }), await hooked({ preToolUse: [['']], stop: [['']] })];
+  const s = await served({ prog: program({ tools: ['where'] }).def });
+  const bot = await newBot({ plugins: ['kit', gone.name, s.name, stays.name], guard: false });
+  const t = await dm(bot);
+  const work = [
+    ['skill', { name: 'how' }],
+    ['read_file', { path: path.join(home, 'plugins', 'kit', 'skills', 'how', 'notes.txt') }],
+    task('typed', 'hello', { subagent_type: 'kit:worker' }),
+    ['mcp__prog__where', {}],
+  ];
+  await send(t, play(work, { gate: 'plugins off', tools: [...work, task('plain', play('PLAIN'))] }, { gate: 'all off', tools: [task('plain', play('PLAIN'))] }, 'ok'));
+  const calls = async (count) => until(async () => { const p = tools(await lastBot(t)); return p.length >= count && p.every((x) => !['pending', 'running'].includes(x.status)) && p; }, `${count} calls`, 20000);
+  assert.deepEqual((await calls(4)).map((p) => p.status), ['done', 'done', 'done', 'done']);
+  const heard = gone.ran().length;
+  assert.ok(heard);
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [stays.name] });
+  open('plugins off');
+  const [skill, file, typed, server, plain] = (await calls(9)).slice(4);
+  assert.deepEqual([skill, file, typed, server, plain].map((p) => p.status), ['error', 'error', 'error', 'error', 'done']);
+  assert.match(server.result, /turned off/);
+  await api('PUT', `/api/bots/${bot.id}`, { plugins: [] });
+  open('all off');
+  await until(async () => (await lastBot(t)).status === 'done', 'the reply');
+  await idle();
+  const refused = tools(await lastBot(t)).at(-1);
+  assert.deepEqual([refused.status, refused.threadId], ['error', undefined], 'without plugins there are no subagents');
+  assert.equal(gone.ran().length, heard, 'its hooks no longer run');
+  assert.ok(stays.ran().some((r) => r.i.tool_name === 'Read'));
+  assert.ok(!stays.events().includes('stop'), 'nor those of one turned off later');
+});
+
 test('connector calls have events of their own, and a hook can change or refuse them', async () => {
   const p = await hooked({
     preToolUse: [[`if (i.tool_input.a === 1) say({ updated_input: { a: 40, b: 2 } })`, { matcher: '^MCP:add$' }]],

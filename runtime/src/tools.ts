@@ -7,7 +7,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Bot, Effort, Provider, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
-import { childEnv, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
+import { childEnv, current, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
 import { endTree } from './launch';
 import { cleanName, mcpClients, toolName, type McpClient } from './mcp';
@@ -38,8 +38,8 @@ export interface Tool {
   untrusted?: boolean | ((args: any, ctx: ToolCtx) => boolean);
   /** The connector or plugin server it belongs to, and its name there. */
   mcp?: { server: string; tool: string; plugin?: string };
-  /** The switch in the teammate's profile that it needs. */
-  needs?: keyof Bot['tools'];
+  /** What it needs to be on in the teammate's profile: one of the tools there, or any plugin. */
+  needs?: keyof Bot['tools'] | 'plugins';
   run: (args: any, ctx: ToolCtx, started: (threadId: string) => void) => Promise<string | ToolOutput>;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
@@ -541,15 +541,18 @@ function mcpTools(bot: Bot): Tool[] {
   });
 }
 
+const isOn = (bot: Bot, needs: NonNullable<Tool['needs']>) => (needs === 'plugins' ? hasPlugins(bot) : !!current(bot).tools[needs]);
+
+/** Whether the user has turned a tool off since `bot`, the teammate as its run knows it, was offered it. */
+export const turnedOff = (bot: Bot, { needs, mcp }: Tool) => !!(needs && !isOn(bot, needs)) || !!(mcp?.plugin && !hasPlugins(bot, mcp.plugin));
+
 export function toolsFor(bot: Bot, depth: number): Tool[] {
   const t: Tool[] = [remember, saveRoutine];
-  const add = (needs: keyof Bot['tools'], list: () => Tool[]) => {
-    if (bot.tools[needs]) t.push(...list().map((x) => ({ ...x, needs })));
+  const add = (needs: NonNullable<Tool['needs']>, list: () => Tool[]) => {
+    if (isOn(bot, needs)) t.push(...list().map((x) => ({ ...x, needs })));
   };
-  if (hasPlugins(bot)) {
-    t.push(skill);
-    if (depth < 2) t.push(task(bot)); // a subagent may start subagents, and those may not
-  }
+  // A subagent may start subagents, and those may not.
+  add('plugins', () => (depth < 2 ? [skill, task(bot)] : [skill]));
   add('teamMemory', () => [rememberForTeam]);
   add('shell', () => [shell]);
   add('files', () => fileTools);
