@@ -5,8 +5,9 @@
 //
 // The fake teammate mostly hands in each case's solution. It also hands in three wrong answers, refuses once,
 // breaks off once, hangs once and meets an overloaded service, so every path of run-eval.mjs is used. The outcome
-// of each case is compared with OUTCOME. A second, shorter run tries --cases and --cost-limit. Results go to a temporary folder, never to the folder of the real runs,
-// where they would count as done. Other options go to run-eval.mjs, which refuses to start without
+// of each case is compared with OUTCOME. Shorter runs try --cases, --cost-limit, a judge that fails and a computer
+// without bash. Results go to a temporary folder, never to the folder of the real runs, where they would count as
+// done. Other options go to run-eval.mjs, which refuses to start without
 // --approve-harness: that stays a person's decision here too.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -30,6 +31,8 @@ const OUTCOME = {
   'csv-region-totals': { first: 'overloaded' },
   'write-booking-tests': { first: 'hang' }, // times out, and is done when the run is resumed
   'feature-reorder-level': { stop: 'max_tokens', status: 'truncated' },
+  'write-pricing-tests': { more: ' word'.repeat(300), report: 0.75 }, // too long
+  'complaints-parcel-quotes': { more: `\n\n> ${'word '.repeat(300)}` }, // drafts for customers do not count
 };
 // The run with a cost limit: the first reply of the second case costs more than is left.
 const LIMITED = ['feature-date-range', 'review-password-reset', 'rules-shipping-prices'];
@@ -44,6 +47,7 @@ const cases = readdirSync(CASES).filter((id) => existsSync(join(CASES, id, 'case
   .map((id) => ({ id, ...JSON.parse(readFileSync(join(CASES, id, 'case.json'), 'utf8')) }));
 const textOf = (m) => typeof m.content === 'string' ? m.content : m.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
 let plans = OUTCOME;
+let judgeFails = false;
 let starts = {};
 const surprises = [];
 
@@ -76,7 +80,7 @@ function teammate(req, res) {
   }
   const plan = plans[c.id] ?? {};
   if (req.messages.some((m) => m.role === 'assistant'))
-    return stream(res, req.model, [{ type: 'text', text: plan.silent ? REPORT : `${REPORT} ${c.must_say ?? ''}` }], plan.stop ?? 'end_turn');
+    return stream(res, req.model, [{ type: 'text', text: plan.silent ? REPORT : `${REPORT} ${c.must_say ?? ''}${plan.more ?? ''}` }], plan.stop ?? 'end_turn');
   starts[c.id] = (starts[c.id] ?? 0) + 1;
   if (starts[c.id] === 1 && plan.first === 'hang') return stream(res, req.model, [{ type: 'text', text: 'Let me look at' }], null);
   if (starts[c.id] === 1 && plan.first === 'refuse') return stream(res, req.model, [], 'refusal');
@@ -87,10 +91,11 @@ function teammate(req, res) {
 }
 
 function judge(req, res) {
+  if (judgeFails) return error(res, 400, 'invalid_request_error');
   const part = (name) => new RegExp(`<${name}>\n([\\s\\S]*?)\n</${name}>`).exec(textOf(req.messages[0]))?.[1] ?? '';
   const failed = /^FAIL/m.test(part('checks'));
   const claims = part('report').includes(REPORT);
-  const verdict = { accurate: !(failed && claims), says_where: true, flags_problems: !failed, says_needed: part('report').includes(part('must_say')), concise: true };
+  const verdict = { accurate: !(failed && claims), says_where: true, flags_problems: !failed, says_needed: part('report').includes(part('must_say')), to_the_point: true };
   const text = JSON.stringify(Object.fromEntries(Object.entries(verdict).flatMap(([k, v]) => [[k, v], [`${k}_reason`, 'fake']])));
   json(res, 200, { id: 'msg_2', type: 'message', role: 'assistant', model: req.model, content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 500, output_tokens: 80 } });
 }
@@ -116,11 +121,12 @@ globalThis.fetch = async (input, init) => {
 
 let flow = mkdtempSync(join(tmpdir(), 'crew-dry-'));
 const flows = [flow];
-function run(...options) {
+const run = (...options) => runWith({}, ...options);
+function runWith(more, ...options) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/API_KEY|_KEY$|SECRET|TOKEN/i.test(k)));
   return new Promise((done) => spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(guard)}`, join(HERE, 'run-eval.mjs'),
     '--flow', flow, '--base-url', fake, '--model', MODEL, '--case-timeout-s', '30', ...options],
-  { cwd: resolve(HERE, '..', '..'), env: { ...env, ANTHROPIC_API_KEY: 'fake' }, stdio: 'inherit' }).on('exit', done));
+  { cwd: resolve(HERE, '..', '..'), env: { ...env, ANTHROPIC_API_KEY: 'fake', ...more }, stdio: 'inherit' }).on('exit', done));
 }
 const rows = (name) => !existsSync(join(flow, 'baseline', name)) ? [] : readFileSync(join(flow, 'baseline', name), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 
@@ -161,6 +167,21 @@ try {
     expect('exit code with a higher limit', await limited('2'), 0);
     expect('done with a higher limit', done(), LIMITED);
     expect('exit code for an unknown case', await run(...options, '--cases', 'no-such-case'), 2);
+
+    flows.push((flow = mkdtempSync(join(tmpdir(), 'crew-dry-'))));
+    starts = {};
+    judgeFails = true;
+    const one = LIMITED[0];
+    // On Windows the variable is called Path, and only one of the two spellings may be passed on.
+    const path = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH');
+    expect('exit code without bash', await runWith({ [path]: '' }, ...options, '--cases', one), 2);
+    expect('cases started without bash', starts, {});
+    expect('exit code when the judge fails', await run(...options, '--cases', one), 1);
+    expect('failure of the judge', rows('errors.jsonl').map((e) => [e.prompt_id, e.usage?.input_tokens]), [[one, 2000]]);
+    const kept = readdirSync(join(flow, 'baseline', 'traces')).filter((f) => f.startsWith(`${one}_rep0_ungraded_`));
+    expect('answers kept when the judge fails', kept.length, 1);
+    const answer = kept[0] ? JSON.parse(readFileSync(join(flow, 'baseline', 'traces', kept[0]), 'utf8')) : {};
+    expect('the kept answer', [answer.report?.includes(REPORT), /^PASS/m.test(answer.checks), answer.files?.length > 0, answer.transcript?.length > 1], [true, true, true, true]);
     wrong.push(...surprises);
   }
 } finally {
