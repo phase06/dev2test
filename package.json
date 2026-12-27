@@ -21,6 +21,7 @@
     "dist": "npm run build && npx electron-builder",
     "eval:validate": "node eval/solo/validate-cases.mjs",
     "eval:dry": "npm run build && node eval/solo/dry-run.mjs",
+    "eval:judge": "npm run build && node eval/solo/judge-check.mjs",
     "eval:solo": "npm run build && node eval/solo/run-eval.mjs",
     "test:package": "node test/package-smoke.mjs"
   },
