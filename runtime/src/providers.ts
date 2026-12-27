@@ -51,6 +51,17 @@ export interface ChatResult {
   raw?: unknown[];
 }
 
+/** What a call used, as far as it is known. */
+export type Used = Pick<ChatResult, 'usage' | 'attempts' | 'model'>;
+
+/** A call under way. Most providers report what it used only at its end. */
+interface Open extends Used {
+  /** The provider has begun to answer. */
+  begun?: boolean;
+  /** Characters written since the last report of what was used. */
+  written: number;
+}
+
 const normStop = (s?: string | null) =>
   !s
     ? undefined
@@ -74,7 +85,11 @@ export interface Opts {
   onNote?: (text: string) => void;
   /** False: only the chosen model may answer, whatever the provider's fallback setting says. */
   fallbacks?: false;
+  /** The provider began to answer, but the reply was stopped or broke off. What is not reported by then is estimated. */
+  onCut?: (used: Used) => void;
 }
+/** Options as `chat` hands them on. */
+type CallOpts = Opts & { open: Open };
 
 export class ProviderError extends Error {
   constructor(public status: number, public body: string) {
@@ -85,6 +100,23 @@ export class ProviderError extends Error {
 /** Why the model declined, in its provider's words. Empty when it did not say. */
 export const whyDeclined = ({ refusal }: ChatResult) =>
   [refusal?.category && `category: ${refusal.category}`, refusal?.explanation?.replace(/\.\s*$/, '')].filter(Boolean).join(' — ');
+
+export const IMAGE_TOKENS = 1600; // rough cost of one image
+
+const tokensIn = (chars: number) => Math.ceil(chars / 4);
+const atLeast = (u: Tokens, written: number): Tokens => ({ ...u, output: Math.max(u.output, tokensIn(written)) });
+
+/** Rough token estimate: ~4 characters per token, plus a flat cost per image. */
+export function estimateTokens(msgs: ChatMsg[]) {
+  let chars = 0;
+  let images = 0;
+  for (const m of msgs) {
+    chars += m.content.length;
+    for (const t of m.toolCalls || []) chars += t.args.length + t.name.length;
+    images += m.images?.length ?? 0;
+  }
+  return tokensIn(chars) + images * IMAGE_TOKENS;
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const base = (p: Provider) => p.baseUrl.trim().replace(/\/+$/, '');
@@ -102,7 +134,7 @@ function authHeaders(p: Provider): Record<string, string> {
   return { ...h, ...(p.headers || {}) };
 }
 
-async function post(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal) {
+async function post(url: string, headers: Record<string, string>, body: unknown, { signal, open }: CallOpts) {
   for (let attempt = 0; ; attempt++) {
     const r = await fetch(url, {
       method: 'POST',
@@ -110,7 +142,10 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
       body: JSON.stringify(body),
       signal,
     });
-    if (r.ok) return r;
+    if (r.ok) {
+      open.begun = true;
+      return r;
+    }
     const text = await r.text().catch(() => '');
     if ((r.status === 429 || r.status >= 500) && attempt < 2) {
       await sleep(1000 * 2 ** attempt);
@@ -120,10 +155,11 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
   }
 }
 
-async function* sse(r: Response): AsyncGenerator<any> {
+async function* sse(r: Response, { open }: CallOpts): AsyncGenerator<any> {
   const reader = r.body!.getReader();
   const dec = new TextDecoder();
   let buf = '';
+  let first = true;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -135,11 +171,15 @@ async function* sse(r: Response): AsyncGenerator<any> {
       if (!line.startsWith('data:')) continue;
       const d = line.slice(5).trim();
       if (!d || d === '[DONE]') continue;
+      let ev: any;
       try {
-        yield JSON.parse(d);
+        ev = JSON.parse(d);
       } catch {
-        /* ignore keepalives / partial junk */
+        continue; // keepalives / partial junk
       }
+      if (first && (ev?.type === 'error' || ev?.error)) open.begun = false; // an error in place of an answer
+      first = false;
+      yield ev;
     }
   }
 }
@@ -276,7 +316,7 @@ function responsesInput(msgs: ChatMsg[]) {
   return { instructions, input };
 }
 
-async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts): Promise<ChatResult> {
+async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: CallOpts): Promise<ChatResult> {
   const stream = p.stream !== false;
   const { instructions, input } = responsesInput(msgs);
   const body: any = { model, stream, input };
@@ -291,7 +331,7 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
   let r: Response;
   for (;;) {
     try {
-      r = await post(url, authHeaders(p), body, o.signal);
+      r = await post(url, authHeaders(p), body, o);
       break;
     } catch (e) {
       if (!(e instanceof ProviderError) || e.status < 400 || e.status >= 500 || !body.reasoning || !/reasoning/i.test(e.body)) throw e;
@@ -327,7 +367,8 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
   let served: string | undefined;
   let stop: string | undefined;
   let output: any[] = [];
-  for await (const ev of sse(r)) {
+  for await (const ev of sse(r, o)) {
+    if (/^response\.(output_text|function_call_arguments|reasoning_summary_text)\.delta$/.test(ev.type)) o.open.written += ev.delta?.length ?? 0;
     if (ev.type === 'error' || ev.error) throw new Error(`Model provider error: ${ev.error?.message || ev.message || JSON.stringify(ev.error || ev)}`);
     if (ev.type === 'response.output_text.delta' && ev.delta) {
       streamed += ev.delta;
@@ -348,7 +389,7 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
   return res;
 }
 
-async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts): Promise<ChatResult> {
+async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: CallOpts): Promise<ChatResult> {
   const stream = p.stream !== false;
   const body: any = { model, stream, messages: openaiMessages(msgs) };
   if (tools.length) {
@@ -373,7 +414,7 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
   let triedNone = false;
   for (;;) {
     try {
-      r = await post(url, authHeaders(p), body, o.signal);
+      r = await post(url, authHeaders(p), body, o);
       break;
     } catch (e) {
       if (e instanceof ProviderError && e.status >= 400 && e.status < 500 && TOOLS_VIA_RESPONSES.test(e.body)) {
@@ -431,16 +472,17 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
   let stop: string | undefined;
   let refusalText = '';
   const calls: ToolCall[] = [];
-  for await (const ev of sse(r)) {
+  for await (const ev of sse(r, o)) {
     if (ev.error) throw new Error(`Model provider error: ${ev.error.message || JSON.stringify(ev.error)}`);
-    if (ev.usage) usage = openaiUsage(ev.usage);
-    if (ev.model) served = ev.model;
+    if (ev.usage) Object.assign(o.open, { usage: (usage = openaiUsage(ev.usage)), written: 0 });
+    if (ev.model) o.open.model = served = ev.model;
     if (ev.choices?.[0]?.finish_reason) stop = ev.choices[0].finish_reason;
     const d = ev.choices?.[0]?.delta;
     if (!d) continue;
     if (typeof d.refusal === 'string') refusalText += d.refusal;
     if (typeof d.content === 'string' && d.content) {
       content += d.content;
+      o.open.written += d.content.length;
       o.onDelta?.(d.content);
     }
     for (const t of d.tool_calls || []) {
@@ -449,6 +491,7 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
       if (t.id) c.id = t.id;
       if (t.function?.name) c.name += t.function.name;
       if (t.function?.arguments) c.args += t.function.arguments;
+      o.open.written += t.function?.arguments?.length ?? 0;
     }
   }
   const refused = !!refusalText || stop === 'content_filter';
@@ -591,14 +634,14 @@ function splitAtFallback(blocks: any[]) {
   return { raw, toolCalls, fellBack: cut >= 0, fallbackTo: blocks[cut]?.to?.model as string | undefined };
 }
 
-async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts, feats: Feature[]): Promise<ChatResult> {
+async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: CallOpts, feats: Feature[]): Promise<ChatResult> {
   const stream = p.stream !== false;
   // Thinking counts toward max_tokens, so leave room for it when streaming (no HTTP timeout risk).
   const { body, betas } = anthropicRequest(model, p.maxTokens || (stream ? 64000 : 16000), msgs, tools, o, stream, feats);
   const headers = authHeaders(p);
   const allBetas = [headers['anthropic-beta'], ...betas].filter(Boolean).join(',');
   if (allBetas) headers['anthropic-beta'] = allBetas;
-  const r = await post(`${anthropicBase(p)}/v1/messages`, headers, body, o.signal);
+  const r = await post(`${anthropicBase(p)}/v1/messages`, headers, body, o);
 
   if (!stream) {
     const j: any = await r.json();
@@ -627,11 +670,12 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
   let stopDetails: any;
   const blocks: any[] = [];
   const json: Record<number, string> = {};
-  for await (const ev of sse(r)) {
+  for await (const ev of sse(r, o)) {
     if (ev.type === 'error') throw new Error(`Model provider error: ${ev.error?.message || JSON.stringify(ev.error)}`);
     if (ev.type === 'message_start') {
       ({ usage } = anthropicUsage(ev.message?.usage));
       served = ev.message?.model;
+      Object.assign(o.open, { usage, model: served });
     } else if (ev.type === 'message_delta') {
       if (ev.delta?.stop_reason) stop = ev.delta.stop_reason;
       stopDetails = ev.delta?.stop_details ?? ev.stop_details ?? stopDetails;
@@ -642,6 +686,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
         usage = all || !d
           ? d
           : { input: usage?.input || d.input, output: d.output, cacheRead: usage?.cacheRead || d.cacheRead, cacheWrite: usage?.cacheWrite || d.cacheWrite };
+        Object.assign(o.open, { usage, attempts, written: 0 });
       }
     } else if (ev.type === 'content_block_start' && ev.content_block) {
       const b = { ...ev.content_block };
@@ -649,12 +694,14 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
       if (b.type === 'tool_use') json[ev.index] = '';
       if (b.type === 'text' && b.text) {
         content += b.text;
+        o.open.written += b.text.length;
         o.onDelta?.(b.text);
       }
     } else if (ev.type === 'content_block_delta') {
       const b = blocks[ev.index];
       const d = ev.delta;
       if (!b || !d) continue;
+      o.open.written += (d.text ?? d.partial_json ?? d.thinking ?? '').length;
       if (d.type === 'text_delta') {
         b.text = (b.text ?? '') + d.text;
         content += d.text;
@@ -673,7 +720,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
   const { raw, toolCalls, fellBack, fallbackTo } = splitAtFallback(blocks);
   return {
     content,
-    usage,
+    usage: usage && atLeast(usage, o.open.written), // the stream may have ended without its last report
     attempts,
     raw,
     fellBack,
@@ -684,7 +731,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
   };
 }
 
-async function anthropicChat(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts): Promise<ChatResult> {
+async function anthropicChat(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: CallOpts): Promise<ChatResult> {
   const key = `${base(p)}\u0000${model}`;
   const off = switchedOff.get(key) ?? new Set<Feature>();
   switchedOff.set(key, off);
@@ -710,9 +757,17 @@ async function anthropicChat(p: Provider, model: string, msgs: ChatMsg[], tools:
   }
 }
 
-export function chat(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts = {}): Promise<ChatResult> {
+export async function chat(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: Opts = {}): Promise<ChatResult> {
   if (!model) throw new Error('No model selected for this bot.');
-  return p.kind === 'anthropic' ? anthropicChat(p, model, msgs, tools, o) : openaiChat(p, model, msgs, tools, o);
+  const open: Open = { written: 0 };
+  try {
+    return await (p.kind === 'anthropic' ? anthropicChat : openaiChat)(p, model, msgs, tools, { ...o, open });
+  } catch (e) {
+    const { begun, usage, attempts, model: served, written } = open;
+    const sent = () => ({ input: estimateTokens(msgs) + tokensIn(JSON.stringify(tools).length), output: 0, cacheRead: 0, cacheWrite: 0 });
+    if (begun) o.onCut?.({ usage: atLeast(usage ?? sent(), written), attempts, model: served });
+    throw e;
+  }
 }
 
 export async function listModels(p: Provider): Promise<string[]> {

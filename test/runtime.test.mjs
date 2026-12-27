@@ -734,6 +734,8 @@ async function claudeServer(script) {
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const ev = (o) => res.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`);
+      const fail = () => ev({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } });
+      if (r.cut === 'at once') return fail(), res.end();
       ev({ type: 'message_start', message: { model: r.model ?? body.model, usage: { input_tokens: 10, output_tokens: 1 } } });
       r.blocks.forEach((b, index) => {
         if (b.type === 'text') {
@@ -749,6 +751,10 @@ async function claudeServer(script) {
         } else ev({ type: 'content_block_start', index, content_block: b });
         ev({ type: 'content_block_stop', index });
       });
+      if (r.cut === 'stop') return; // the test presses Stop
+      if (r.cut === 'drop') return void setTimeout(() => res.destroy(), 100);
+      if (r.cut === 'error') fail();
+      if (r.cut) return res.end();
       ev({ type: 'message_delta', delta: { stop_reason: r.stop ?? 'end_turn', ...(r.stopDetails ? { stop_details: r.stopDetails } : {}) }, usage: r.usage ?? { output_tokens: 5 } });
       ev({ type: 'message_stop' });
       res.end();
@@ -1023,6 +1029,137 @@ test('spending: a model that answers under a dated name has the price of its pla
       const [reply] = await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi');
       assert.ok(near(reply.cost ?? 0, (10 * input + 1000 * output) / 1e6), `${served}: ${reply.cost}`);
     }
+  } finally {
+    srv.close();
+  }
+});
+
+/** Send a message, stop the run once it has written something, or at once, and return the reply. */
+async function sayAndStop(threadId, textIn, ready) {
+  await api('POST', `/api/threads/${threadId}/messages`, { text: textIn });
+  await until(ready ?? (async () => text((await msgs(threadId)).at(-1)).includes('written')), 'the reply to begin');
+  await api('POST', `/api/threads/${threadId}/stop`);
+  return until(async () => { const m = (await msgs(threadId)).at(-1); return m.status !== 'streaming' && m; }, 'the run to end');
+}
+
+test('spending: a Claude reply that is stopped or breaks off costs its input and what it had written', async () => {
+  let cut;
+  const blocks = [
+    { type: 'thinking', thinking: 'n'.repeat(400), signature: 's'.repeat(4000) },
+    { type: 'tool_use', id: 'toolu_a', name: 'list_dir', input: { path: 'p'.repeat(1189) } }, // 1200 characters of JSON
+    { type: 'text', text: 'written '.repeat(300) },
+  ];
+  const { srv, url } = await claudeServer(() => ({ cut, blocks }));
+  try {
+    const bot = await claudeBot('Cutter', url, 'claude-opus-5-6');
+    const cost = (10 * 4 + 1000 * 20) / 1e6;
+    let total = 0;
+    for (const [how, status] of [['stop', 'stopped'], ['drop', 'error'], ['error', 'error']]) {
+      cut = how;
+      const t = (await api('POST', '/api/threads', { members: [bot.id] })).id;
+      const reply = how === 'stop' ? await sayAndStop(t, 'hi') : (await say(t, 'hi'))[0];
+      assert.equal(reply.status, status, how);
+      assert.deepEqual(reply.usage, { input: 10, output: 1000, cacheRead: 0, cacheWrite: 0, calls: 1 }, how);
+      assert.ok(near(reply.cost, cost), `${how}: ${reply.cost}`);
+      total += cost;
+      assert.ok(near((await api('GET', '/api/spend')).bots[bot.id], total), how);
+      const [run] = await api('GET', `/api/history?type=run&bot=${bot.id}`);
+      assert.ok(near(run.cost, cost), `${how}: in the history`);
+    }
+    cut = 'at once';
+    const [reply] = await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi');
+    assert.deepEqual([reply.status, reply.cost], ['error', undefined], 'an error in place of an answer costs nothing');
+  } finally {
+    srv.close();
+  }
+});
+
+test('spending: a Claude stream that ends early without an error costs what it had written', async () => {
+  const { srv, url } = await claudeServer(() => ({ cut: 'end', blocks: [{ type: 'text', text: 'written '.repeat(500) }] }));
+  try {
+    const bot = await claudeBot('Ender', url, 'claude-opus-5-6');
+    const [reply] = await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi');
+    assert.ok(near(reply.cost, (10 * 4 + 1000 * 20) / 1e6), `cost ${reply.cost}`);
+  } finally {
+    srv.close();
+  }
+});
+
+test('spending: a summary of older messages that breaks off is counted too', async () => {
+  const { srv, url } = await claudeServer((body) =>
+    /running summary/.test(JSON.stringify(body.system)) ? { cut: 'drop', blocks: [{ type: 'text', text: 'x'.repeat(4000) }] } : { blocks: [{ type: 'text', text: 'ok' }] });
+  const { contextTokens } = await api('GET', '/api/config');
+  try {
+    const bot = await claudeBot('Summer', url, 'claude-opus-5-6');
+    const t = (await api('POST', '/api/threads', { members: [bot.id] })).id;
+    const [first] = await say(t, 'word '.repeat(2000));
+    await api('PUT', '/api/config', { contextTokens: 2000 });
+    const [second] = await say(t, 'word '.repeat(2000));
+    assert.equal(second.status, 'done', second.error);
+    const spent = (await api('GET', '/api/spend')).bots[bot.id] - first.cost - second.cost;
+    assert.ok(near(spent, (10 * 4 + 1000 * 20) / 1e6), `cost ${spent}`);
+  } finally {
+    await api('PUT', '/api/config', { contextTokens });
+    srv.close();
+  }
+});
+
+test('spending: a stopped reply of a provider that reports usage only at the end is estimated, and counts towards the limit', async () => {
+  const http = await import('node:http');
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let data = '';
+    req.on('data', (d) => (data += d));
+    req.on('end', () => {
+      seen.push(data);
+      if (seen.length === 1) return; // it has not begun to answer
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (delta) => res.write(`data: ${JSON.stringify({ model: 'gpt-x', choices: [{ delta }] })}\n\n`);
+      send({ tool_calls: [{ index: 0, id: 'c', function: { name: 'shell', arguments: 'a'.repeat(400) } }] });
+      send({ content: 'written '.repeat(50) });
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const provider = { kind: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, prices: { 'gpt-x': { input: 1000, output: 2000 } } };
+    const bot = await claudeBot('Guess', provider.baseUrl, 'gpt-x', { provider, bot: { monthlyLimit: 1 } });
+    const t = (await api('POST', '/api/threads', { members: [bot.id] })).id;
+    const none = await sayAndStop(t, 'hi', () => seen.length === 1);
+    assert.deepEqual([none.status, none.cost], ['stopped', undefined], 'nothing is known of a reply that had not begun');
+    const reply = await sayAndStop(t, 'hi');
+    const { input, output } = reply.usage;
+    const { messages, tools } = JSON.parse(seen[1]);
+    const chars = messages.reduce((n, m) => n + m.content.length, 0) + JSON.stringify(tools).length;
+    assert.ok(Math.abs(input / (chars / 4) - 1) < 0.1, `${input} tokens of input for ${chars} characters`);
+    assert.equal(output, 200);
+    assert.ok(near(reply.cost, (input * 1000 + output * 2000) / 1e6), `cost ${reply.cost}`);
+    assert.equal((await say(t, 'hi'))[0].limited, true);
+    assert.equal(seen.length, 2, 'no model call was made');
+  } finally {
+    srv.close();
+    srv.closeAllConnections();
+  }
+});
+
+test('spending: a reply over /v1/responses that breaks off is estimated too', async () => {
+  const http = await import('node:http');
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    if (!req.url.endsWith('/responses')) return res.writeHead(400).end('To use function tools, use /v1/responses');
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (ev) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    send({ type: 'response.created', response: { error: null } });
+    send({ type: 'response.function_call_arguments.delta', delta: 'a'.repeat(400) });
+    send({ type: 'response.output_text.delta', delta: 'written '.repeat(50) });
+    setTimeout(() => res.destroy(), 100);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const provider = { kind: 'openai', baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, prices: { 'gpt-r': { input: 0, output: 1000 } } };
+    const bot = await claudeBot('Resp', provider.baseUrl, 'gpt-r', { provider });
+    const [reply] = await say((await api('POST', '/api/threads', { members: [bot.id] })).id, 'hi');
+    assert.deepEqual([reply.status, reply.usage.output, reply.usage.input > 100], ['error', 200, true]);
+    assert.ok(near(reply.cost, 0.2), `cost ${reply.cost}`);
   } finally {
     srv.close();
   }
