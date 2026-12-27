@@ -233,6 +233,7 @@ Left as they are (2026-12-25), with the reason:
 - [ ] Podman, `deploy/Dockerfile`, `deploy/crew-runtime.service`.
 - [x] The scheduler starting a routine on its own (`test/schedule.test.mjs`, branch `todo-batch`). The test found that a
       restart started a routine twice in one minute.
-- [ ] A schedule that names both a day of the month and a weekday needs both to match. Standard cron takes either.
+- [x] A schedule that names both a day of the month and a weekday runs on either, as in standard cron. It needed both
+      (branch `cron-days`).
 - [ ] Real model providers beyond the tests of 2026-12-27 with Sonnet 5.6 and Haiku 5.5: other providers, long work,
       images, and a real takeover by a fallback model.

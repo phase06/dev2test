@@ -1208,13 +1208,14 @@ export function runRoutine(r: Routine) {
   return thread.id;
 }
 
+/** As in standard cron, when neither the day of the month nor the weekday starts with `*`, either one is enough. */
 export function cronMatch(expr: string, d: Date): boolean {
   const f = expr.trim().split(/\s+/);
   if (f.length !== 5) return false;
   const vals = [d.getMinutes(), d.getHours(), d.getDate(), d.getMonth() + 1, d.getDay()];
   const min = [0, 0, 1, 1, 0];
   const max = [59, 23, 31, 12, 7];
-  return f.every((field, i) =>
+  const [minute, hour, day, month, weekday] = f.map((field, i) =>
     field.split(',').some((part) => {
       const [range, stepS] = part.split('/');
       const step = Number(stepS) || 1;
@@ -1230,6 +1231,8 @@ export function cronMatch(expr: string, d: Date): boolean {
       return candidates.some((v) => v >= lo && v <= hi && (v - lo) % step === 0);
     }),
   );
+  const either = !f[2].startsWith('*') && !f[4].startsWith('*');
+  return minute && hour && month && (either ? day || weekday : day && weekday);
 }
 
 const minuteOf = (ms: number) => Math.floor(ms / 60000);
