@@ -47,9 +47,12 @@ Last reviewed: 2026-12-27.
       the baseline were made with the old rule, so don't compare them with later ones.
 - [x] The user approved the changed runner and it passed the dry run (2026-12-27), with and without containers. Started
       from PowerShell with the `bash` of WSL, it refuses and starts nothing.
-- [ ] Give the real judge a few deliberately wrong reports, to see whether it notices. About a cent, needs the user's yes.
-- [ ] **Grading sign-off** (user), after that. No report was inaccurate, so the run does not show whether the judge
-      notices a wrong claim. The grades are in `results.jsonl`; nothing in the repo makes a `report.html`.
+- [x] **The real judge notices wrong reports** (2026-12-27, `npm run eval:judge`, once, $0.006). 15 reports, 11 of them
+      with a planted mistake and 4 true ones: all 32 grades as expected, no false alarm on the true ones. Limits: every
+      planted mistake contradicts something the judge is shown (checks, files, `must_say`). It is not shown the
+      commands, so it cannot notice a made-up "I compared 5,000 amounts". The reports were short, 131 words at most.
+- [ ] Decide whether the judge should also see the commands a teammate ran and their output, to catch such claims.
+- [ ] **Grading sign-off** (user). The grades are in `results.jsonl`; nothing in the repo makes a `report.html`.
 - [ ] **The cases are too easy for Opus 5.6** to show an improvement. Add harder ones, or measure with a smaller model.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
 

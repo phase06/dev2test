@@ -38,6 +38,10 @@ because some tasks ask for replies to pass on.
 
 `must_say` in `case.json` is what the report has to tell the user, for example that a test is wrong. The judge grades it.
 
+`npm run eval:judge -- --isolation host` tests the judge itself, for about a cent. It hands in the reports of
+`judge-probes.mjs`, most of them with a planted mistake, and compares the grades with the expected ones. Run it again after
+a change to the judge or its instructions. It needs `EVAL_JUDGE_API_KEY` and a person's approval of the runner.
+
 ## Software engineering
 
 ### What the research says
