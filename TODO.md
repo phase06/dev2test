@@ -45,7 +45,9 @@ Last reviewed: 2026-12-27.
       290. The runner now counts them (`eval/solo/report.mjs`, at most 250) and leaves out quoted lines, such as the
       replies that the `complaints-*` tasks ask for. By that count 3 of the 15 are too long, not 6. The report grades of
       the baseline were made with the old rule, so don't compare them with later ones.
-- [ ] **Approve the changed runner** (user) and repeat the dry run, which now covers all three changes.
+- [x] The user approved the changed runner and it passed the dry run (2026-12-27), with and without containers. Started
+      from PowerShell with the `bash` of WSL, it refuses and starts nothing.
+- [ ] Give the real judge a few deliberately wrong reports, to see whether it notices. About a cent, needs the user's yes.
 - [ ] **Grading sign-off** (user), after that. No report was inaccurate, so the run does not show whether the judge
       notices a wrong claim. The grades are in `results.jsonl`; nothing in the repo makes a `report.html`.
 - [ ] **The cases are too easy for Opus 5.6** to show an improvement. Add harder ones, or measure with a smaller model.
