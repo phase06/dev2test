@@ -1242,13 +1242,12 @@ export function cronMatch(expr: string, d: Date): boolean {
   );
 }
 
+const minuteOf = (ms: number) => Math.floor(ms / 60000);
+
 export function startScheduler() {
-  let lastKey = '';
   return setInterval(() => {
     const now = new Date();
-    const key = now.toISOString().slice(0, 16);
-    if (key === lastKey) return;
-    lastKey = key;
-    for (const r of db.routines) if (r.enabled && r.cron && cronMatch(r.cron, now)) runRoutine(r);
+    // `lastRun` is on disk, so a restart does not start a routine again in the same minute.
+    for (const r of db.routines) if (r.enabled && r.cron && minuteOf(r.lastRun ?? 0) !== minuteOf(+now) && cronMatch(r.cron, now)) runRoutine(r);
   }, 15000);
 }
