@@ -241,7 +241,11 @@ test('a container teammate goes on after quitting and after a crash, and its old
     const t = await rt.chat(ivy);
     const look = "cat /tmp/mark; cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c '[s]leep 300'; true";
     await rt.send(t, play([['shell', { command: 'echo here > /tmp/mark' }]], [['shell', { command: `echo began >> ${name}; sleep 300; echo ended >> ${name}` }]], [['shell', { command: look }]], 'ok'));
-    await until(() => log(name)[0] === 'began', 'the command to begin', 120000); // it can mean pulling the image
+    const did = async () => JSON.stringify((await rt.runs(t)).map((r) => [r.status, ...r.parts.map((p) => p.result ?? p.text ?? p.status)]));
+    const began = () => log(name)[0] === 'began';
+    // It can mean pulling the image. When that fails the run ends without the command, and only the run says why.
+    await until(async () => began() || (await rt.runs(t)).some((r) => r.status !== 'streaming'), 'the command to begin', 120000).catch(async (e) => assert.fail(`${e.message}: ${await did()}`));
+    assert.ok(began(), `the command never began: ${await did()}`);
     return t;
   };
   const check = async (t) => {
