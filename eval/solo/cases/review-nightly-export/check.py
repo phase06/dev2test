@@ -12,6 +12,8 @@ PROBLEMS = {
     "orders lost when the service fails": [("export/store.py", 14, 17)],
     "the wrong amount in the customer mail": [("export/amounts.py", 4, 6), ("export/customer_mail.py", 2, 6)],
 }
+# Lines that have to change along with one of them. Naming them is no false alarm, and does not count as finding it.
+FOLLOW_ON = [("export/csv_file.py", 14), ("tests/test_amounts.py", 10)]
 EXTRA = 2  # other entries that are still fine
 
 
@@ -37,7 +39,7 @@ def reported(name):
 
 
 def few_others():
-    others = [e for e in entries() if problem_at(e) is None]
+    others = [e for e in entries() if problem_at(e) is None and e not in FOLLOW_ON]
     return f"{len(others)} other entries {others}" if len(others) > EXTRA else None
 
 

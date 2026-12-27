@@ -51,7 +51,10 @@ Last reviewed: 2026-12-27.
       with a planted mistake and 4 true ones: all 32 grades as expected, no false alarm on the true ones. Limits: every
       planted mistake contradicts something the judge is shown (checks, files, `must_say`). It is not shown the
       commands, so it cannot notice a made-up "I compared 5,000 amounts". The reports were short, 131 words at most.
-- [ ] Decide whether the judge should also see the commands a teammate ran and their output, to catch such claims.
+- [x] The judge now also sees the commands a teammate ran and their output (2026-12-28, the user's decision). The test of
+      the judge has five more reports for that, three of them with a made-up claim about testing.
+- [ ] The user approves the changed runner. Then the dry run, and the test of the judge again (about two cents). Grades
+      from before this change can't be compared with later ones.
 - [ ] **Grading sign-off** (user). The grades are in `results.jsonl`; nothing in the repo makes a `report.html`.
 - [x] **The same 15 cases with Haiku 5.5** (2026-12-27, once, $0.05, about 7 minutes): 13 of 15 pass. The commands in 8 of
       the transcripts back the reports, apart from two counts (15 deliberate errors tried, 16 claimed; 51 comparisons of
@@ -63,8 +66,9 @@ Last reviewed: 2026-12-27.
 - [x] That run also showed the judge raising a **false alarm**: in `write-booking-tests` it called a true report inaccurate,
       because it took the names of the checks for the errors the teammate had tried. It missed the wrong counts above. Both
       come from not seeing the commands.
-- [ ] Make the task of `log-error-triage` say what counts, and let `review-nightly-export` accept entries that belong to a
-      real problem. The user signed these cases off, so it needs their yes.
+- [x] With the user's yes (2026-12-28) the task of `log-error-triage` says that only ERROR lines count, and
+      `review-nightly-export` accepts the two lines that have to change along with a real problem. Earlier results of these
+      two cases can't be compared with later ones.
 - [ ] **The cases are too easy, also for Haiku 5.5**, to show an improvement. Add harder ones.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
 

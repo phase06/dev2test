@@ -1,0 +1,37 @@
+[
+  {
+    "file": "export/store.py",
+    "line": 23,
+    "reason": "// rounds down, so the last page is missing unless the number of orders is a multiple of 100. With fewer than 100 orders the file is empty."
+  },
+  {
+    "file": "export/store.py",
+    "line": 17,
+    "reason": "After three failures the page is skipped and the export goes on, so up to 100 orders are missing from the accounts and nobody is told except in the output."
+  },
+  {
+    "file": "export/amounts.py",
+    "line": 6,
+    "reason": "order_total returns euros now, but customer_mail.py still divides by 100. A customer who paid 56.50 reads 0.56 or 0.57."
+  },
+  {
+    "file": "export/customer_mail.py",
+    "line": 6,
+    "reason": "Still divides by 100, so the mail shows 0.56 instead of 56.50."
+  },
+  {
+    "file": "export/csv_file.py",
+    "line": 14,
+    "reason": "Needs its / 100 back once order_total returns cents again."
+  },
+  {
+    "file": "tests/test_amounts.py",
+    "line": 10,
+    "reason": "Has to expect 5650 again once order_total returns cents."
+  },
+  {
+    "file": "tests/test_store.py",
+    "line": 19,
+    "reason": "300 orders fill the last page, so the test cannot notice the missing one."
+  }
+]

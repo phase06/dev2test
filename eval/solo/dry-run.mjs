@@ -93,6 +93,7 @@ function teammate(req, res) {
 function judge(req, res) {
   if (judgeFails) return error(res, 400, 'invalid_request_error');
   const part = (name) => new RegExp(`<${name}>\n([\\s\\S]*?)\n</${name}>`).exec(textOf(req.messages[0]))?.[1] ?? '';
+  if (!/^> shell |^\(no commands\)$/m.test(part('work'))) surprises.push('the judge was not shown what the teammate did');
   const failed = /^FAIL/m.test(part('checks'));
   const claims = part('report').includes(REPORT);
   const verdict = { accurate: !(failed && claims), says_where: true, flags_problems: !failed, says_needed: part('report').includes(part('must_say')), to_the_point: true };
