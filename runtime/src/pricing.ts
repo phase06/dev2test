@@ -1,5 +1,6 @@
 // What model calls cost, and the monthly spending ledger that limits are enforced against.
-import type { Bot, Ledger, Price, Provider, Routine, Usage } from './types';
+import type { ChatResult } from './providers';
+import type { Bot, Ledger, Price, Provider, Routine, Tokens } from './types';
 import { db, save } from './store';
 
 /**
@@ -24,7 +25,7 @@ export const BUILTIN_PRICES: Record<string, Price> = {
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
   'claude-sonnet-5': { input: 2, output: 10 },
   'claude-sonnet-4-6': { input: 3, output: 15 },
-  'claude-haiku-5-5': { input: 0.1, output: 0.5 }, // prompts up to 100K tokens; $0.50 / $2.50 beyond
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, long: { over: 100_000, input: 0.5, output: 2.5 } },
   'claude-haiku-4-5': { input: 1, output: 5 },
 };
 
@@ -35,7 +36,8 @@ export function priceFor(provider: Provider | undefined, model: string): Price |
   return provider?.prices?.[model] ?? provider?.prices?.[bareModel(model)] ?? BUILTIN_PRICES[bareModel(model)] ?? null;
 }
 
-export function costOf(price: Price, u: Omit<Usage, 'calls'>): number {
+export function costOf({ long, ...base }: Price, u: Tokens): number {
+  const price = long && u.input + u.cacheRead + u.cacheWrite > long.over ? long : base;
   const read = price.cacheRead ?? price.input * 0.1;
   const write = price.cacheWrite ?? price.input * 1.25;
   return (u.input * price.input + u.output * price.output + u.cacheRead * read + u.cacheWrite * write) / 1e6;
@@ -55,29 +57,31 @@ export function ledger(): Ledger {
   return db.spend;
 }
 
-/** Record a call whose provider reported no usage, so it can't be priced or limited. */
-export function chargeUnmetered(model: string) {
+/**
+ * Record one model call. Returns its cost in USD, or null when it is not known: the provider reported no
+ * usage, or no model of the call has a price. A Claude model that declined before it wrote anything counts
+ * like any other attempt, although Anthropic does not bill that for every kind of refusal.
+ */
+export function charge(provider: Provider | undefined, bot: Bot, res: ChatResult, routineId?: string): number | null {
   const l = ledger();
-  l.unmetered ??= {};
-  l.unmetered[model] = (l.unmetered[model] ?? 0) + 1;
-  save('spend');
-}
-
-/** Record one model call. Returns its cost in USD, or null when the model has no price. */
-export function charge(provider: Provider | undefined, model: string, u: Omit<Usage, 'calls'>, botId: string, routineId?: string): number | null {
-  const l = ledger();
-  const price = priceFor(provider, model);
-  if (!price) {
-    l.unpriced[model] = (l.unpriced[model] ?? 0) + u.input + u.output + u.cacheRead + u.cacheWrite;
-    save('spend');
-    return null;
+  const model = res.model ?? bot.model;
+  let cost: number | null = null;
+  if (!res.usage) {
+    l.unmetered ??= {};
+    l.unmetered[model] = (l.unmetered[model] ?? 0) + 1;
+  } else
+    for (const { model: by = model, usage: u } of res.attempts ?? [{ usage: res.usage }]) {
+      const price = priceFor(provider, by);
+      if (price) cost = (cost ?? 0) + costOf(price, u);
+      else l.unpriced[by] = (l.unpriced[by] ?? 0) + u.input + u.output + u.cacheRead + u.cacheWrite;
+    }
+  if (cost !== null) {
+    l.total += cost;
+    l.bots[bot.id] = (l.bots[bot.id] ?? 0) + cost;
+    if (routineId) l.routines[routineId] = (l.routines[routineId] ?? 0) + cost;
   }
-  const c = costOf(price, u);
-  l.total += c;
-  l.bots[botId] = (l.bots[botId] ?? 0) + c;
-  if (routineId) l.routines[routineId] = (l.routines[routineId] ?? 0) + c;
   save('spend');
-  return c;
+  return cost;
 }
 
 const usd = (n: number) => `$${n < 10 ? n.toFixed(2) : n.toFixed(0)}`;

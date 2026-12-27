@@ -1,4 +1,4 @@
-import type { Effort, Provider, Usage } from './types';
+import type { Effort, Provider, Tokens } from './types';
 import { resolveKey } from './secrets';
 
 export interface ToolCall {
@@ -36,7 +36,9 @@ export interface ToolDef {
 export interface ChatResult {
   content: string;
   toolCalls: ToolCall[];
-  usage?: Omit<Usage, 'calls'>;
+  usage?: Tokens;
+  /** Anthropic only: what each model that tried used, when the provider tells them apart. `usage` is the sum. */
+  attempts?: { model?: string; usage: Tokens }[];
   /** Model id reported by the provider, when it reports one. */
   model?: string;
   /** Why generation stopped, normalised: 'end', 'tool_use', 'max_tokens', 'refusal' or the raw value. */
@@ -470,13 +472,14 @@ const parse = (s: string) => {
   }
 };
 
-function anthropicUsage(u: any): ChatResult['usage'] {
-  if (!u) return undefined;
-  // With server-side fallbacks, top-level usage covers only the attempt that produced the reply;
-  // usage.iterations has every attempt, so sum those when present.
-  const parts: any[] = Array.isArray(u.iterations) && u.iterations.length ? u.iterations : [u];
-  const sum = (k: string) => parts.reduce((t, x) => t + n(x?.[k]), 0);
-  return { input: sum('input_tokens'), output: sum('output_tokens'), cacheRead: sum('cache_read_input_tokens'), cacheWrite: sum('cache_creation_input_tokens') };
+/** With server-side fallbacks, top-level usage covers only the attempt that produced the reply; usage.iterations has every attempt. */
+function anthropicUsage(u: any): Pick<ChatResult, 'usage' | 'attempts'> {
+  if (!u) return {};
+  const tokens = (x: any): Tokens => ({ input: n(x?.input_tokens), output: n(x?.output_tokens), cacheRead: n(x?.cache_read_input_tokens), cacheWrite: n(x?.cache_creation_input_tokens) });
+  if (!Array.isArray(u.iterations) || !u.iterations.length) return { usage: tokens(u) };
+  const attempts: NonNullable<ChatResult['attempts']> = u.iterations.map((x: any) => ({ model: x?.model, usage: tokens(x) }));
+  const sum = (k: keyof Tokens) => attempts.reduce((t, a) => t + a.usage[k], 0);
+  return { usage: { input: sum('input'), output: sum('output'), cacheRead: sum('cacheRead'), cacheWrite: sum('cacheWrite') }, attempts };
 }
 
 const EPHEMERAL = { type: 'ephemeral' } as const;
@@ -609,7 +612,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
       toolCalls,
       raw,
       fellBack,
-      usage: anthropicUsage(j.usage),
+      ...anthropicUsage(j.usage),
       model: j.model,
       stopReason: normStop(j.stop_reason),
       ...(j.stop_reason === 'refusal' ? { refusal: { category: j.stop_details?.category, explanation: j.stop_details?.explanation } } : {}),
@@ -618,6 +621,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
 
   let content = '';
   let usage: ChatResult['usage'];
+  let attempts: ChatResult['attempts'];
   let served: string | undefined;
   let stop: string | undefined;
   let stopDetails: any;
@@ -626,15 +630,16 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
   for await (const ev of sse(r)) {
     if (ev.type === 'error') throw new Error(`Model provider error: ${ev.error?.message || JSON.stringify(ev.error)}`);
     if (ev.type === 'message_start') {
-      usage = anthropicUsage(ev.message?.usage);
+      ({ usage } = anthropicUsage(ev.message?.usage));
       served = ev.message?.model;
     } else if (ev.type === 'message_delta') {
       if (ev.delta?.stop_reason) stop = ev.delta.stop_reason;
       stopDetails = ev.delta?.stop_details ?? ev.stop_details ?? stopDetails;
       if (ev.usage) {
         // message_delta carries cumulative counts; some fields may be absent.
-        const d = anthropicUsage(ev.usage)!;
-        usage = Array.isArray(ev.usage.iterations)
+        const { usage: d, attempts: all } = anthropicUsage(ev.usage);
+        attempts = all;
+        usage = all || !d
           ? d
           : { input: usage?.input || d.input, output: d.output, cacheRead: usage?.cacheRead || d.cacheRead, cacheWrite: usage?.cacheWrite || d.cacheWrite };
       }
@@ -669,6 +674,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
   return {
     content,
     usage,
+    attempts,
     raw,
     fellBack,
     toolCalls,

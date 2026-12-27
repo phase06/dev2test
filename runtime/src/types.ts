@@ -28,6 +28,8 @@ export interface Price {
   cacheRead?: number;
   /** Defaults to 1.25x input (5-minute cache). */
   cacheWrite?: number;
+  /** Prices of a request whose whole prompt, cached or not, has more tokens than `over`. */
+  long?: Omit<Price, 'long'> & { over: number };
 }
 
 export interface McpServerCfg {
@@ -242,6 +244,7 @@ export interface Usage {
   cacheWrite: number;
   calls: number;
 }
+export type Tokens = Omit<Usage, 'calls'>;
 
 export interface Routine {
   id: string;

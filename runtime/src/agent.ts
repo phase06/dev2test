@@ -9,7 +9,7 @@ import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, turnedO
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
 import { startServers } from './servers';
 import { afterTool, beforeTool, dropTranscripts, fire, type Verdict } from './hooks';
-import { charge, chargeUnmetered, overLimit, priceFor } from './pricing';
+import { charge, overLimit, priceFor } from './pricing';
 import { record, type RunRecord } from './history';
 import { askUser, readVerdict, reviewRequest } from './review';
 
@@ -343,7 +343,7 @@ async function compact(ctx: ToolCtx, provider: Provider) {
     [],
     { signal },
   );
-  if (res.usage) charge(provider, res.model ?? bot.model, res.usage, bot.id, routineOf(thread)?.id);
+  charge(provider, bot, res, routineOf(thread)?.id);
   if (!res.content.trim()) return;
   thread.summary = { text: res.content.trim(), count: start + chunk.length };
   save('threads');
@@ -1069,10 +1069,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         usage.cacheWrite += res.usage.cacheWrite;
       }
       msg.usage = { ...usage };
-      if (res.usage) {
-        const cost = charge(provider, res.model ?? bot.model, res.usage, bot.id, routine?.id);
-        if (cost !== null) msg.cost = (msg.cost ?? 0) + cost;
-      } else chargeUnmetered(res.model ?? bot.model);
+      const cost = charge(provider, bot, res, routine?.id);
+      if (cost !== null) msg.cost = (msg.cost ?? 0) + cost;
       if (res.model) msg.model = res.model;
       if (res.stopReason) msg.stopReason = res.stopReason;
       return res;
