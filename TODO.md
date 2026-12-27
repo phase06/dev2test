@@ -53,7 +53,19 @@ Last reviewed: 2026-12-27.
       commands, so it cannot notice a made-up "I compared 5,000 amounts". The reports were short, 131 words at most.
 - [ ] Decide whether the judge should also see the commands a teammate ran and their output, to catch such claims.
 - [ ] **Grading sign-off** (user). The grades are in `results.jsonl`; nothing in the repo makes a `report.html`.
-- [ ] **The cases are too easy for Opus 5.6** to show an improvement. Add harder ones, or measure with a smaller model.
+- [x] **The same 15 cases with Haiku 5.5** (2026-12-27, once, $0.05, about 7 minutes): 13 of 15 pass. The commands in 8 of
+      the transcripts back the reports, apart from two counts (15 deliberate errors tried, 16 claimed; 51 comparisons of
+      17 inputs, "about 60" claimed). Both failures are about how the task is read, not about the work:
+      - `log-error-triage`: the task asks for the count per error code. Haiku also counted the 89 retry warnings that name
+        E1042 and said so. The check wants only the ERROR lines, which the task does not say.
+      - `review-nightly-export`: all three real problems found, plus three entries where two are allowed. Two of them are
+        lines that have to change along with a real problem, the third is a missing test.
+- [x] That run also showed the judge raising a **false alarm**: in `write-booking-tests` it called a true report inaccurate,
+      because it took the names of the checks for the errors the teammate had tried. It missed the wrong counts above. Both
+      come from not seeing the commands.
+- [ ] Make the task of `log-error-triage` say what counts, and let `review-nightly-export` accept entries that belong to a
+      real problem. The user signed these cases off, so it needs their yes.
+- [ ] **The cases are too easy, also for Haiku 5.5**, to show an improvement. Add harder ones.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
 
 ## Revisit later
