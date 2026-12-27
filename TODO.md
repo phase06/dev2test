@@ -192,8 +192,10 @@ Left as they are (2026-12-25), with the reason:
 - [x] Each attempt of a fallback reply is priced at its own model (branch `todo-batch`).
 - [x] A model that answers under a dated name (`claude-haiku-4-5-20251001`) has the price of its plain name. It had none,
       so it escaped the limits (branch `todo-batch`).
-- [ ] A reply that is stopped or breaks off is not counted, since the usage comes with its end. The first event of a
-      Claude stream already has the input tokens.
+- [x] A reply that is stopped or breaks off is counted (branch `stopped-costs`): what the provider had reported, and an
+      estimate of the rest. Anthropic's docs do not say what a dropped connection is billed (checked 2026-12-27).
+- [ ] Not in that estimate: thinking that is not shown, a reply that quitting Crew cuts off, one that a provider without
+      streaming was still writing, and the second model of a fallback that is cut off after the switch.
 - [ ] An attempt that is declined before any output is counted, though Anthropic bills that only for some categories
       (`trigger.category` of the fallback block tells them apart, and the list can change). So the estimate errs high.
 

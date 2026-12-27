@@ -1,5 +1,5 @@
 // What model calls cost, and the monthly spending ledger that limits are enforced against.
-import type { ChatResult } from './providers';
+import type { Used } from './providers';
 import type { Bot, Ledger, Price, Provider, Routine, Tokens } from './types';
 import { db, save } from './store';
 
@@ -63,9 +63,10 @@ export function ledger(): Ledger {
 /**
  * Record one model call. Returns its cost in USD, or null when it is not known: the provider reported no
  * usage, or no model of the call has a price. A Claude model that declined before it wrote anything counts
- * like any other attempt, although Anthropic does not bill that for every kind of refusal.
+ * like any other attempt, although Anthropic does not bill that for every kind of refusal. Of a reply that did
+ * not end, the usage is partly an estimate.
  */
-export function charge(provider: Provider | undefined, bot: Bot, res: ChatResult, routineId?: string): number | null {
+export function charge(provider: Provider | undefined, bot: Bot, res: Used, routineId?: string): number | null {
   const l = ledger();
   const model = res.model ?? bot.model;
   let cost: number | null = null;

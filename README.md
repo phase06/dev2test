@@ -235,8 +235,11 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   action that waits for your answer still runs if you allow it. Turning on a tool or a plugin and loosening
   "Read-only" count from the next run.
 - **Costs are estimates**, from the tokens a provider reports and the prices in Crew. A Claude model that declines a
-  request before it writes anything is counted, although Anthropic does not bill that for every kind of refusal. A
-  reply that you stop, or that breaks off, is not counted at all, although the provider may bill it.
+  request before it writes anything is counted, although Anthropic does not bill that for every kind of refusal. Of a
+  reply that you stop, or that breaks off, Crew counts the tokens reported so far and estimates the rest, at about 4
+  characters per token. That leaves out thinking that the provider does not show, and it takes no account of cached
+  input when the provider reports usage only at the end. A reply is not counted when the provider had not begun to
+  answer, or when quitting Crew cut it off.
 - **A routine's schedule is checked every 15 seconds** while Crew runs. A time that passes while it is off or the
   computer sleeps is skipped.
 - **A routine that a teammate saved counts as the teammate's words** in that check, so it asks you more. The
