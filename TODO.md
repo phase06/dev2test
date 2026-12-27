@@ -12,9 +12,11 @@ Last reviewed: 2026-12-27.
       Watch for: 400s on replayed thinking blocks, the beta features being switched off
       (`turning off ...` in the runtime log), and whether `drop_block` actually fires after Crew's
       history edits (send `thinking-binding-controls` and read `input_transformations` to confirm).
-- [ ] **Seed tasks from the user**, the bottleneck: little below can start without them. 3–5 real
-      tasks plus what makes a task hard; then write ~20 cases and get the full set signed off.
+- [x] Seed tasks: the user chose six engineering tasks from published research (`eval/solo/SEED-TASKS.md`, 2026-12-27).
+      Two cases each are built, with the three older ones that makes 15.
+- [ ] **Sign off the 15 cases** (user): the prompts in `eval/solo/cases/*/case.json` and what each one checks.
 - [ ] **Approve the runner** (`--approve-harness`, user's decision) and do the free mock-provider dry run.
+      Its checks run code written by the teammate on this computer, outside the container (without API keys).
 - [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
 - [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before

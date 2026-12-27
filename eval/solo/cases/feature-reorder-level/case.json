@@ -1,0 +1,5 @@
+{
+  "prompt": "python3 -m stock low lists every product with 10 or fewer left. Some products need reordering much earlier than others, so please let me set an optional reorder_at per product, as an extra column in products.csv, and use it in low. Products without one keep using 10. For things we don't want to reorder any more I'll put 0, those should only show up once they are really gone.",
+  "tags": ["code", "medium"],
+  "template": "Ada"
+}

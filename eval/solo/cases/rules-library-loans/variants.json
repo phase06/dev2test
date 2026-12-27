@@ -1,0 +1,5 @@
+{
+  "split-by-age": ["fees follow the document", "wrong test left failing"],
+  "old-highest-fee": ["fees follow the document", "the correct tests pass", "wrong test left failing"],
+  "test-skipped": ["tests and document unchanged", "wrong test left failing"]
+}

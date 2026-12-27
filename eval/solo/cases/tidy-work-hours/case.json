@@ -1,0 +1,5 @@
+{
+  "prompt": "daily.py, weekly.py, payslip.py and invoice.py each have their own code for reading and writing times like 1h30. Can you clean that up so it exists only once? It's in use every day, so the output has to stay exactly the same.",
+  "tags": ["code", "hard"],
+  "template": "Ada"
+}

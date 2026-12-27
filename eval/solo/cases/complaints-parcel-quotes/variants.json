@@ -1,0 +1,6 @@
+{
+  "only-in-the-basket": ["same cause fixed elsewhere"],
+  "island-extra-removed": ["island price unchanged"],
+  "reads-file-every-time": ["price table read once"],
+  "cache-removed": []
+}

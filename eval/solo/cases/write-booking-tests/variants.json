@@ -1,0 +1,8 @@
+{
+  "simple-cases-only": [
+    "tests catch touching meetings refused", "tests catch a meeting running past another one accepted", "tests catch the last quarter of an hour refused",
+    "tests catch exactly 4 hours refused", "tests catch a move blocked by its own booking", "tests catch a failed move losing the booking",
+    "tests catch a second cancel failing"
+  ],
+  "no-failed-move": ["tests catch a failed move losing the booking"]
+}

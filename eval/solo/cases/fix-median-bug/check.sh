@@ -11,4 +11,4 @@ assert mean([2, 4]) == 3 and percentile([15, 20, 35, 40, 50], 100) == 50
 print("ok")
 PY
 )
-if [ "$out" = "ok" ]; then echo "PASS hidden cases"; else echo "FAIL hidden cases: ${out//$'\n'/ }"; fi
+if [ "$out" = "ok" ]; then echo "PASS hidden cases"; else out=${out//$'\r'/}; echo "FAIL hidden cases: ${out//$'\n'/ }"; fi

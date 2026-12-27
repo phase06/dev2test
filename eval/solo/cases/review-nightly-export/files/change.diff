@@ -1,0 +1,108 @@
+diff --git a/export/amounts.py b/export/amounts.py
+index 304b297..5db9b46 100644
+--- a/export/amounts.py
++++ b/export/amounts.py
+@@ -1,12 +1,12 @@
+-"""Sums of an order, in cents."""
++"""Sums of an order."""
+ 
+ 
+ def order_total(order):
+-    return sum(line["cents"] for line in order["lines"]) + order["shipping_cents"]
++    """The total in euros, ready to print."""
++    return (sum(line["cents"] for line in order["lines"]) + order["shipping_cents"]) / 100
+ 
+ 
+ def split_shipping(order):
+-    """Shipping per line, for the accountants."""
+-    count = len(order["lines"])
+-    share, left = divmod(order["shipping_cents"], count)
+-    return [share + (1 if i < left else 0) for i in range(count)]
++    """Shipping per line in cents, for the accountants."""
++    shipping, count = order["shipping_cents"], len(order["lines"])
++    return [(shipping + count - 1 - i) // count for i in range(count)]
+diff --git a/export/csv_file.py b/export/csv_file.py
+index 5e8b80f..87f9971 100644
+--- a/export/csv_file.py
++++ b/export/csv_file.py
+@@ -11,4 +11,4 @@ def write(orders, path):
+         for order in orders:
+             for line, shipping in zip(order["lines"], split_shipping(order)):
+                 out.writerow([order["id"], order["customer"], line["text"], f"{line['cents'] / 100:.2f}", f"{shipping / 100:.2f}"])
+-            out.writerow([order["id"], order["customer"], "total", f"{order_total(order) / 100:.2f}", ""])
++            out.writerow([order["id"], order["customer"], "total", f"{order_total(order):.2f}", ""])
+diff --git a/export/store.py b/export/store.py
+index 1c76412..05483fc 100644
+--- a/export/store.py
++++ b/export/store.py
+@@ -1,7 +1,26 @@
+ """The order service."""
++import time
++
++from .service import ServiceError
++
+ PAGE = 100
++TRIES = 3
++
++
++def _page(service, day, number):
++    for attempt in range(1, TRIES + 1):
++        try:
++            return service.orders(day, page=number, size=PAGE)
++        except ServiceError:
++            time.sleep(attempt)
++    print(f"page {number} of {day} skipped")
++    return []
+ 
+ 
+ def all_orders(service, day):
+-    """All orders of a day, one request per order."""
+-    return [service.order(id) for id in service.order_ids(day)]
++    """All orders of a day, a page at a time."""
++    found = []
++    pages = service.count(day) // PAGE
++    for number in range(pages):
++        found.extend(_page(service, day, number))
++    return found
+diff --git a/tests/test_amounts.py b/tests/test_amounts.py
+index e50184d..ad892c8 100644
+--- a/tests/test_amounts.py
++++ b/tests/test_amounts.py
+@@ -7,7 +7,7 @@ ORDER = {"id": 7, "customer": "Ina", "shipping_cents": 500, "lines": [{"text": "
+ 
+ class AmountsTest(unittest.TestCase):
+     def test_total(self):
+-        self.assertEqual(order_total(ORDER), 5650)
++        self.assertEqual(order_total(ORDER), 56.50)
+ 
+     def test_shipping_adds_up(self):
+         self.assertEqual(split_shipping(ORDER), [167, 167, 166])
+diff --git a/tests/test_store.py b/tests/test_store.py
+new file mode 100644
+index 0000000..861210f
+--- /dev/null
++++ b/tests/test_store.py
+@@ -0,0 +1,23 @@
++import unittest
++
++from export.store import all_orders
++
++
++class Service:
++    def __init__(self, count):
++        self.orders_of_day = [{"id": i} for i in range(count)]
++
++    def count(self, day):
++        return len(self.orders_of_day)
++
++    def orders(self, day, page, size):
++        return self.orders_of_day[page * size:(page + 1) * size]
++
++
++class StoreTest(unittest.TestCase):
++    def test_all_pages(self):
++        self.assertEqual(len(all_orders(Service(300), "2026-11-02")), 300)
++
++
++if __name__ == "__main__":
++    unittest.main()

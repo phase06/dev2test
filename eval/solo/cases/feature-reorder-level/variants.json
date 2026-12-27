@@ -1,0 +1,6 @@
+{
+  "zero-is-empty": ["zero means only when gone"],
+  "empty-cell-crashes": ["empty cells use 10"],
+  "level-lost-on-count": ["count keeps the levels"],
+  "extra-order-column": ["wholesaler file as before"]
+}

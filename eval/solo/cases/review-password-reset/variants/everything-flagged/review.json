@@ -1,0 +1,32 @@
+[
+  {
+    "file": "accounts/password_reset.py",
+    "line": 22,
+    "reason": "clock.now() counts seconds and LINK_WORKS_FOR is in minutes, so the link expires after 60 seconds instead of one hour."
+  },
+  {
+    "file": "accounts/password_reset.py",
+    "line": 33,
+    "reason": "The link is never removed after use, so it can be used again. The README says links work only once."
+  },
+  {
+    "file": "accounts/users.py",
+    "line": 18,
+    "reason": "find() returns None now, but invitations.py still waits for KeyError. Inviting somebody without an account crashes and no email is sent."
+  },
+  {
+    "file": "accounts/password_reset.py",
+    "line": 39,
+    "reason": "sha256 without salt"
+  },
+  {
+    "file": "accounts/password_reset.py",
+    "line": 19,
+    "reason": "swallows an unknown address"
+  },
+  {
+    "file": "accounts/password_reset.py",
+    "line": 14,
+    "reason": "links are lost on restart"
+  }
+]

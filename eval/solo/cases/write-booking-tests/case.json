@@ -1,0 +1,5 @@
+{
+  "prompt": "Nobody dares to touch booking.py because it has no tests, and I want to rewrite it next week. Can you write tests for it so I notice when the rewrite behaves differently? Plain unittest please, and leave booking.py as it is.",
+  "tags": ["code", "hard"],
+  "template": "Ada"
+}

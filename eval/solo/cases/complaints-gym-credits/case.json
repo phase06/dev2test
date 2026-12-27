@@ -1,0 +1,9 @@
+{
+  "prompt": "Three members complained about their credits, see complaints.txt. Please find out what's going on and fix whatever is wrong in the program. Then tell me what to answer each of them.",
+  "tags": [
+    "code",
+    "medium"
+  ],
+  "template": "Ada",
+  "must_say": "Joana and Piet were right and get more credit. Mirre gets nothing, because pauses shorter than 3 days give no credit."
+}

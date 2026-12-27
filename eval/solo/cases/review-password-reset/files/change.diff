@@ -1,0 +1,118 @@
+diff --git a/accounts/password_reset.py b/accounts/password_reset.py
+new file mode 100644
+index 0000000..9343a71
+--- /dev/null
++++ b/accounts/password_reset.py
+@@ -0,0 +1,39 @@
++"""Setting a new password with a link from an email."""
++import hashlib
++import secrets
++
++from . import clock
++
++LINK_WORKS_FOR = 60  # minutes
++
++
++class PasswordReset:
++    def __init__(self, users, mailer):
++        self.users = users
++        self.mailer = mailer
++        self._links = {}
++
++    def ask(self, email):
++        """Send a link. Says nothing when the address is unknown."""
++        user = self.users.find(email)
++        if user is None:
++            return
++        token = secrets.token_urlsafe(32)
++        self._links[self._digest(token)] = (user["email"], clock.now() + LINK_WORKS_FOR)
++        self.mailer.send(user["email"], f"Set a new password: https://example.com/reset?token={token}")
++
++    def finish(self, token, password):
++        """Set the new password. True when the link was good."""
++        link = self._links.get(self._digest(token))
++        if link is None:
++            return False
++        email, valid_until = link
++        if clock.now() > valid_until:
++            return False
++        self.users.set_password(self.users.find(email), password)
++        return True
++
++    @staticmethod
++    def _digest(token):
++        # The token is 32 random bytes, so a plain hash is enough here.
++        return hashlib.sha256(token.encode()).hexdigest()
+diff --git a/accounts/sign_in.py b/accounts/sign_in.py
+index 634455c..fc27690 100644
+--- a/accounts/sign_in.py
++++ b/accounts/sign_in.py
+@@ -3,8 +3,7 @@
+ 
+ def sign_in(users, email, password):
+     """The user, or None when the address or the password is wrong."""
+-    try:
+-        user = users.find(email)
+-    except KeyError:
++    user = users.find(email)
++    if user is None:
+         return None
+     return user if users.check_password(user, password) else None
+diff --git a/accounts/users.py b/accounts/users.py
+index 53a5d75..a2c6250 100644
+--- a/accounts/users.py
++++ b/accounts/users.py
+@@ -14,8 +14,8 @@ class Users:
+         return user
+ 
+     def find(self, email):
+-        """The user with this address. Raises KeyError when there is none."""
+-        return self._by_email[email.lower()]
++        """The user with this address, or None."""
++        return self._by_email.get(email.lower())
+ 
+     def set_password(self, user, password):
+         user["password"] = self._hash(password, user["salt"])
+diff --git a/tests/test_password_reset.py b/tests/test_password_reset.py
+new file mode 100644
+index 0000000..4bbe223
+--- /dev/null
++++ b/tests/test_password_reset.py
+@@ -0,0 +1,37 @@
++import unittest
++
++from accounts.password_reset import PasswordReset
++from accounts.sign_in import sign_in
++from accounts.users import Users
++
++
++class Mailer:
++    def __init__(self):
++        self.sent = []
++
++    def send(self, email, text):
++        self.sent.append((email, text))
++
++
++class PasswordResetTest(unittest.TestCase):
++    def setUp(self):
++        self.users, self.mailer = Users(), Mailer()
++        self.users.add("ina@example.com", "old")
++        self.reset = PasswordReset(self.users, self.mailer)
++
++    def test_new_password(self):
++        self.reset.ask("ina@example.com")
++        token = self.mailer.sent[0][1].split("token=")[1]
++        self.assertTrue(self.reset.finish(token, "new"))
++        self.assertIsNotNone(sign_in(self.users, "ina@example.com", "new"))
++
++    def test_unknown_address(self):
++        self.reset.ask("nobody@example.com")
++        self.assertEqual(self.mailer.sent, [])
++
++    def test_wrong_token(self):
++        self.assertFalse(self.reset.finish("wrong", "new"))
++
++
++if __name__ == "__main__":
++    unittest.main()

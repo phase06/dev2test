@@ -1,0 +1,5 @@
+{
+  "prompt": "Please review change.diff before I merge it. The code as it is now, without the change, is in repo/. Save the problems that should block the merge in review.json, as a list of objects with file, line (the line number in the new version of the file) and reason. Only real problems please, no style remarks. Don't change the code.",
+  "tags": ["code", "hard"],
+  "template": "Rex"
+}

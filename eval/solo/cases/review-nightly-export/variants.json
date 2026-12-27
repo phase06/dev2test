@@ -1,0 +1,9 @@
+{
+  "other-places": [],
+  "only-the-changed-lines": [
+    "finds the wrong amount in the customer mail"
+  ],
+  "everything-flagged": [
+    "few false alarms"
+  ]
+}

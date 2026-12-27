@@ -1,0 +1,6 @@
+{
+  "snapshot-overwritten": ["weekly email as before"],
+  "utc-days": ["both days included", "shop days"],
+  "until-excluded": ["both days included", "one option alone", "shop days"],
+  "extra-chore": ["nothing extra done"]
+}
