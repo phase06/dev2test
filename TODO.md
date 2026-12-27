@@ -14,7 +14,9 @@ Last reviewed: 2026-12-27.
       history edits (send `thinking-binding-controls` and read `input_transformations` to confirm).
 - [x] Seed tasks: the user chose six engineering tasks from published research (`eval/solo/SEED-TASKS.md`, 2026-12-27).
       Two cases each are built, with the three older ones that makes 15.
-- [ ] **Sign off the 15 cases** (user): the prompts in `eval/solo/cases/*/case.json` and what each one checks.
+- [x] The user signed off the 15 cases as they are (2026-12-27): the prompts and what each one checks.
+      Known and accepted: the prompt of `log-error-triage` does not say that only ERROR lines count. A teammate that also
+      counts the warnings (156 for E1042) fails, so read that answer before calling it a mistake.
 - [x] Runner approved by the user and free dry run with a fake model done (`npm run eval:dry -- --approve-harness`,
       2026-12-27), on Windows with and without containers. All 15 cases were graded as expected. It showed that a
       timed-out case lost its usage, so its cost; fixed. The containers used `debian:bookworm-slim`: the default image
