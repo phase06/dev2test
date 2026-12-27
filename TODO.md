@@ -27,6 +27,10 @@ Last reviewed: 2026-12-27.
       running teammate can go over by one reply, at worst about $1.30 with Opus 5.6 (64,000 tokens).
 - [x] The user approved the changed runner and it passed the dry run (2026-12-27), with and without containers. The dry
       run now also tries `--cases` and `--cost-limit`.
+- [ ] **Repeat the pilot** (each paid run needs the user's yes). The first try on 2026-12-27 cost $0.23 and graded nothing:
+      started from PowerShell, `bash` was the one of WSL, which cannot open the check scripts. Start the runner with
+      `C:\Program Files\Git\usr\bin` first in PATH. The dry run passes that way, also with `node:22-bookworm`.
+- [ ] The runner should try one check script before it spends money, and keep an answer that it could not grade.
 - [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
 - [x] **Docker** works in a cloud session: start it with `(dockerd > /tmp/dockerd.log 2>&1 &)` before
