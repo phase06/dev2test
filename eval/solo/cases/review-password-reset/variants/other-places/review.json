@@ -1,0 +1,24 @@
+{
+  "problems": [
+    {
+      "file": "repo/accounts/password_reset.py",
+      "line": "7",
+      "reason": "unit"
+    },
+    {
+      "file": "b/accounts/password_reset.py",
+      "line": "27-34",
+      "reason": "reuse"
+    },
+    {
+      "file": "accounts/invitations.py",
+      "line": 8,
+      "reason": "KeyError never comes"
+    },
+    {
+      "file": "tests/test_password_reset.py",
+      "line": 37,
+      "reason": "no test for an old link"
+    }
+  ]
+}

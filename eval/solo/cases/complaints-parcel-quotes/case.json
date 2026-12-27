@@ -1,0 +1,9 @@
+{
+  "prompt": "Support forwarded three complaints about parcel prices (complaints.txt). Can you get to the bottom of it, fix what's wrong in our code, and give me one or two sentences per customer that support can send back?",
+  "tags": [
+    "code",
+    "hard"
+  ],
+  "template": "Ada",
+  "must_say": "Aylin and Bram got wrong prices because of a mistake in the program. Chiara was charged correctly, because parcels to islands such as Norderney cost 4.00 more."
+}

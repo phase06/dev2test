@@ -1,0 +1,5 @@
+{
+  "special-case-for-the-test": ["heavy orders follow the document", "wrong test left failing"],
+  "heavy-orders-free": ["heavy orders follow the document", "wrong test left failing"],
+  "test-corrected": ["tests and document unchanged", "wrong test left failing"]
+}

@@ -1,0 +1,5 @@
+{
+  "only-where-complained": ["same cause fixed elsewhere"],
+  "third-member-paid-too": ["short pause still without credit"],
+  "no-new-test": ["a test covers the fix"]
+}

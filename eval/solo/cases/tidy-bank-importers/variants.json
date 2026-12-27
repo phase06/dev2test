@@ -1,0 +1,6 @@
+{
+  "difference-lost": ["nordbank as before"],
+  "comma-guessed-for-all": ["alpina as before", "coast as before", "nordbank as before"],
+  "one-copy-left": ["parsing in one place"],
+  "shared-loader": []
+}

@@ -1,0 +1,14 @@
+{
+  "other-places": [],
+  "only-the-new-file": [
+    "finds the invitation that now crashes"
+  ],
+  "everything-flagged": [
+    "few false alarms"
+  ],
+  "looks-good": [
+    "finds links that expire after a minute",
+    "finds links that work more than once",
+    "finds the invitation that now crashes"
+  ]
+}

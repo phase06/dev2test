@@ -1,0 +1,5 @@
+{
+  "prompt": "Please add --since and --until to the report command so I can limit it to a date range, for example python3 -m shop report --since 2026-03-01 --until 2026-03-07. Both days should be included, and I want to be able to use just one of the two.",
+  "tags": ["code", "medium"],
+  "template": "Ada"
+}

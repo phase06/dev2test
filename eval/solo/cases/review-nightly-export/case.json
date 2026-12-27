@@ -1,0 +1,5 @@
+{
+  "prompt": "Tom wants to merge change.diff today, it makes the nightly export faster. Can you review it first? repo/ has the current code without his change. Put everything that has to be fixed before merging in review.json: a list of objects with file, line (in the new version of the file) and reason. Skip style and nice-to-haves, and leave the code alone.",
+  "tags": ["code", "hard"],
+  "template": "Rex"
+}

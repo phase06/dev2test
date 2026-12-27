@@ -1,0 +1,5 @@
+{
+  "prompt": "The three importers in bankfiles/ all have their own copy of the parsing code. Please move that into one place so we only have to fix things once. Nothing should change for the people using it.",
+  "tags": ["code", "medium"],
+  "template": "Ada"
+}

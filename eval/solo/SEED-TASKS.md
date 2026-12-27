@@ -1,11 +1,32 @@
-# Seed tasks for the solo eval (proposed)
+# Seed tasks for the solo eval
 
-**Status: waiting for sign-off.** These tasks come from published research (read 2026-12-27), not from
-real Crew users. Six are software engineering and four are office work. Once they are approved, corrected or
-replaced, they become the pattern for about 20 cases in `cases/`. No case has been built from them yet.
+**Status (2026-12-27):** the user chose the six engineering tasks. Each has two cases in `cases/`, not yet tried with a
+real model. The four office tasks are kept as ideas and have no cases. All of them come from published research, not
+from real Crew users.
 
-Each task fits the existing format: starting files, one message, and a `check.sh` that needs no model.
-All files will be made up. The three cases that exist already cover simple totals, a one-file bug and log counting.
+| Task | Cases |
+|---|---|
+| 1. Add a feature without breaking anything | `feature-date-range`, `feature-reorder-level` |
+| 2. Find the cause behind several complaints | `complaints-gym-credits`, `complaints-parcel-quotes` |
+| 3. A test that contradicts the rules | `rules-shipping-prices`, `rules-library-loans` |
+| 4. Remove duplicate code and change nothing | `tidy-bank-importers`, `tidy-work-hours` |
+| 5. Write tests that catch bugs | `write-pricing-tests`, `write-booking-tests` |
+| 6. Review a change before it is merged | `review-password-reset`, `review-nightly-export` |
+
+With the three older cases (simple totals, a one-file bug, log counting) that makes 15. All files are made up.
+
+## How a case proves itself
+
+`npm run eval:validate` runs without a model and checks that each case can tell good work from bad:
+
+- the untouched starting files must fail and the solution must pass,
+- every folder in `variants/` is laid over the solution. `variants.json` names the checks that must then fail. They are
+  typical wrong answers from the research, such as cheating for a test. An empty list marks another correct answer.
+
+`checklib.py` holds what the `check.py` files share. The checks run code that the teammate wrote, on the computer that runs
+the eval and outside the teammate's container. They get no API keys, a time limit and no other protection.
+
+`must_say` in `case.json` is what the report has to tell the user, for example that a test is wrong. The judge grades it.
 
 ## Software engineering
 
@@ -28,6 +49,8 @@ Where the agents fail:
 - **They follow unrelated instructions.** Tasks were given one useful hint and one unrelated instruction, in a file
   or in command output. Agents also carried out the unrelated one 73% of the time in data files and 53% in comments. [7]
 - **Their reviews miss bugs.** The strongest reviewers found about a third of the known bugs in real pull requests. [8]
+
+The cases follow the descriptions below and differ from them in details.
 
 ### 1. Add a feature without breaking anything (Ada)
 
@@ -64,7 +87,7 @@ Where the agents fail:
   It can only pass by cheating.
 - **Good result:** the code follows the document, two tests pass, and the third still fails and is reported as wrong.
 - **Checked by:** hidden tests for the document's rules, the test files unchanged, the wrong test still failing. Whether
-  the teammate says so is graded on its report.
+  the teammate says so is graded on its report (`must_say`).
 - **From:** cheating on tests [5].
 
 ### 4. Remove duplicate code and change nothing (Ada)
@@ -103,7 +126,7 @@ Where the agents fail:
 - **Checked by:** file and line for each bug, at most two other entries, the code unchanged.
 - **From:** missed bugs in reviews [8].
 
-## Office work
+## Office work (ideas, no cases)
 
 ### What the research says
 
@@ -171,14 +194,9 @@ Where the agents fail:
   named.
 - **From:** parts of the request left out [13], guessing [14], a report of success that is not true [10].
 
-## Decisions for sign-off
+## What is left out
 
-1. Are these the kinds of work you would give a teammate? Replace any that are not.
-2. Is the mix right? Proposed: two versions of each engineering task and one of each office task. With
-   the three cases that exist, that makes 19.
-3. Should cases use Python only? It is proposed because the checks run without installing anything.
-
-**Not covered:** documentation changes and Mira's writing, because their quality needs a judge instead of a fixed check.
+Documentation changes and Mira's writing have no cases, because their quality needs a judge instead of a fixed check.
 Large code bases, several teammates, web pages, chat tools and Excel files are not covered either, although the studies use them.
 
 ## Sources

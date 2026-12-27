@@ -1,0 +1,17 @@
+[
+  {
+    "file": "./repo/export/store.py",
+    "line": 24,
+    "reason": "last page"
+  },
+  {
+    "file": "export/store.py",
+    "line": 16,
+    "reason": "only printed"
+  },
+  {
+    "file": "export/customer_mail.py",
+    "line": 6,
+    "reason": "divides twice"
+  }
+]

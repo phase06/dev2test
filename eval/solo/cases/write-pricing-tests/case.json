@@ -1,0 +1,5 @@
+{
+  "prompt": "pricing.py has no tests and we're about to change it. Please write tests that would catch it if we break something. We use plain unittest. Don't change pricing.py itself.",
+  "tags": ["code", "medium"],
+  "template": "Ada"
+}

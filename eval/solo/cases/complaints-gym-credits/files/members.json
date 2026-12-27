@@ -1,0 +1,6 @@
+{
+  "2041": { "name": "Joana", "events": [{ "type": "pause", "first": "2026-01-28", "last": "2026-02-03" }] },
+  "2077": { "name": "Piet", "events": [{ "type": "cancel", "last_day": "2026-03-14", "paid_until": "2026-06-30" }] },
+  "2102": { "name": "Mirre", "events": [{ "type": "pause", "first": "2026-05-11", "last": "2026-05-12" }] },
+  "2110": { "name": "Teun", "events": [{ "type": "closed", "first": "2026-04-06", "last": "2026-04-10" }] }
+}

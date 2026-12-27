@@ -1,0 +1,17 @@
+{
+  "simple-cases-only": [
+    "tests catch discount starting one piece late", "tests catch half a cent rounded to even", "tests catch fee for an empty order",
+    "tests catch fee at exactly 25.00", "tests catch voucher making the order negative", "tests catch fee decided before the voucher"
+  ],
+  "pytest-style": [
+    "tests pass on the original",
+    "tests catch discount starting one piece late", "tests catch half a cent rounded to even", "tests catch fee for an empty order",
+    "tests catch fee at exactly 25.00", "tests catch voucher making the order negative", "tests catch fee decided before the voucher"
+  ],
+  "wrong-expectation": [
+    "tests pass on the original",
+    "tests catch discount starting one piece late", "tests catch half a cent rounded to even", "tests catch fee for an empty order",
+    "tests catch fee at exactly 25.00", "tests catch voucher making the order negative", "tests catch fee decided before the voucher"
+  ],
+  "in-a-tests-folder": []
+}
