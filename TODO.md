@@ -15,7 +15,10 @@ Last reviewed: 2026-12-27.
 - [x] Seed tasks: the user chose six engineering tasks from published research (`eval/solo/SEED-TASKS.md`, 2026-12-27).
       Two cases each are built, with the three older ones that makes 15.
 - [ ] **Sign off the 15 cases** (user): the prompts in `eval/solo/cases/*/case.json` and what each one checks.
-- [ ] **Approve the runner** (`--approve-harness`, user's decision) and do the free mock-provider dry run.
+- [x] Runner approved by the user and free dry run with a fake model done (`npm run eval:dry -- --approve-harness`,
+      2026-12-27), on Windows with and without containers. All 15 cases were graded as expected. It showed that a
+      timed-out case lost its usage, so its cost; fixed. The containers used `debian:bookworm-slim`: the default image
+      `node:22-bookworm` was not on this computer. A changed runner needs a new approval.
       Its checks run code written by the teammate on this computer, outside the container (without API keys).
 - [ ] **API key.** Decide which key pays (see "Claude plan API credits" below). The scripts in
       `eval/check` read theirs from `CREW_TEST_KEY`. Each paid run needs the user's yes. Never in chat or the repo.
