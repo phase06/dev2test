@@ -27,6 +27,8 @@ export interface ToolCtx {
   /** Whether the conversation holds content from outside. */
   outside: () => boolean;
   delegate: (teammate: string, message: string) => Promise<string>;
+  /** Open a thread for the user and this teammate. `opened` gets its id. */
+  startThread: (title: string, task: string, opened: (threadId: string) => void) => string;
   /** Run a subagent. `started` gets its thread id as soon as the thread exists. */
   subagent: (args: any, started: (threadId: string) => void) => Promise<string>;
 }
@@ -349,6 +351,16 @@ const saveRoutine: Tool = {
   },
 };
 
+const startThread: Tool = {
+  def: {
+    name: 'start_thread',
+    description:
+      'Open a new thread between you and the user, apart from this conversation. Use it only when the user asks for a new or separate thread. With a task, you start on it there at once, while this conversation goes on; the result appears there, not here. That thread cannot see this conversation, so put everything it needs in the task. It shares your workspace.',
+    parameters: obj({ title: str('Topic of the thread, in a few words.'), task: str('Complete instructions for the work to do there. Leave out to only open the thread, for the user to write in.') }, ['title']),
+  },
+  run: async (a, ctx, opened) => ctx.startThread(String(a.title ?? '').trim(), String(a.task ?? '').trim(), opened),
+};
+
 const webFetch: Tool = {
   beside: 'read',
   untrusted: true,
@@ -565,6 +577,7 @@ export function toolsFor(bot: Bot, depth: number): Tool[] {
   add('files', () => fileTools);
   add('web', () => [webFetch]);
   add('browser', () => [browser]);
+  if (depth === 0) t.push(startThread);
   // Only top-level runs may delegate, which rules out delegation cycles.
   if (depth === 0 && db.bots.length > 1) add('team', () => [askTeammate]);
   add('mcp', () => mcpTools(bot));

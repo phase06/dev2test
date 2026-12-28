@@ -201,13 +201,15 @@ try {
   await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await page.getByRole('heading', { name: 'Ada', exact: true }).waitFor();
   if (await page.locator('.messages').getByText('Plan the offsite').count()) errors.push('the direct message shows what was said in a thread');
+  await page.getByRole('button', { name: /^Rex Reviewer/ }).click();
+  await page.getByRole('heading', { name: 'Rex', exact: true }).waitFor();
   await send('do ' + JSON.stringify([[['start_thread', { title: 'Draft the budget', task: 'do ["Budget drafted."]' }]], 'It is in its own thread.']));
   await page.getByText('It is in its own thread.', { exact: true }).waitFor();
   await page.locator('.tool').last().getByRole('button', { name: 'Open' }).click();
   await page.getByRole('heading', { name: 'Draft the budget' }).waitFor();
   await page.locator('.msg.bot').getByText('Budget drafted.', { exact: true }).waitFor();
-  await send('hello again');
-  await page.getByText(/^Hello from Ada/).last().waitFor();
+  await send('do ["Added travel costs."]');
+  await page.getByText('Added travel costs.', { exact: true }).waitFor();
   await shot('teammate-threads');
 
   // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.

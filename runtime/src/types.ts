@@ -122,7 +122,8 @@ export interface Bot {
 export interface Thread {
   id: string;
   title: string;
-  kind: 'dm' | 'group' | 'routine' | 'internal';
+  /** 'dm' is the one main conversation with a teammate; 'chat' is a further one, on its own topic. */
+  kind: 'dm' | 'chat' | 'group' | 'routine' | 'internal';
   members: string[];
   /** Set on a subagent's thread (kind 'internal', one member): the conversation that started it. */
   parentId?: string;
