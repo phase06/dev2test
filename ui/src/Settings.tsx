@@ -12,7 +12,7 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
   const [models, setModels] = useState(p.models.join(', '));
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState('');
-  const modelList = models.split(',').map((s) => s.trim()).filter(Boolean);
+  const modelList = models.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
   const [builtin, setBuiltin] = useState<Record<string, Price>>({});
   useEffect(() => {
     rt.client.get<Record<string, Price>>('/api/prices').then(setBuiltin, () => {});
@@ -89,7 +89,7 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
       <Field label="Key header" hint="Leave blank for the standard header. Azure-style gateways (“missing subscription key” errors) usually want api-key; the key is then sent as-is.">
         <input value={p.keyHeader || ''} onChange={(e) => setP({ ...p, keyHeader: e.target.value })} placeholder={p.kind === 'openai' ? 'Authorization: Bearer …' : 'x-api-key'} />
       </Field>
-      <Field label="Models" hint="Comma-separated model ids offered when configuring a teammate.">
+      <Field label="Models" hint="Model ids offered when configuring a teammate, separated by commas or new lines.">
         <textarea rows={2} value={models} onChange={(e) => setModels(e.target.value)} placeholder="model-id-1, model-id-2" />
       </Field>
       {modelList.length > 0 && (
