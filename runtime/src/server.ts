@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { version } from '../../package.json';
 import type { Bot, Provider, Routine, RuntimeInfo, Thread } from './types';
 import { HOME, db, emit, flush, messages, newId, newToken, publicSource, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
@@ -24,7 +25,6 @@ import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
 import { endSignIn, leave, startSignIn, syncServers } from './servers';
 
-export const VERSION = '0.1.0';
 const UI_DIR = process.env.CREW_UI || path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui');
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
@@ -100,7 +100,7 @@ on('POST', '/api/token/rotate', () => rotateCredentials());
 
 on('GET', '/api/info', async (): Promise<RuntimeInfo> => (await detectEngine(), {
   name: db.config.name,
-  version: VERSION,
+  version,
   platform: `${os.platform()} ${os.arch()}`,
   hostname: os.hostname(),
   home: HOME,

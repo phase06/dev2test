@@ -4,6 +4,7 @@
 // server or a sign-in site sends is untrusted: it may only name https addresses, and private ones only when the server
 // is at one itself. Nothing it says is quoted in an error but a short code.
 import crypto from 'node:crypto';
+import { version } from '../../package.json';
 import type { SignIn } from './types';
 import { db, emit, flush, save } from './store';
 import { checkDestination, dispatcherFor } from './reach';
@@ -139,7 +140,7 @@ function covers(resource: string, server: string) {
 
 /** What the server says about signing in to it. */
 async function resourceOf(server: SignInServer) {
-  const hello = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'crew', version: '0.1.0' } } };
+  const hello = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'crew', version } } };
   const { status, challenge } = await ask(server.url, server, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify(hello) });
   const { origin, pathname } = new URL(server.url);
   const known = `${origin}/.well-known/oauth-protected-resource`;
