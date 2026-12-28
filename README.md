@@ -144,9 +144,10 @@ npm run desktop      # or the Electron app (npm i -D electron first)
 ## Install the desktop app
 
 Installers are built by GitHub Actions (`.github/workflows/installers.yml`) on each OS, and every
-packaged app is launched and checked before upload. Get them from the repo's **Actions** tab → the
-latest **installers** run → **Artifacts** (sign in to GitHub; kept 14 days). To build one yourself:
-`npm ci && npm run build && npx electron-builder --mac|--win|--linux`.
+packaged app is launched and checked before upload. Get them from the repo's
+[Releases](https://github.com/phase06/dev2test/releases) page. Before the first release, or for a build
+without a version tag, use the **Actions** tab → the latest **installers** run → **Artifacts** (sign in to
+GitHub; kept 14 days). To build one yourself: `npm ci && npm run dist`.
 
 The builds are **not code-signed** yet, so each OS warns the first time:
 
@@ -162,6 +163,36 @@ teammates.
 
 Only one runtime can use a data folder (`$CREW_HOME`) at a time. A second one waits 10 seconds for the first to end, then
 says so and does not start. `--token` works while a runtime runs.
+
+### Updates
+
+The app looks for a new version on the Releases page when it starts and every 4 hours. Settings → Updates and the
+tray menu can check at any time.
+
+| OS | What happens |
+|---|---|
+| Windows | Downloads the new version by itself. **Restart to update** in the sidebar installs it at once, or quitting installs it. If you installed Crew for all users, Windows asks for an administrator. |
+| Linux | The same. The new AppImage replaces the old one in its folder, which Crew must be able to write to. If the file name has the version in it, the new file has the new name, so rename it to `Crew.AppImage` before you make a shortcut. |
+| macOS | Says that there is a new version and opens the download page. macOS lets only code-signed apps replace themselves. |
+
+Work in progress goes on after the restart, as described under **Restarts** in the table at the top. Runtimes on
+VMs are not updated by this: copy a new `dist/` there.
+
+The app trusts an update because it comes over HTTPS from this GitHub repo and matches a checksum in the same
+release. Updates are not code-signed. Whoever can publish a release here can run code on every computer with
+the app.
+
+To release a version, set it on a branch and merge that. Then tag `main`:
+
+```bash
+npm version patch --no-git-tag-version    # or minor, major; commit, open a pull request, merge
+git checkout main && git pull
+git tag v<version> && git push origin v<version>    # starts the build, which publishes the release
+```
+
+The tag must be `v` and the version in `package.json`. The release is published only when the app starts on all
+three systems and an older version has updated itself to the new one on Linux and Windows. A tag with a hyphen,
+such as `v1.2.0-beta.1`, is built but not released.
 
 ## Put a runtime on a VM
 
@@ -218,6 +249,7 @@ everyone; it cannot revoke one device and keep another.
 npm test                 # runtime end-to-end against a scripted provider (container tests run when Docker is available)
 npm run test:ui          # drives the real UI in Chromium across two runtimes (needs playwright)
 npm run test:desktop     # launches the Electron shell
+npm run test:update      # after npm run dist: an older version updates itself to the one in release/ (Linux; Windows only in CI)
 node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1 for clicking around
 ```
 
@@ -260,5 +292,5 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   rewrites the cache once. Whether a provider caches at all is up to the provider.
 - **Not built:** Slack/Teams presence, joining meetings, learning a routine by watching your screen,
   OAuth-style app connectors (MCP only), mobile app.
-- **Untested:** installers (`npm run dist`), the default container image and non-root container mode
+- **Untested:** installing the app by hand from each installer, the default container image and non-root container mode
   (tests use `debian:bookworm-slim` as root), Podman, the Dockerfile and systemd unit.
