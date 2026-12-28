@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { usd, type Routine, type Runtime } from './api';
-import { Avatar, Field, Icon, Modal, timeAgo } from './ui';
+import { ask, Avatar, Field, Icon, Modal, timeAgo } from './ui';
 
 const SCHEDULES: [string, string][] = [
   ['', 'Manual only'],
@@ -94,7 +94,7 @@ export function Routines({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id:
               {r.threadId && <button className="btn sm" onClick={() => onOpenThread(r.threadId!)}>Runs</button>}
               <button className="btn sm" onClick={() => run(r)}><Icon name="play" size={11} /> Run now</button>
               <button className="btn sm" onClick={() => setEditing(r)}>Edit</button>
-              <button className="icon-btn" onClick={() => confirm(`Delete routine “${r.name}”?`) && rt.client.del(`/api/routines/${r.id}`)} aria-label={`Delete ${r.name}`}><Icon name="trash" size={14} /></button>
+              <button className="icon-btn" onClick={async () => (await ask(`Delete routine “${r.name}”?`, 'Delete')) && rt.client.del(`/api/routines/${r.id}`)} aria-label={`Delete ${r.name}`}><Icon name="trash" size={14} /></button>
             </li>
           );
         })}

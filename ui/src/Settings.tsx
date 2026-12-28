@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Client, PRESETS, usd, type Conn, type McpServerCfg, type Price, type Provider, type Runtime } from './api';
 import { alertState, setAlerts } from './alerts';
-import { Field, Icon, Modal } from './ui';
+import { ask, Field, Icon, Modal } from './ui';
 import { Plugins } from './Plugins';
 import { MODES, THEMES, useTheme } from './theme';
 import { UpdateSettings } from './updates';
@@ -261,15 +261,15 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
   if (!rt.config) return <div className="page"><p className="note error">{rt.error || 'Loading…'}</p></div>;
 
   const removeProvider = async (p: Provider) => {
-    if (!confirm(`Remove provider ${p.name}?`)) return;
+    if (!(await ask(`Remove provider ${p.name}?`, 'Remove'))) return;
     await rt.client.put('/api/config', { providers: rt.config!.providers.filter((x) => x.id !== p.id) });
     await rt.reload();
   };
   const keepValid = keep === '' || (Number.isInteger(Number(keep)) && Number(keep) >= 0);
-  const saveKeep = () => {
+  const saveKeep = async () => {
     const n = Number(keep);
     const shrinks = n > 0 && (!rt.config!.historyMonths || rt.config!.historyMonths > n);
-    if (shrinks && !confirm(`Delete run history older than ${n} month${n > 1 ? 's' : ''} now? This can't be undone.`)) return;
+    if (shrinks && !(await ask(`Delete run history older than ${n} month${n > 1 ? 's' : ''} now?`, 'Delete', "This can't be undone."))) return;
     rt.client.put('/api/config', { historyMonths: n }).then(() => (setKeepNote('Saved.'), rt.reload()), (e) => setKeepNote(e.message));
   };
   const saveMcp = async () => {
@@ -314,7 +314,7 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
           {remotes.map((c) => (
             <li key={c.id}>
               <div><strong>{c.name}</strong><small>{c.url}</small></div>
-              <button className="icon-btn" onClick={() => confirm(`Disconnect ${c.name}? Its teammates keep running there.`) && saveRemotes(remotes.filter((x) => x.id !== c.id))} aria-label={`Disconnect ${c.name}`}><Icon name="trash" size={14} /></button>
+              <button className="icon-btn" onClick={async () => (await ask(`Disconnect ${c.name}?`, 'Disconnect', 'Its teammates keep running there.')) && saveRemotes(remotes.filter((x) => x.id !== c.id))} aria-label={`Disconnect ${c.name}`}><Icon name="trash" size={14} /></button>
             </li>
           ))}
         </ul>

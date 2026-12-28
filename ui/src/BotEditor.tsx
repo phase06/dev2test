@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Client, TEMPLATES, usd, type Bot, type Conn, type PluginInfo, type Runtime, type UiConfig } from './api';
 import { newAvatarSeed } from './robot';
-import { Avatar, Field, Icon } from './ui';
+import { ask, Avatar, Field, Icon } from './ui';
 
 const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6'];
 const TOOL_INFO: [keyof Bot['tools'], string, string][] = [
@@ -68,7 +68,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
     }
   };
   const remove = async () => {
-    if (!existing || !confirm(`Remove ${existing.name}? Its chats and routines are deleted; its workspace files stay on disk.`)) return;
+    if (!existing || !(await ask(`Remove ${existing.name}?`, 'Remove', 'Its chats and routines are deleted; its workspace files stay on disk.'))) return;
     await rt.client.del(`/api/bots/${existing.id}`);
     onDone();
   };
