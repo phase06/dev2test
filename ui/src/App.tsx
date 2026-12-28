@@ -7,6 +7,7 @@ import { RotateTokenModal, Settings } from './Settings';
 import { Routines } from './Routines';
 import { History } from './History';
 import { Avatar, Field, Icon, Modal } from './ui';
+import { UpdateButton } from './updates';
 
 type View = { type: 'home' } | { type: 'thread'; id: string } | { type: 'bot'; id: string | null } | { type: 'routines' } | { type: 'history' } | { type: 'settings' };
 
@@ -162,6 +163,7 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
         </div>
 
         <nav className="side-nav">
+          <UpdateButton />
           <button className={view.type === 'home' ? 'on' : ''} onClick={() => setView({ type: 'home' })}><Icon name="users" /> Team{waiting > 0 && <b>{waiting}</b>}</button>
           <button className={view.type === 'routines' ? 'on' : ''} onClick={() => setView({ type: 'routines' })}><Icon name="clock" /> Routines</button>
           <button className={view.type === 'history' ? 'on' : ''} onClick={() => setView({ type: 'history' })}><Icon name="list" /> History</button>

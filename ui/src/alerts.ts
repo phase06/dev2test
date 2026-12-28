@@ -1,10 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { Client, type Conn, type Runtime, type WaitingCall } from './api';
+import type { Updates } from './updates';
 
 declare global {
   interface Window {
-    /** The desktop app's window (desktop/preload.cjs). A page cannot bring a hidden window back by itself. */
-    crew?: { show: () => void };
+    /** The desktop app (desktop/preload.cjs). A page cannot bring a hidden window back, or update the app, by itself. */
+    crew?: { show: () => void; updates: Updates };
   }
 }
 

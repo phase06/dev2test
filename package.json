@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Desktop agent app: AI teammates that run locally or on a remote VM, with any model provider.",
+  "repository": "https://github.com/phase06/dev2test",
   "type": "module",
   "main": "desktop/main.cjs",
   "bin": {
@@ -15,15 +16,19 @@
     "typecheck": "tsc --noEmit -p .",
     "start": "node dist/crew-runtime.mjs",
     "desktop": "electron .",
-    "test": "node --test test/runtime.test.mjs test/hardening.test.mjs test/resume.test.mjs test/plugins.test.mjs test/review.test.mjs test/schedule.test.mjs test/eval-budget.test.mjs test/eval-report.test.mjs",
+    "test": "node --test test/runtime.test.mjs test/hardening.test.mjs test/resume.test.mjs test/plugins.test.mjs test/review.test.mjs test/schedule.test.mjs test/eval-budget.test.mjs test/eval-report.test.mjs test/updater.test.mjs",
     "test:ui": "node test/ui-smoke.mjs",
     "test:desktop": "node test/desktop-smoke.cjs",
-    "dist": "npm run build && npx electron-builder",
+    "dist": "npm run build && npx electron-builder --publish never",
     "eval:validate": "node eval/solo/validate-cases.mjs",
     "eval:dry": "npm run build && node eval/solo/dry-run.mjs",
     "eval:judge": "npm run build && node eval/solo/judge-check.mjs",
     "eval:solo": "npm run build && node eval/solo/run-eval.mjs",
-    "test:package": "node test/package-smoke.mjs"
+    "test:package": "node test/package-smoke.mjs",
+    "test:update": "node test/update-smoke.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.10.0",
@@ -48,6 +53,9 @@
   "build": {
     "appId": "dev.crew.app",
     "productName": "Crew",
+    "publish": {
+      "provider": "github"
+    },
     "files": [
       "desktop/*.cjs",
       "dist/**",

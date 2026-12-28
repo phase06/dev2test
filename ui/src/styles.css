@@ -82,9 +82,10 @@ main { min-width: 0; display: flex; flex-direction: column; height: 100vh; overf
 .icon-btn { width: 26px; height: 26px; border-radius: calc(6px * var(--round)); display: grid; place-items: center; color: var(--muted); flex: none; }
 .icon-btn:hover:not(:disabled) { background: var(--line-strong); color: var(--text); }
 .icon-btn.hover { opacity: 0; } .row:hover .icon-btn.hover, .icon-btn.hover:focus-visible { opacity: 1; }
-.side-nav { border-top: 1px solid var(--line); padding: 8px; display: flex; gap: 4px; }
+.side-nav { border-top: 1px solid var(--line); padding: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
 .side-nav button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-radius: calc(8px * var(--round)); font-size: 11px; color: var(--muted); position: relative; }
 .side-nav button:hover, .side-nav button.on { background: var(--line); color: var(--text); }
+.side-nav .update { flex: 1 0 100%; flex-direction: row; justify-content: center; gap: 6px; background: var(--accent-soft); color: var(--accent); }
 .side-nav b { position: absolute; top: 2px; right: 22px; background: var(--warn); color: #fff; border-radius: calc(9px * var(--round)); font-size: 10px; padding: 0 5px; }
 
 .avatar { position: relative; flex: none; border-radius: calc(30% * var(--round)); color: #fff; display: inline-grid; place-items: center; font-weight: 600; }
