@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { db, HOME, save } from './store';
-import { createServer, VERSION } from './server';
+import { version } from '../../package.json';
+import { createServer } from './server';
 import { resumeWork, startScheduler, suspendWork } from './agent';
 import { stopMcp, syncMcp } from './mcp';
 import { stopServers } from './servers';
@@ -18,7 +19,7 @@ const arg = (name: string) => {
 };
 
 if (argv.includes('--help')) {
-  console.log(`crew-runtime ${VERSION}
+  console.log(`crew-runtime ${version}
 
   --host <addr>          Interface to bind (default 127.0.0.1)
   --port <n>             Port (default 4780; next free port is used if taken and --port is not given)
@@ -83,7 +84,7 @@ server.on('listening', () => {
   port = (server.address() as { port: number }).port;
   const shown = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   const scheme = tls ? 'https' : 'http';
-  console.log(`Crew runtime "${db.config.name}" (${VERSION}) — data in ${HOME}`);
+  console.log(`Crew runtime "${db.config.name}" (${version}) — data in ${HOME}`);
   console.log(`Listening on ${scheme}://${host}:${port}`);
   // The token is in the #fragment, which browsers never send to the server or put in logs.
   console.log(`Open:  ${scheme}://${shown}:${port}/#token=${db.config.token}`);

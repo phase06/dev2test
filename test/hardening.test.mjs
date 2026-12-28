@@ -154,7 +154,7 @@ test('built-in HTTPS', async () => {
     }).on('error', reject);
   });
   assert.equal(res.status, 200);
-  assert.equal(JSON.parse(res.body).version, '0.1.0');
+  assert.equal(JSON.parse(res.body).version, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version);
   await stop(tls);
 });
 

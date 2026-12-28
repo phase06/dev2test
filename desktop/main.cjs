@@ -5,9 +5,21 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { fork } = require('node:child_process');
 const path = require('node:path');
+const { autoUpdater } = require('electron-updater');
+const { createUpdater } = require('./updater.cjs');
 
+const RELEASES = `${require('../package.json').repository}/releases/latest`;
 const RUNTIME = path.join(__dirname, '..', 'dist', 'crew-runtime.mjs').replace('app.asar', 'app.asar.unpacked');
 let runtime, win, tray, home, quitting = false;
+
+const updater = createUpdater({
+  autoUpdater,
+  manual: process.platform === 'darwin', // macOS replaces only apps signed with a Developer ID certificate
+  onChange: (state) => {
+    win?.webContents.send('updates:state', state);
+    setTrayMenu();
+  },
+});
 
 /**
  * A key for encrypting provider API keys in the runtime's config.json, itself kept encrypted by the
@@ -99,12 +111,58 @@ function showWindow() {
   win.on('closed', () => (win = null));
 }
 
+const runtimeRuns = () => !!runtime && runtime.exitCode === null && runtime.signalCode === null;
+
+/** It ends what it started and saves, then exits. On Windows kill() would leave it no time for that. */
+function stopRuntime() {
+  if (!runtimeRuns()) return Promise.resolve();
+  if (runtime.connected) runtime.disconnect();
+  setTimeout(() => runtime.kill('SIGKILL'), 30000); // stuck: stopping containers takes at most 25 s
+  return new Promise((resolve) => runtime.once('exit', resolve));
+}
+
+function applyUpdate() {
+  if (updater.state.kind === 'available') shell.openExternal(RELEASES);
+  if (updater.state.kind === 'ready' && !quitting) void restartToUpdate();
+}
+
+async function restartToUpdate() {
+  quitting = true;
+  win?.hide();
+  // The Windows installer ends every Crew.exe after about 2.6 s. The runtime is one and may need longer to save.
+  await stopRuntime();
+  autoUpdater.once('error', (e) => {
+    autoUpdater.autoInstallOnAppQuit = false;
+    dialog.showErrorBox('Crew could not install the update', `${e.message}\n\nCrew starts again as it was. You can download the new version from ${RELEASES}`);
+    app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : {});
+    app.quit();
+  });
+  app.releaseSingleInstanceLock(); // the new version may start before this one is gone
+  autoUpdater.quitAndInstall(true, true);
+}
+
+function setTrayMenu() {
+  if (!tray) return;
+  const { kind, version } = updater.state;
+  const update = { ready: `Restart to update to ${version}`, available: `Download Crew ${version}` }[kind];
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Crew', click: showWindow },
+    { label: 'Open in browser', click: () => shell.openExternal(`http://127.0.0.1:${home.port}/#token=${home.token}`) },
+    { type: 'separator' },
+    update ? { label: update, click: applyUpdate } : { label: 'Check for updates', visible: kind !== 'off', click: updater.check },
+    { label: 'Quit (stops local teammates)', click: () => app.quit() },
+  ]));
+}
+
 // Windows shows notifications only for an app it knows by this id. The installer's shortcut carries the first one.
 app.setAppUserModelId(app.isPackaged ? 'dev.crew.app' : process.execPath);
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   ipcMain.on('show', showWindow); // a click on a notification, which may come while the window is hidden
+  ipcMain.handle('updates:get', () => updater.state);
+  ipcMain.on('updates:check', () => updater.check());
+  ipcMain.on('updates:apply', applyUpdate);
   app.on('second-instance', showWindow);
   app.whenReady().then(async () => {
     try {
@@ -118,20 +176,22 @@ else {
     );
     tray = new Tray(icon);
     tray.setToolTip('Crew — teammates are running');
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: 'Open Crew', click: showWindow },
-      { label: 'Open in browser', click: () => shell.openExternal(`http://127.0.0.1:${home.port}/#token=${home.token}`) },
-      { type: 'separator' },
-      { label: 'Quit (stops local teammates)', click: () => app.quit() },
-    ]));
+    setTrayMenu();
     tray.on('click', showWindow);
     showWindow();
+    updater.check();
+    setInterval(updater.check, 4 * 3600e3);
   });
   app.on('activate', () => home && showWindow());
   app.on('window-all-closed', () => {}); // stay alive in the tray
-  app.on('before-quit', () => {
+  app.on('before-quit', (e) => {
     quitting = true;
-    // It ends what it started and saves, then exits. On Windows kill() would leave it no time for that.
-    if (runtime?.connected) runtime.disconnect();
+    const stopped = stopRuntime();
+    // The updater installs a downloaded version as the app quits, so the runtime has to be done by then. Only then
+    // wait for it: on macOS a quit that is put off cancels logging out.
+    if (updater.state.kind !== 'ready' || !runtimeRuns()) return;
+    e.preventDefault();
+    win?.hide();
+    void stopped.then(() => app.quit());
   });
 }

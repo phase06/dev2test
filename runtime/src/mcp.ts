@@ -2,6 +2,7 @@
 // URL (Streamable HTTP). What a server sends is checked and bounded here.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { version } from '../../package.json';
 import type { Bot, McpServerCfg } from './types';
 import { childEnv } from './store';
 import { endTree, type Proc } from './launch';
@@ -134,7 +135,7 @@ export class McpClient {
   /** Begin a session. Calls that find it lost at the same time share the new one. */
   private greet(timeout?: number) {
     return (this.greeting ??= (async () => {
-      await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'crew', version: '0.1.0' } }, { timeout });
+      await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'crew', version } }, { timeout });
       await this.tell({ method: 'notifications/initialized' });
     })().finally(() => (this.greeting = undefined)));
   }

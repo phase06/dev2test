@@ -4,6 +4,7 @@ import { alertState, setAlerts } from './alerts';
 import { Field, Icon, Modal } from './ui';
 import { Plugins } from './Plugins';
 import { MODES, THEMES, useTheme } from './theme';
+import { UpdateSettings } from './updates';
 
 function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provider | null; onClose: () => void }) {
   const [p, setP] = useState<Provider>(initial ?? { id: '', name: 'xAI', kind: PRESETS[0].kind, baseUrl: PRESETS[0].baseUrl, apiKey: '', models: [] });
@@ -287,6 +288,7 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
       <header className="page-head"><div><h1>Settings</h1><span>For the runtime “{rt.info?.name}” · {rt.info?.platform} · v{rt.info?.version}</span></div></header>
 
       <Appearance />
+      <UpdateSettings />
       <Notifications />
 
       <section>

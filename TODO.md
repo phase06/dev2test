@@ -288,6 +288,13 @@ Left as they are (2026-12-25), with the reason:
 - [x] Installers: `installers.yml` built and launched the Linux, Windows and macOS apps (run of
       2026-12-02, commit 3eefef1); the Linux unpacked build of the later theme/avatar work passed
       `test/package-smoke.mjs` locally. Still unchecked: installing the AppImage/NSIS/DMG by hand.
+- [x] Updates from GitHub Releases (`test/update-smoke.mjs`): an older version downloads the new installer from a
+      stand-in for GitHub, installs it on restart and on quit, and keeps its data. `installers.yml` runs it on
+      Linux and Windows.
+- [ ] The first real release: push a tag, then a second one, and see an installed copy update itself from GitHub.
+- [ ] Updating Crew on Windows when it is installed for all users.
+- [ ] macOS: sign the app with a Developer ID certificate and build a zip next to the DMG. Until then macOS does not
+      let the app replace itself, and Crew only opens the download page.
 - [x] Browser tool with real Playwright: the runtime tests drive it, in CI since PR #9.
 - [ ] Default container image `node:22-bookworm`: exercised by the container review's probes
       (2026-12-03), but the container tests use `debian:bookworm-slim` as root.
