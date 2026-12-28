@@ -260,7 +260,8 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread }: { rt:
   const subs = rt.threads.filter((t) => t.parentId === thread.id && t.background);
   const stop = <button className="btn sm" onClick={() => rt.client.post(`/api/threads/${thread.id}/stop`)}><Icon name="stop" size={12} /> {subs.length + Number(busy) > 1 ? 'Stop all' : 'Stop'}</button>;
 
-  useEffect(() => {
+  // Before the browser paints: otherwise the last conversation's messages show under this one's title for a moment.
+  useLayoutEffect(() => {
     setMsgs(null);
     setErr('');
     stick.current = true;

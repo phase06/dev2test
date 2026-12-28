@@ -198,9 +198,17 @@ try {
   await send('Plan the offsite');
   await page.getByRole('heading', { name: 'Plan the offsite' }).waitFor();
   await page.getByRole('button', { name: /^Plan the offsite Ada/ }).waitFor();
+  // Looks at every change of the page, because the wrong messages may show only for a moment.
+  await page.evaluate(() => {
+    window.__watch = new MutationObserver(() => {
+      if (document.querySelector('.chat-title h1')?.textContent === 'Ada' && document.querySelector('.messages')?.textContent.includes('Plan the offsite')) window.__mixed = true;
+    });
+    window.__watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
   await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await page.getByRole('heading', { name: 'Ada', exact: true }).waitFor();
-  if (await page.locator('.messages').getByText('Plan the offsite').count()) errors.push('the direct message shows what was said in a thread');
+  await page.locator('.messages').getByText(/hello-from-Ada/).first().waitFor();
+  if (await page.evaluate(() => (window.__watch.disconnect(), window.__mixed))) errors.push('the direct message shows what was said in a thread');
   await page.getByRole('button', { name: /^Rex Reviewer/ }).click();
   await page.getByRole('heading', { name: 'Rex', exact: true }).waitFor();
   await send('do ' + JSON.stringify([[['start_thread', { title: 'Draft the budget', task: 'do ["Budget drafted."]' }]], 'It is in its own thread.']));
