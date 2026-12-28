@@ -50,6 +50,8 @@ async function addProvider() {
   await dlg.getByLabel('API key').fill('sk-test');
   await page.getByRole('button', { name: 'Fetch models' }).click();
   await page.getByText('Found 2 models.').waitFor();
+  await dlg.locator('textarea').fill('mock-large\nmock-small');
+  await dlg.getByLabel('mock-small input price', { exact: true }).waitFor({ timeout: 5000 });
   await page.getByRole('button', { name: 'Test', exact: true }).click();
   await page.getByText(/mock-large replied/).waitFor();
 }
@@ -59,6 +61,11 @@ async function addBot(role, policy) {
   if (policy) await page.getByText(policy, { exact: true }).click();
   await page.getByText('Host', { exact: true }).click(); // keep the smoke test independent of Docker
   if (role === 'Reviewer') {
+    const model = page.locator('.field', { has: page.getByText('Model', { exact: true }) });
+    await model.locator('select').selectOption('Other…', { timeout: 5000 });
+    await model.locator('input').pressSequentially('mock-large-2');
+    if ((await model.locator('input').inputValue()) !== 'mock-large-2') errors.push('typing a model id stopped at a listed one');
+    await model.locator('select').selectOption('mock-small');
     await shot('teammate-profile');
     await page.getByRole('heading', { name: 'Autonomy' }).scrollIntoViewIfNeeded();
     await shot('teammate-autonomy');
@@ -105,6 +112,8 @@ try {
   await page.getByText(/hello-from-Ada/).first().waitFor();
 
   await addBot('Reviewer', 'Autonomous');
+  const rex = (await (await fetch(`${local.url}/api/bots`, { headers: { authorization: `Bearer ${local.token}` } })).json()).find((b) => b.name === 'Rex');
+  if (rex.model !== 'mock-small') errors.push(`Rex was saved with ${rex.model}, not the model picked for it`);
   // Delegation from a DM.
   await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('delegate this to Rex');
