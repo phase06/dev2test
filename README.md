@@ -145,9 +145,9 @@ npm run desktop      # or the Electron app (npm i -D electron first)
 
 Installers are built by GitHub Actions (`.github/workflows/installers.yml`) on each OS, and every
 packaged app is launched and checked before upload. Get them from the repo's
-[Releases](https://github.com/phase06/dev2test/releases) page. Before the first release, or for a build
-without a version tag, use the **Actions** tab → the latest **installers** run → **Artifacts** (sign in to
-GitHub; kept 14 days). To build one yourself: `npm ci && npm run dist`.
+[Releases](https://github.com/phase06/dev2test/releases) page. For macOS, which is not in the releases, or for a
+build without a version tag, use the **Actions** tab → the latest **installers** run without a tag → **Artifacts**
+(sign in to GitHub; kept 14 days). **Run workflow** there starts a new one. To build one yourself: `npm ci && npm run dist`.
 
 The builds are **not code-signed** yet, so each OS warns the first time:
 
@@ -173,7 +173,7 @@ tray menu can check at any time.
 |---|---|
 | Windows | Downloads the new version by itself. **Restart to update** in the sidebar installs it at once, or quitting installs it. If you installed Crew for all users, Windows asks for an administrator. |
 | Linux | The same. The new AppImage replaces the old one in its folder, which Crew must be able to write to. If the file name has the version in it, the new file has the new name, so rename it to `Crew.AppImage` before you make a shortcut. |
-| macOS | Says that there is a new version and opens the download page. macOS lets only code-signed apps replace themselves. |
+| macOS | No updates while the releases have no macOS version. Settings → Updates says that it could not get one. Install a new build by hand. |
 
 Work in progress goes on after the restart, as described under **Restarts** in the table at the top. Runtimes on
 VMs are not updated by this: copy a new `dist/` there.
@@ -190,8 +190,8 @@ git checkout main && git pull
 git tag v<version> && git push origin v<version>    # starts the build, which publishes the release
 ```
 
-The tag must be `v` and the version in `package.json`. The release is published only when the app starts on all
-three systems and an older version has updated itself to the new one on Linux and Windows. A tag with a hyphen,
+The tag must be `v` and the version in `package.json`. The release is published only when, on Linux and
+Windows, the app starts and an older version has updated itself to the new one. A tag with a hyphen,
 such as `v1.2.0-beta.1`, is built but not released.
 
 ## Put a runtime on a VM

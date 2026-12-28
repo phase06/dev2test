@@ -1,6 +1,7 @@
 # Builds the desktop installers on each OS, launches every packaged app to check it really works,
 # and uploads the installers as workflow artifacts (Actions tab -> the run -> Artifacts).
-# A tag v<version> also publishes them as a GitHub release. Installed copies update themselves from there.
+# A tag v<version> also publishes the Linux and Windows ones as a GitHub release. Installed copies update themselves
+# from there. macOS is built only without a tag, so that a release does not wait for a macOS machine.
 # Builds are unsigned: Windows shows a SmartScreen warning and macOS asks you to allow the app.
 name: installers
 
@@ -27,12 +28,8 @@ jobs:
             target: --win nsis dir
             app: release/win-unpacked/Crew.exe
             files: release/*.exe
-          - os: macos-latest # Apple silicon; also builds an Intel DMG
-            target: --mac dmg dir --arm64 --x64
-            app: release/mac-arm64/Crew.app/Contents/MacOS/Crew
-            files: release/*.dmg
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &steps
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -79,6 +76,18 @@ jobs:
             release/*.blockmap
           if-no-files-found: error
           retention-days: 14
+
+  macos:
+    if: github.ref_type != 'tag'
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest # Apple silicon; also builds an Intel DMG
+            target: --mac dmg dir --arm64 --x64
+            app: release/mac-arm64/Crew.app/Contents/MacOS/Crew
+            files: release/*.dmg
+    runs-on: ${{ matrix.os }}
+    steps: *steps
 
   release:
     needs: build
