@@ -1,6 +1,6 @@
 import { Fragment, useId, useState } from 'react';
 import type { PluginInfo, PluginInstall, Runtime } from './api';
-import { Field, Icon, Modal } from './ui';
+import { ask, Field, Icon, Modal } from './ui';
 
 const SUGGESTED = [
   { name: 'pstack', title: 'pstack', note: "poteto's skills for building and reviewing software", source: 'https://github.com/cursor/plugins/tree/main/pstack' },
@@ -225,8 +225,8 @@ export function Plugins({ rt }: { rt: Runtime }) {
       await rt.client.put(`/api/plugins/${encodeURIComponent(p.name)}`, { [kind.key]: on });
       return `${kind.title} of ${p.title} are ${on ? 'on' : 'off'}.`;
     });
-  const remove = (p: PluginInfo) => {
-    if (!confirm(`Remove ${p.title}? Teammates that use it lose its skills, subagents, rules, hooks and MCP servers.`)) return;
+  const remove = async (p: PluginInfo) => {
+    if (!(await ask(`Remove ${p.title}?`, 'Remove', 'Teammates that use it lose its skills, subagents, rules, hooks and MCP servers.'))) return;
     void run(p, 'remove', async () => {
       await rt.client.del(`/api/plugins/${encodeURIComponent(p.name)}`);
       return `${p.title} was removed.`;

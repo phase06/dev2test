@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Client, TEMPLATES, usd, type Bot, type Conn, type PluginInfo, type Runtime, type UiConfig } from './api';
 import { newAvatarSeed } from './robot';
-import { Avatar, Field, Icon } from './ui';
+import { ask, Avatar, Field, Icon } from './ui';
 
 const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6'];
 const TOOL_INFO: [keyof Bot['tools'], string, string][] = [
@@ -33,12 +33,14 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
   const existing = rt.bots.find((b) => b.id === botId);
   const withDefaults = (b: Bot): Draft => ({ ...b, isolation: b.isolation ?? 'host', tools: { ...blank(rt).tools, ...b.tools }, plugins: b.plugins ?? [] });
   const [d, setD] = useState<Draft>(existing ? withDefaults(existing) : blank(rt));
+  const [otherModel, setOtherModel] = useState(false);
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
   const [memory, setMemory] = useState<string | null>(null);
   const [files, setFiles] = useState<{ name: string; dir: boolean; size: number }[]>([]);
   useEffect(() => {
     setD(existing ? withDefaults(existing) : blank(rt));
+    setOtherModel(false);
     setErr('');
     setNote('');
     setMemory(null);
@@ -49,6 +51,8 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
 
   const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
   const provider = rt.config?.providers.find((p) => p.id === d.providerId);
+  const models = provider?.models ?? [];
+  const typeModel = otherModel || !models.includes(d.model);
 
   const saveBot = async () => {
     setErr('');
@@ -64,7 +68,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
     }
   };
   const remove = async () => {
-    if (!existing || !confirm(`Remove ${existing.name}? Its chats and routines are deleted; its workspace files stay on disk.`)) return;
+    if (!existing || !(await ask(`Remove ${existing.name}?`, 'Remove', 'Its chats and routines are deleted; its workspace files stay on disk.'))) return;
     await rt.client.del(`/api/bots/${existing.id}`);
     onDone();
   };
@@ -133,14 +137,20 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
         {rt.config?.providers.length ? (
           <div className="grid2">
             <Field label="Provider">
-              <select value={d.providerId} onChange={(e) => set({ providerId: e.target.value, model: rt.config!.providers.find((p) => p.id === e.target.value)?.models[0] || '' })}>
+              <select value={d.providerId} onChange={(e) => { setOtherModel(false); set({ providerId: e.target.value, model: rt.config!.providers.find((p) => p.id === e.target.value)?.models[0] || '' }); }}>
                 {!provider && <option value="">Choose…</option>}
                 {rt.config.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </Field>
-            <Field label="Model" hint="Pick from the provider's list or type any model id.">
-              <input list="models" value={d.model} onChange={(e) => set({ model: e.target.value })} placeholder="model id" />
-              <datalist id="models">{provider?.models.map((m) => <option key={m} value={m} />)}</datalist>
+            <Field label="Model" hint={models.length ? "Pick from the provider's list, or choose Other to type any model id." : 'This provider lists no models. Type a model id, or add some in Settings.'}>
+              {models.length > 0 && (
+                <select value={typeModel ? '' : d.model} onChange={(e) => { setOtherModel(!e.target.value); set({ model: e.target.value }); }}>
+                  {models.map((m) => <option key={m} value={m}>{m}</option>)}
+                  <option value="">Other…</option>
+                </select>
+              )}
+              {typeModel && <input list="models" value={d.model} onChange={(e) => set({ model: e.target.value })} placeholder="model id" aria-label="Model id" />}
+              <datalist id="models">{models.map((m) => <option key={m} value={m} />)}</datalist>
             </Field>
             <Field
               label="Effort"

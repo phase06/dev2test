@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import type { Bot, BotStatus } from './api';
 import { useThemeId } from './theme';
 import { Robot } from './robot';
@@ -106,6 +107,34 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
       </div>
     </div>
   );
+}
+
+/**
+ * Ask before something that can't be undone. Use this, never window.confirm: on Windows, Electron 33
+ * leaves text boxes dead to typing after a native dialog closes (electron/electron#19977).
+ */
+export function ask(question: string, action: string, detail?: string): Promise<boolean> {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  return new Promise((resolve) => {
+    const answer = (yes: boolean) => {
+      removeEventListener('keydown', onKey);
+      root.unmount();
+      host.remove();
+      resolve(yes);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && answer(false);
+    addEventListener('keydown', onKey);
+    root.render(
+      <Modal title={question} onClose={() => answer(false)}>
+        {detail && <p className="lede">{detail}</p>}
+        <footer className="page-foot">
+          <button className="btn danger" onClick={() => answer(true)} autoFocus>{action}</button>
+          <button className="btn" onClick={() => answer(false)}>Cancel</button>
+        </footer>
+      </Modal>,
+    );
+  });
 }
 
 export const timeAgo = (ts?: number) => {

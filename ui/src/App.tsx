@@ -6,7 +6,7 @@ import { BotEditor } from './BotEditor';
 import { RotateTokenModal, Settings } from './Settings';
 import { Routines } from './Routines';
 import { History } from './History';
-import { Avatar, Field, Icon, Modal } from './ui';
+import { ask, Avatar, Field, Icon, Modal } from './ui';
 import { UpdateButton } from './updates';
 
 type View = { type: 'home' } | { type: 'thread'; id: string } | { type: 'bot'; id: string | null } | { type: 'routines' } | { type: 'history' } | { type: 'settings' };
@@ -156,7 +156,7 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
                 <span className="thread-ico"><Icon name={t.kind === 'group' ? 'users' : t.kind === 'routine' ? 'clock' : 'link'} size={14} /></span>
                 <span className="row-text"><strong>{t.title}</strong><small>{rt.status.threads.includes(t.id) ? 'Working…' : t.kind === 'group' ? `${t.members.length} teammates` : t.kind === 'routine' ? 'Routine runs' : t.parentId ? 'Subagent' : 'Delegation'}</small></span>
               </button>
-              <button className="icon-btn hover" onClick={async () => { if (!confirm(`Delete “${t.title}” and its history?`)) return; await rt.client.del(`/api/threads/${t.id}`); if (thread?.id === t.id) setView({ type: 'home' }); }} aria-label={`Delete ${t.title}`}><Icon name="x" size={14} /></button>
+              <button className="icon-btn hover" onClick={async () => { if (!(await ask(`Delete “${t.title}” and its history?`, 'Delete'))) return; await rt.client.del(`/api/threads/${t.id}`); if (thread?.id === t.id) setView({ type: 'home' }); }} aria-label={`Delete ${t.title}`}><Icon name="x" size={14} /></button>
             </div>
           ))}
           {!rows.length && <p className="side-empty">Group chats, routine runs and delegations appear here.</p>}

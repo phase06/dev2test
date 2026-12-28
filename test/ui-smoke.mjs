@@ -50,6 +50,8 @@ async function addProvider() {
   await dlg.getByLabel('API key').fill('sk-test');
   await page.getByRole('button', { name: 'Fetch models' }).click();
   await page.getByText('Found 2 models.').waitFor();
+  await dlg.locator('textarea').fill('mock-large\nmock-small');
+  await dlg.getByLabel('mock-small input price', { exact: true }).waitFor({ timeout: 5000 });
   await page.getByRole('button', { name: 'Test', exact: true }).click();
   await page.getByText(/mock-large replied/).waitFor();
 }
@@ -59,6 +61,11 @@ async function addBot(role, policy) {
   if (policy) await page.getByText(policy, { exact: true }).click();
   await page.getByText('Host', { exact: true }).click(); // keep the smoke test independent of Docker
   if (role === 'Reviewer') {
+    const model = page.locator('.field', { has: page.getByText('Model', { exact: true }) });
+    await model.locator('select').selectOption('Other…', { timeout: 5000 });
+    await model.locator('input').pressSequentially('mock-large-2');
+    if ((await model.locator('input').inputValue()) !== 'mock-large-2') errors.push('typing a model id stopped at a listed one');
+    await model.locator('select').selectOption('mock-small');
     await shot('teammate-profile');
     await page.getByRole('heading', { name: 'Autonomy' }).scrollIntoViewIfNeeded();
     await shot('teammate-autonomy');
@@ -84,6 +91,8 @@ try {
       close() { this.closed = true; }
     };
   });
+  // On Windows, Electron 33 loses typing after a native dialog closes.
+  page.on('dialog', (d) => { errors.push(`native dialog: ${d.message()}`); void d.dismiss(); });
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => m.type() === 'error' && !/401|Failed to load resource/.test(m.text()) && errors.push(m.text()));
 
@@ -105,6 +114,8 @@ try {
   await page.getByText(/hello-from-Ada/).first().waitFor();
 
   await addBot('Reviewer', 'Autonomous');
+  const rex = (await (await fetch(`${local.url}/api/bots`, { headers: { authorization: `Bearer ${local.token}` } })).json()).find((b) => b.name === 'Rex');
+  if (rex.model !== 'mock-small') errors.push(`Rex was saved with ${rex.model}, not the model picked for it`);
   // Delegation from a DM.
   await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
   await send('delegate this to Rex');
@@ -157,6 +168,29 @@ try {
   await send('Team, time for a handoff on the launch plan');
   await page.getByText(/looks good/).waitFor();
   await shot('group-chat');
+
+  // Deleting a thread asks in the page, and leaves the message box ready to type in.
+  await page.getByRole('button', { name: 'New group chat' }).click();
+  await page.getByLabel('Topic').fill('Scratch');
+  await page.getByRole('dialog').getByText('Ada').click();
+  await page.getByRole('dialog').getByText('Rex').click();
+  await page.getByRole('button', { name: 'Create' }).click();
+  const scratch = page.getByRole('button', { name: /^Scratch/ });
+  const confirming = page.getByRole('dialog', { name: 'Delete “Scratch” and its history?' });
+  await page.getByRole('button', { name: 'Delete Scratch' }).click();
+  await confirming.waitFor({ timeout: 5000 });
+  await page.keyboard.press('Escape');
+  await confirming.waitFor({ state: 'hidden' });
+  if (!(await scratch.count())) errors.push('Escape deleted the thread');
+  await page.getByRole('button', { name: 'Delete Scratch' }).click();
+  await shot('confirm-delete');
+  await confirming.getByRole('button', { name: 'Delete', exact: true }).click();
+  await scratch.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  await page.getByPlaceholder('Message Ada').waitFor();
+  await page.keyboard.type('hello');
+  if ((await page.getByPlaceholder('Message Ada').inputValue()) !== 'hello') errors.push('the message box took no typing after a delete');
+  await page.getByPlaceholder('Message Ada').fill('');
 
   // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.
   const expectTheme = async (theme, bg, when) => {
@@ -364,8 +398,8 @@ try {
   // History retention.
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByLabel('Keep run history for N months').fill('6');
-  page.once('dialog', (d) => d.accept());
   await page.getByRole('button', { name: 'Save history retention' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByText('Saved.', { exact: true }).waitFor();
   await page.getByRole('heading', { name: 'History' }).scrollIntoViewIfNeeded();
   await shot('history-retention-setting');
