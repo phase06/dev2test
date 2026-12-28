@@ -293,6 +293,8 @@ Left as they are (2026-12-25), with the reason:
       Linux and Windows.
 - [ ] The first real release: push a tag, then a second one, and see an installed copy update itself from GitHub.
 - [ ] Updating Crew on Windows when it is installed for all users.
+- [ ] macOS is not in the releases (user's decision, 2026-12-28): the build of `v0.1.0` waited for a macOS machine and was
+      cancelled, so that tag has no release. A run of `installers.yml` without a tag still builds the DMGs.
 - [ ] macOS: sign the app with a Developer ID certificate and build a zip next to the DMG. Until then macOS does not
       let the app replace itself, and Crew only opens the download page.
 - [x] Browser tool with real Playwright: the runtime tests drive it, in CI since PR #9.
