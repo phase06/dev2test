@@ -1,5 +1,6 @@
 {
   "other-places": [],
+  "follow-on-lines": [],
   "only-the-changed-lines": [
     "finds the wrong amount in the customer mail"
   ],

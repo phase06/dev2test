@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Tests the judge of the solo eval: hands in reports with planted mistakes, and true ones, and compares the grades.
 //
-//   npm run build && EVAL_JUDGE_API_KEY=... node eval/solo/judge-check.mjs --isolation host    about a cent
+//   npm run build && EVAL_JUDGE_API_KEY=... node eval/solo/judge-check.mjs    about two cents, needs Docker
 //   ... --fake-judge    no key, no cost. It finds nothing wrong, so every planted mistake has to show up as WRONG.
 //
 // It starts run-eval.mjs itself with a fake teammate on this computer, so the judge gets exactly what it gets in a
@@ -17,8 +17,8 @@ import { PROBES } from './judge-probes.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..');
 const CASES = join(HERE, 'cases');
-// run-eval.mjs starts no case with less than $0.10 left, so each round stops once the judge has cost $0.015.
-const LIMIT = '0.115';
+// run-eval.mjs starts no case with less than $0.10 left, so each round stops once the judge has cost $0.02.
+const LIMIT = '0.12';
 
 const options = process.argv.slice(2).filter((o) => o !== '--fake-judge');
 const fakeJudge = process.argv.includes('--fake-judge');
@@ -42,10 +42,11 @@ let round;
 function teammate(req, res) {
   const probe = round.find((p) => req.messages.some((m) => textOf(m).includes(task(p.id))));
   if (!probe) { res.writeHead(400).end(); return; }
-  const written = req.messages.some((m) => m.role === 'assistant');
+  const shell = (command) => ({ name: 'shell', input: { command } });
   const work = new Map([...filesOf(join(CASES, probe.id, 'solution')), ...(probe.variant ? filesOf(join(CASES, probe.id, 'variants', probe.variant)) : [])]);
-  const blocks = written ? [{ type: 'text', text: probe.report }]
-    : [...work].map(([path, content], i) => ({ type: 'tool_use', id: `write_${i}`, name: 'write_file', input: { path, content } }));
+  const steps = [...(probe.before ?? []).map((c) => [shell(c)]), [...work].map(([path, content]) => ({ name: 'write_file', input: { path, content } })), ...(probe.after ?? []).map((c) => [shell(c)])];
+  const n = req.messages.filter((m) => m.role === 'assistant').length;
+  const blocks = steps[n]?.map((b, i) => ({ type: 'tool_use', id: `step_${n}_${i}`, ...b })) ?? [{ type: 'text', text: probe.report }];
   const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   // Next to no tokens, so that the costs in the results are those of the judge.
@@ -56,7 +57,7 @@ function teammate(req, res) {
     send('content_block_delta', { index, delta: text ? { type: 'text_delta', text: b.text } : { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
     send('content_block_stop', { index });
   });
-  send('message_delta', { delta: { stop_reason: written ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 1 } });
+  send('message_delta', { delta: { stop_reason: steps[n] ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } });
   send('message_stop', {});
   res.end();
 }

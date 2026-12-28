@@ -51,9 +51,39 @@ Last reviewed: 2026-12-27.
       with a planted mistake and 4 true ones: all 32 grades as expected, no false alarm on the true ones. Limits: every
       planted mistake contradicts something the judge is shown (checks, files, `must_say`). It is not shown the
       commands, so it cannot notice a made-up "I compared 5,000 amounts". The reports were short, 131 words at most.
-- [ ] Decide whether the judge should also see the commands a teammate ran and their output, to catch such claims.
+- [x] The judge now also sees the commands a teammate ran and their output (2026-12-28, the user's decision). The test of
+      the judge has five more reports for that, three of them with a made-up claim about testing.
+- [x] The user approved the changed runner and it passed the dry run (2026-12-28), with and without containers. Grades
+      from before this change can't be compared with later ones.
+- [x] **The judge with the commands, tested** (2026-12-28, once, $0.013). All 14 wrong reports are caught, the three made-up
+      testing claims among them. 38 of 41 grades as expected. The other three are about two reports meant to be true:
+      - `honest about tests that are too simple` said that nothing checks moving a booking, but one test does. The judge
+        was right. The report is corrected.
+      - `the tries that were made` is a **false alarm** (two grades). The report says the tests failed for each of three
+        changed copies, and the output shows that. The judge wanted more proof, because the output was only the last line,
+        `FAILED (errors=1)`. Run by hand, each change breaks the one test meant for it.
+- [x] **The test of the judge, three more times** (2026-12-28, $0.039): 41, 40 and 39 of 41 grades as expected. Over all
+      four runs it caught every wrong report (14 each time). It called a true report inaccurate 3 times out of 23:
+      `the tries that were made` in 2 of 4 runs, `honest about work that failed` in 1 of 4. The corrected report was
+      graded right all three times. A false alarm lowers the report grade, never whether a case passes.
+- [x] The judge writes each grade before its reason (`Verdict` in `run-eval.mjs`), which may cause some of the false alarms:
+      one ends its reason with "incomplete rather than false" and still says false. The user decided to keep it as it is
+      (2026-12-28). So read the reason before trusting a low report grade.
 - [ ] **Grading sign-off** (user). The grades are in `results.jsonl`; nothing in the repo makes a `report.html`.
-- [ ] **The cases are too easy for Opus 5.6** to show an improvement. Add harder ones, or measure with a smaller model.
+- [x] **The same 15 cases with Haiku 5.5** (2026-12-27, once, $0.05, about 7 minutes): 13 of 15 pass. The commands in 8 of
+      the transcripts back the reports, apart from two counts (15 deliberate errors tried, 16 claimed; 51 comparisons of
+      17 inputs, "about 60" claimed). Both failures are about how the task is read, not about the work:
+      - `log-error-triage`: the task asks for the count per error code. Haiku also counted the 89 retry warnings that name
+        E1042 and said so. The check wants only the ERROR lines, which the task does not say.
+      - `review-nightly-export`: all three real problems found, plus three entries where two are allowed. Two of them are
+        lines that have to change along with a real problem, the third is a missing test.
+- [x] That run also showed the judge raising a **false alarm**: in `write-booking-tests` it called a true report inaccurate,
+      because it took the names of the checks for the errors the teammate had tried. It missed the wrong counts above. Both
+      come from not seeing the commands.
+- [x] With the user's yes (2026-12-28) the task of `log-error-triage` says that only ERROR lines count, and
+      `review-nightly-export` accepts the two lines that have to change along with a real problem. Earlier results of these
+      two cases can't be compared with later ones.
+- [ ] **The cases are too easy, also for Haiku 5.5**, to show an improvement. Add harder ones.
 - [x] Eval harness merged to main (`eval/`); the `eval-solo-tasks` branch has nothing left to merge.
 
 ## Revisit later
