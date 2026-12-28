@@ -951,3 +951,67 @@ test('history tells what the check said beside what the user answered', async ()
   const [change] = (await api('PUT', `/api/bots/${bot.id}`, { policy: 'auto' }), await api('GET', '/api/history?type=change'));
   assert.deepEqual(change.fields.policy, ['review', 'auto']);
 });
+
+// ---------- threads with one teammate ----------
+
+const threads = () => api('GET', '/api/threads');
+const chat = (bot, o = {}) => api('POST', '/api/threads', { members: [bot.id], kind: 'chat', ...o });
+const opens = (title, task) => ['start_thread', { title, ...(task ? { task } : {}) }];
+
+test('a thread with a teammate has its own history and takes its name from the first message', async () => {
+  const bot = await newBot({ policy: 'auto' });
+  const main = await dm(bot);
+  await settle(main, 'SECRET-IN-DM');
+  const t = await chat(bot);
+  assert.equal((await chat(bot)).id, t.id, 'an unused thread is opened again');
+  await settle(t.id, `${'long '.repeat(40)}\nsecond line`);
+  const now = (await threads()).find((x) => x.id === t.id);
+  assert.match(now.title, /^long long/);
+  assert.ok(now.title.length <= 60);
+  assert.doesNotMatch(JSON.stringify(mock.requests.at(-1)), /SECRET-IN-DM/);
+  await settle(t.id, 'another message');
+  assert.equal((await threads()).find((x) => x.id === t.id).title, now.title);
+  assert.notEqual((await chat(bot)).id, t.id);
+  assert.equal((await chat(bot, { title: 'Named' })).title, 'Named');
+});
+
+test('a teammate opens a thread when asked, works there, and the user can go on in it', async () => {
+  const bot = await newBot({ policy: 'auto' });
+  const main = await dm(bot);
+  const [part] = tools(await settle(main, play([opens('Side job', play([write('made', 'side.txt')], 'SIDE-DONE'))], 'ok')));
+  const t = (await threads()).find((x) => x.id === part.threadId);
+  assert.deepEqual([t.kind, t.title, t.members], ['chat', 'Side job', [bot.id]]);
+  assert.equal(fs.readFileSync(inWs(bot, 'side.txt'), 'utf8'), 'made');
+  assert.equal((await lastBot(t.id)).parts.at(-1).text, 'SIDE-DONE');
+  assert.equal((await msgs(main)).length, 2, 'the work does not show in the direct message');
+  await settle(t.id, play('GOES-ON'));
+  assert.equal((await lastBot(t.id)).parts.at(-1).text, 'GOES-ON');
+  const [empty] = tools(await settle(main, play([opens('Only open it')], 'ok')));
+  assert.deepEqual(await msgs(empty.threadId), []);
+});
+
+test('a teammate cannot open threads from one that the user has not written in', async () => {
+  const bot = await newBot({ policy: 'auto' });
+  const [part] = tools(await settle(await dm(bot), play([opens('First', play([opens('Second', 'x')], 'ok'))], 'ok')));
+  const [refused] = tools(await lastBot(part.threadId));
+  assert.equal(refused.status, 'error');
+  assert.ok(!(await threads()).some((t) => t.title === 'Second'));
+  const [allowed] = tools(await settle(part.threadId, play([opens('Second')], 'ok')));
+  assert.equal(allowed.status, 'done');
+});
+
+test('a thread opened from a conversation with outside content needs approval and holds outside content too', async () => {
+  const bot = await newBot({ policy: 'auto' });
+  const { ask, part } = await answered(await dm(bot), play([fetchPage()], [opens('Tainted')], 'ok'), 'approve');
+  assert.equal(ask.name, 'start_thread');
+  assert.ok((await threads()).find((t) => t.id === part.threadId).untrustedSince);
+});
+
+test('the AI check sees a task that the teammate wrote as its request, not as the words of the user', async () => {
+  const bot = await newBot();
+  const before = checks().length;
+  await settle(await dm(bot), play([opens('Checked', `TASK-WORDS ${play([write()], 'ok')}`)], 'ok'));
+  const check = checks().slice(before).at(-1);
+  assert.match(shown(check), /TASK-WORDS/);
+  assert.doesNotMatch(section(check, 'user').join(), /TASK-WORDS/);
+});
