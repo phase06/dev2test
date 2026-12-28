@@ -103,6 +103,11 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
     if (!existing) await rt.reload();
     setView({ type: 'thread', id: t.id });
   };
+  const newThread = async (botId: string) => {
+    const t = await rt.client.post<Thread>('/api/threads', { members: [botId], kind: 'chat' });
+    await rt.reload();
+    setView({ type: 'thread', id: t.id });
+  };
   const thread = view.type === 'thread' ? rt.threads.find((t) => t.id === view.id) : undefined;
   useAlerts(rt, conns, thread?.id, (connId, threadId) => {
     if (connId !== conn.id) switchTo(connId);
@@ -153,13 +158,13 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
           {rows.map(({ t, sub }) => (
             <div key={t.id} className={`row ${sub ? 'sub' : ''} ${thread?.id === t.id ? 'on' : ''}`}>
               <button className="row-main" onClick={() => setView({ type: 'thread', id: t.id })}>
-                <span className="thread-ico"><Icon name={t.kind === 'group' ? 'users' : t.kind === 'routine' ? 'clock' : 'link'} size={14} /></span>
-                <span className="row-text"><strong>{t.title}</strong><small>{rt.status.threads.includes(t.id) ? 'Working…' : t.kind === 'group' ? `${t.members.length} teammates` : t.kind === 'routine' ? 'Routine runs' : t.parentId ? 'Subagent' : 'Delegation'}</small></span>
+                <span className="thread-ico"><Icon name={t.kind === 'group' ? 'users' : t.kind === 'chat' ? 'chat' : t.kind === 'routine' ? 'clock' : 'link'} size={14} /></span>
+                <span className="row-text"><strong>{t.title}</strong><small>{rt.status.threads.includes(t.id) ? 'Working…' : t.kind === 'group' ? `${t.members.length} teammates` : t.kind === 'chat' ? rt.bots.find((b) => b.id === t.members[0])?.name : t.kind === 'routine' ? 'Routine runs' : t.parentId ? 'Subagent' : 'Delegation'}</small></span>
               </button>
               <button className="icon-btn hover" onClick={async () => { if (!(await ask(`Delete “${t.title}” and its history?`, 'Delete'))) return; await rt.client.del(`/api/threads/${t.id}`); if (thread?.id === t.id) setView({ type: 'home' }); }} aria-label={`Delete ${t.title}`}><Icon name="x" size={14} /></button>
             </div>
           ))}
-          {!rows.length && <p className="side-empty">Group chats, routine runs and delegations appear here.</p>}
+          {!rows.length && <p className="side-empty">Threads with a teammate, group chats, routine runs and delegations appear here.</p>}
         </div>
 
         <nav className="side-nav">
@@ -173,7 +178,7 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
 
       <main onClick={() => menu && setMenu(false)}>
         {!rt.online && !rt.loading && <div className="banner">Can't reach “{conn.name}” ({conn.url}). {rt.error} <button className="btn sm" onClick={rt.reload}>Retry</button></div>}
-        {view.type === 'thread' && thread ? <Chat rt={rt} thread={thread} onEditBot={(id) => setView({ type: 'bot', id })} onOpenThread={(id) => setView({ type: 'thread', id })} />
+        {view.type === 'thread' && thread ? <Chat rt={rt} thread={thread} onEditBot={(id) => setView({ type: 'bot', id })} onOpenThread={(id) => setView({ type: 'thread', id })} onNewThread={newThread} />
           : view.type === 'bot' ? <BotEditor rt={rt} botId={view.id} others={conns.filter((c) => c.id !== conn.id)} onDone={() => setView({ type: 'home' })} onChat={(b) => void openDm(b)} />
           : view.type === 'routines' ? <Routines rt={rt} onOpenThread={async (id) => { await rt.reload(); setView({ type: 'thread', id }); }} />
           : view.type === 'history' ? <History rt={rt} onOpenThread={(id) => setView({ type: 'thread', id })} />

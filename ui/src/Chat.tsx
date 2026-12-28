@@ -22,6 +22,7 @@ function describe(p: ToolPart): { label: string; detail: string } {
     case 'browser': return { label: `Browser · ${a.action}`, detail: a.url || a.selector || '' };
     case 'ask_teammate': return { label: `Ask ${a.teammate}`, detail: a.message || '' };
     case 'remember': return { label: 'Remember', detail: a.note || '' };
+    case 'start_thread': return { label: 'New thread', detail: a.title || '' };
     case 'save_routine': return { label: 'Save routine', detail: `${a.name || ''}${a.cron ? ` · ${a.cron}` : ''}` };
     case 'skill': return { label: 'Skill', detail: a.name || '' };
     case 'task': return { label: a.resume ? 'Continue subagent' : 'Subagent', detail: `${a.description || ''}${a.subagent_type ? ` · ${a.subagent_type}` : ''}` };
@@ -237,7 +238,7 @@ function catchUp(list: Message[], events: ServerEvent[]): Message[] {
   }, list);
 }
 
-export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void; onOpenThread: (id: string) => void }) {
+export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void; onOpenThread: (id: string) => void; onNewThread: (botId: string) => Promise<void> }) {
   const [msgs, setMsgs] = useState<Message[] | null>(null);
   const meanwhile = useRef<ServerEvent[] | null>(null); // events since the messages began to load
   const [draft, setDraft] = useState('');
@@ -259,7 +260,8 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
   const subs = rt.threads.filter((t) => t.parentId === thread.id && t.background);
   const stop = <button className="btn sm" onClick={() => rt.client.post(`/api/threads/${thread.id}/stop`)}><Icon name="stop" size={12} /> {subs.length + Number(busy) > 1 ? 'Stop all' : 'Stop'}</button>;
 
-  useEffect(() => {
+  // Before the browser paints: otherwise the last conversation's messages show under this one's title for a moment.
+  useLayoutEffect(() => {
     setMsgs(null);
     setErr('');
     stick.current = true;
@@ -334,7 +336,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
     if (menu) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [listId, active, draft, !menu]);
 
-  const kind = thread.parentId ? 'Subagent' : { dm: 'Direct message', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
+  const kind = thread.parentId ? 'Subagent' : { dm: 'Direct message', chat: 'Thread', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
   return (
     <div className="chat">
       <header className="chat-head">
@@ -348,6 +350,9 @@ export function Chat({ rt, thread, onEditBot, onOpenThread }: { rt: Runtime; thr
           )}
         </div>
         <div className="members">
+          {(thread.kind === 'dm' || thread.kind === 'chat') && (
+            <button className="btn sm" onClick={() => onNewThread(thread.members[0]).catch((e) => setErr(e.message))} title={`Talk with ${members[0]?.name} about something else, with its own history`}><Icon name="plus" size={12} /> New thread</button>
+          )}
           {parent && <button className="btn sm" onClick={() => onOpenThread(parent.id)} title={`Open “${parent.title}”`}>Parent chat</button>}
           {members.map((b) => (
             <button key={b.id} className="member" onClick={() => onEditBot(b.id)} title={`${b.name} — ${b.role}`}>

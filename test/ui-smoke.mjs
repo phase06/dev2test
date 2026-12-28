@@ -192,6 +192,34 @@ try {
   if ((await page.getByPlaceholder('Message Ada').inputValue()) !== 'hello') errors.push('the message box took no typing after a delete');
   await page.getByPlaceholder('Message Ada').fill('');
 
+  // Threads with one teammate: one the user opens, and one the teammate opens when asked.
+  await page.getByRole('button', { name: 'New thread', exact: true }).click();
+  await page.getByRole('heading', { name: 'New thread' }).waitFor({ timeout: 5000 });
+  await send('Plan the offsite');
+  await page.getByRole('heading', { name: 'Plan the offsite' }).waitFor();
+  await page.getByRole('button', { name: /^Plan the offsite Ada/ }).waitFor();
+  // Looks at every change of the page, because the wrong messages may show only for a moment.
+  await page.evaluate(() => {
+    window.__watch = new MutationObserver(() => {
+      if (document.querySelector('.chat-title h1')?.textContent === 'Ada' && document.querySelector('.messages')?.textContent.includes('Plan the offsite')) window.__mixed = true;
+    });
+    window.__watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  await page.getByRole('heading', { name: 'Ada', exact: true }).waitFor();
+  await page.locator('.messages').getByText(/hello-from-Ada/).first().waitFor();
+  if (await page.evaluate(() => (window.__watch.disconnect(), window.__mixed))) errors.push('the direct message shows what was said in a thread');
+  await page.getByRole('button', { name: /^Rex Reviewer/ }).click();
+  await page.getByRole('heading', { name: 'Rex', exact: true }).waitFor();
+  await send('do ' + JSON.stringify([[['start_thread', { title: 'Draft the budget', task: 'do ["Budget drafted."]' }]], 'It is in its own thread.']));
+  await page.getByText('It is in its own thread.', { exact: true }).waitFor();
+  await page.locator('.tool').last().getByRole('button', { name: 'Open' }).click();
+  await page.getByRole('heading', { name: 'Draft the budget' }).waitFor();
+  await page.locator('.msg.bot').getByText('Budget drafted.', { exact: true }).waitFor();
+  await send('do ["Added travel costs."]');
+  await page.getByText('Added travel costs.', { exact: true }).waitFor();
+  await shot('teammate-threads');
+
   // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.
   const expectTheme = async (theme, bg, when) => {
     const got = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, document.querySelector('.side-nav svg')?.getAttribute('viewBox')]);

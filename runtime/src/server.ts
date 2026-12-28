@@ -19,7 +19,7 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
-import { deleteThread, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
+import { deleteThread, MAX_TITLE, openChat, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
 import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
@@ -332,10 +332,17 @@ on('DELETE', '/api/plugins/:name/servers/:server/sign-in', async ({ params }) =>
 on('GET', '/api/bots/:id/skills', ({ params }) => skillsFor(need(db.bots.find((b) => b.id === params[0]), 'Bot')));
 
 // ---- Threads ----
+const UNNAMED = 'New thread'; // until the first message gives it a name
 on('GET', '/api/threads', () => db.threads);
 on('POST', '/api/threads', ({ body }) => {
   const members: string[] = (body.members || []).filter((id: string) => db.bots.some((b) => b.id === id));
   if (!members.length) throw new HttpError(400, 'Pick at least one teammate.');
+  if (members.length === 1 && body.kind === 'chat') {
+    const title = String(body.title || '').trim();
+    // One that nobody has written in yet serves as the new one.
+    const unused = db.threads.find((t) => t.kind === 'chat' && t.members[0] === members[0] && t.title === UNNAMED);
+    return (!title && unused) || openChat(members[0], title || UNNAMED);
+  }
   const kind = members.length > 1 ? 'group' : 'dm';
   const t: Thread = {
     id: newId('t'),
@@ -358,7 +365,12 @@ on('GET', '/api/threads/:id/messages', ({ params }) => messages(thread(params[0]
 on('POST', '/api/threads/:id/messages', ({ params, body }) => {
   const text = String(body.text || '').trim();
   if (!text) throw new HttpError(400, 'Empty message');
-  return postMessage(thread(params[0]), { type: 'user', name: 'You' }, text);
+  const t = thread(params[0]);
+  if (t.kind === 'chat' && t.title === UNNAMED) {
+    t.title = text.split('\n')[0].slice(0, MAX_TITLE).trim();
+    changed('threads');
+  }
+  return postMessage(t, { type: 'user', name: 'You' }, text);
 });
 on('POST', '/api/threads/:id/stop', ({ params }) => (stopThread(params[0]), { ok: true }));
 on('POST', '/api/approvals/:id', ({ params, body }) => {

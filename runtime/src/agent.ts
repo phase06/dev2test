@@ -23,6 +23,7 @@ const HISTORY = 200; // hard cap on replayed messages, in case summarisation kee
 const KEEP_RECENT = 10; // messages always replayed verbatim
 const OLD_RESULT = 3000; // tool results in my earlier turns are clipped to this
 const MAX_FAILED = 5; // failed runs in a row after which a plugin's hook cannot start another
+export const MAX_TITLE = 60; // characters in the title of a thread with one teammate
 const MAX_IMAGES = 20; // images per request; the oldest are dropped beyond this
 const MAX_RESTARTS = 3; // times a run goes on after a restart; it may be what brings the runtime down
 const MAX_OFF = 24 * 3600_000; // work cut off longer ago than this does not go on by itself
@@ -121,7 +122,9 @@ function systemPrompt(bot: Bot, thread: Thread, agent?: Agent): [string, string]
           ? 'A teammate is delegating work to you. Their message is prefixed with [Name]. Do the work and reply with a complete, self-contained result — it is returned to them directly.'
           : thread.kind === 'routine'
             ? 'This thread is a scheduled routine. Nobody may be watching: do the work end to end and finish with a short report of the outcome.'
-            : 'This is a direct conversation with the user.';
+            : thread.kind === 'chat'
+              ? `This is a thread with the user about "${thread.title}". You see only what is said here, not your other conversations with them. A message prefixed with [${bot.name}] is the task you wrote when they asked you to open this thread.`
+              : 'This is a direct conversation with the user.';
   const stable = [
     `You are ${bot.name}${bot.role ? `, ${bot.role}` : ''} — an AI teammate in Crew. You are a colleague who finishes work, not a chatbot that describes it.`,
     bot.instructions.trim(),
@@ -213,7 +216,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
     const said = textOf(m) + (o.skills.get(m.id) ?? '');
     if (!said) return;
     const text = outsideReport(m) ? wrapUntrusted('subagent', said) : said;
-    const plain = thread.kind === 'dm' && m.author.type === 'user';
+    const plain = (thread.kind === 'dm' || thread.kind === 'chat') && m.author.type === 'user';
     out.push({ role: 'user', content: plain ? text : `[${m.author.name}]: ${text}` });
   };
   let past = false; // the message this run is writing: what came later is replayed only once the run has taken it in
@@ -514,6 +517,29 @@ async function delegate({ bot: from, thread: asking }: ToolCtx, name: string, me
   });
 }
 
+export function openChat(botId: string, title: string): Thread {
+  const t: Thread = { id: newId('t'), title: title.slice(0, MAX_TITLE), kind: 'chat', members: [botId], createdAt: Date.now(), updatedAt: Date.now(), hops: 0 };
+  db.threads.push(t);
+  save('threads');
+  emit({ type: 'changed', what: 'threads' });
+  return t;
+}
+
+/** The `start_thread` tool. The work there is a run of its own: nothing waits for it, and Stop here does not end it. */
+function startThread({ bot, thread: from }: ToolCtx, title: string, task: string, opened: (threadId: string) => void): string {
+  // Otherwise a thread that a teammate opened could open the next one, without end. A routine's work must stay under its spending limit.
+  if (from.kind === 'routine' || !takenIn(from).some((m) => m.author.type === 'user')) throw new Error('You can open a thread only when the user asks for it in the conversation. Do the work here.');
+  if (!title) throw new Error('A thread needs a title.');
+  if (task && db.threads.filter((t) => t.kind === 'chat' && t.members[0] === bot.id && t.due).length >= MAX_AT_ONCE)
+    throw new Error(`You are already working in ${MAX_AT_ONCE} threads, which is the most. Open this one after one of them is done.`);
+  const t = openChat(bot.id, title);
+  if (outsideIn(from)) markUntrusted(t);
+  opened(t.id);
+  if (!task) return `Opened the thread "${t.title}". The user can write to you there.`;
+  postMessage(t, { type: 'system', name: bot.name }, task);
+  return `Opened the thread "${t.title}" and started on the task there. The user follows it there. Do not do the task here too.`;
+}
+
 /**
  * The `task` tool: run this teammate again in a thread of its own, new or resumed. The subagent gets the
  * starter's rights or fewer, and the conversation's untrusted state goes both ways, so starting one never
@@ -680,7 +706,7 @@ async function resumeSubagent(t: Thread, last?: Message): Promise<Outcome> {
 }
 
 /** Tools that don't change the outside world but persist or spread what the model writes. */
-const PERSISTENT = new Set(['remember', 'remember_for_team', 'save_routine', 'ask_teammate']);
+const PERSISTENT = new Set(['remember', 'remember_for_team', 'save_routine', 'ask_teammate', 'start_thread']);
 const UNTRUSTED_RELAY = '\u0000untrusted\u0000';
 
 function markUntrusted(thread: Thread) {
@@ -747,7 +773,7 @@ const outsideIn = (thread: Thread) => !!thread.untrustedSince || chainOf(thread)
 /** What AI teammates wrote to give the teammate its work in a thread. */
 function requestsIn(thread: Thread, bot: Bot): Message[] {
   const all = messages(thread.id);
-  if (thread.parentId) return all.filter((m) => m.author.type === 'system' && !m.auto);
+  if (thread.parentId || thread.kind === 'chat') return all.filter((m) => m.author.type === 'system' && !m.auto);
   if (thread.kind === 'routine') return draftsIn(thread);
   // Two teammates share a thread, whoever asks: earlier ones may be answers.
   const last = thread.kind === 'internal' && all.findLast((m) => m.author.type === 'bot' && m.author.id !== bot.id);
@@ -996,7 +1022,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
   const run = { abort, bot, threadId };
   running.set(msg.id, run);
   emitStatus();
-  const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, outside: () => outsideIn(thread), delegate: (n, m) => delegate(ctx, n, m), subagent: (a, started) => subagent(ctx, a, started) };
+  const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, outside: () => outsideIn(thread), delegate: (n, m) => delegate(ctx, n, m), startThread: (title, task, opened) => startThread(ctx, title, task, opened), subagent: (a, started) => subagent(ctx, a, started) };
 
   try {
     const provider = db.config.providers.find((p) => p.id === bot.providerId);
