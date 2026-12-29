@@ -915,6 +915,7 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
       }
     }
     part.status = 'running';
+    part.started = Date.now();
     update();
     save(`messages/${msg.threadId}`);
     if (typeof tool.untrusted === 'function' ? tool.untrusted(args, ctx) : tool.untrusted) {
@@ -948,6 +949,7 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
       delete part.decision; // the user may have approved the call, but the hook has the last word
     }
   }
+  if (part.started) part.ended = Date.now();
   if (call) added.push(await afterTool(ctx, call, part.status, part.result ?? '', Date.now() - start));
   part.result = [part.result, ...added].filter(Boolean).join('\n\n');
   update();
@@ -1049,6 +1051,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
   const msg: Message = cut ?? { id: newId('m'), threadId, ts: Date.now(), author: { type: 'bot', id: bot.id, name: bot.name }, parts: [], status: 'streaming' };
   if (cut) takeUp(cut);
   else messages(threadId).push(msg);
+  msg.stepAt = Date.now();
   save(`messages/${threadId}`);
   if (cut) flush(); // it counts restarts, so it must outlive one that comes at once
   // What started this run, for the history: the last message before it.
@@ -1152,7 +1155,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         const request = context();
         const size = estimateTokens(request);
         try {
-          return await call(request, defs, { onDelta, onNote, onThinking });
+          quietSince = Date.now();
+          return await call(request, defs, { onDelta, onNote, onThinking, onThought }).finally(onThought);
         } catch (e) {
           const refused = tooLong(e);
           if (!refused || abort.signal.aborted) throw e;
@@ -1174,7 +1178,16 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         }
       }
     };
+    let quietSince = Date.now(); // when the model last showed something other than thinking
+    const onThought = () => {
+      const last = msg.parts.at(-1);
+      if (last?.type !== 'note' || !last.thinking || last.ended) return;
+      last.ended = quietSince = Date.now();
+      emit({ type: 'message', message: msg });
+    };
     const onDelta = (text: string) => {
+      onThought();
+      quietSince = Date.now();
       const last = msg.parts[msg.parts.length - 1];
       if (last?.type === 'text') last.text += text;
       else msg.parts.push({ type: 'text', text });
@@ -1186,13 +1199,16 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     };
     const onThinking = (text: string, begins: boolean) => {
       let last = msg.parts.at(-1);
-      begins ||= last?.type !== 'note' || !last.thinking;
-      if (begins || last?.type !== 'note') msg.parts.push((last = { type: 'note', thinking: true, text: '' }));
+      begins ||= last?.type !== 'note' || !last.thinking || !!last.ended;
+      if (begins || last?.type !== 'note') {
+        onThought();
+        msg.parts.push((last = { type: 'note', thinking: true, text: '', started: quietSince }));
+      }
       const room = MAX_THINKING - last.text.length;
       if (room <= 0) return;
       if (text.length > room) text = `${text.slice(0, room)}…`;
       last.text += text;
-      emit({ type: 'thinking', threadId, messageId: msg.id, text, begins });
+      emit({ type: 'thinking', threadId, messageId: msg.id, text, ...(begins ? { started: last.started } : {}) });
     };
     /** Note which messages the next model call is the first to see. */
     const join = async (step: number) => {
@@ -1210,6 +1226,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     let step = msg.stepStarts.length;
     for (; step < MAX_STEPS; step++) {
       if (abort.signal.aborted) throw new Error('aborted'); // the thread may be deleted already: don't load its messages again
+      msg.stepAt = Date.now();
+      emit({ type: 'message', message: msg });
       if (step > 0 && over()) await foldRun();
       const stepStart = msg.parts.length;
       msg.stepStarts.push(stepStart);

@@ -166,11 +166,18 @@ export interface Review {
   reason?: string;
 }
 
+/** When a step ran, by the runtime's clock. Without `ended` it still runs, or was cut off. */
+interface Timed {
+  started?: number;
+  ended?: number;
+}
+
 export type Part =
   | { type: 'text'; text: string }
   /** What the model wrote between tool calls: a progress note, or its thinking as far as the provider shows it. For the user, not replayed as text. */
-  | { type: 'note'; text: string; thinking?: true }
-  | {
+  | ({ type: 'note'; text: string; thinking?: true } & Timed)
+  /** Its time leaves out checks and approval. */
+  | ({
       type: 'tool';
       id: string;
       name: string;
@@ -191,7 +198,7 @@ export type Part =
       review?: Review;
       /** The user's answer when approval was asked. */
       decision?: 'approve' | 'deny' | 'always' | 'conversation';
-    };
+    } & Timed);
 
 /** A file that the user added to a message. */
 export interface Attachment {
@@ -240,6 +247,8 @@ export interface Message {
   stopReason?: string;
   /** Set when the model declined; `status` is then 'error'. */
   refusal?: { category?: string | null; explanation?: string };
+  /** When the present step of the run began. */
+  stepAt?: number;
   /** Provider content that must be replayed verbatim: Anthropic thinking blocks, or Responses API output items. */
   raw?: { kind: 'anthropic' | 'openai'; steps: (unknown[] | null)[] };
 }
@@ -317,8 +326,8 @@ export interface RuntimeInfo {
 export type ServerEvent =
   | { type: 'message'; message: Message }
   | { type: 'delta'; threadId: string; messageId: string; text: string }
-  /** As `delta`, for thinking. `begins`: it starts a new note. */
-  | { type: 'thinking'; threadId: string; messageId: string; text: string; begins: boolean }
+  /** As `delta`, for thinking. With `started` it begins a new note. */
+  | { type: 'thinking'; threadId: string; messageId: string; text: string; started?: number }
   | { type: 'changed'; what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins' }
   | { type: 'status'; status: StatusSnapshot };
 

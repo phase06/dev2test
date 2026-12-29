@@ -771,6 +771,8 @@ async function claudeBot(name, url, model, extra = {}) {
   return api('POST', '/api/bots', { name, providerId: id, model, policy: 'auto', isolation: 'host', ...extra.bot });
 }
 
+/** A part without its times. */
+const untimed = ({ started, ended, ...part }) => part;
 const lastAssistant = (body) => body.messages.findLast((m) => m.role === 'assistant').content;
 
 test('Claude 5: thinking blocks are replayed verbatim, with drop_block, thinking summaries and effort', async () => {
@@ -805,7 +807,7 @@ test('Claude 5: thinking blocks are replayed verbatim, with drop_block, thinking
     ]);
     // The thinking is shown in the chat, in order, but is not part of the reply's text.
     assert.deepEqual(reply.parts.map((p) => p.type), ['note', 'text', 'tool', 'text']);
-    assert.deepEqual(reply.parts[0], { type: 'note', thinking: true, text: 'Checking the workspace first.' });
+    assert.deepEqual(untimed(reply.parts[0]), { type: 'note', thinking: true, text: 'Checking the workspace first.' });
     assert.equal(text(reply), 'Let me look.Done 1.');
 
     // A later run still replays the earlier run's blocks; the API drops any that no longer match.
@@ -853,7 +855,7 @@ test('thinking that a chat completions server sends is shown, but never sent bac
       const t = await api('POST', '/api/threads', { members: [bot.id] });
       mock.reasons = () => shape;
       const [reply] = await say(t.id, 'hi');
-      assert.deepEqual(reply.parts[0], { type: 'note', thinking: true, text: thought }, name);
+      assert.deepEqual(untimed(reply.parts[0]), { type: 'note', thinking: true, text: thought }, name);
       assert.deepEqual(reply.parts.map((p) => p.type), ['note', 'text'], name);
       mock.requests.length = 0;
       await say(t.id, 'and now?');
@@ -1005,6 +1007,37 @@ test('function tools rejected on chat completions are sent to /v1/responses, and
   assert.ok(mock.requests.every((r) => r.input), 'later calls skip chat completions');
 });
 
+test('steps are timed: thinking until it ends, a tool call without the wait for approval', async () => {
+  const bot = await api('POST', '/api/bots', { name: 'Tempo', providerId: 'mock', model: 'mock-large', policy: 'ask', isolation: 'host' });
+  const t = await api('POST', '/api/threads', { members: [bot.id] });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const lasted = (p) => p.ended - p.started;
+  try {
+    mock.reasons = () => ({ reasoning: 'Hm.' });
+    mock.holdAnswer = true;
+    const pending = say(t.id, 'hi');
+    await wait(600);
+    const [, live] = await msgs(t.id);
+    assert.ok(live.stepAt >= live.ts && live.parts[0].started && !live.parts[0].ended, 'the start is known while it runs');
+    mock.holdAnswer = false;
+    const [reply] = await pending;
+    assert.ok(lasted(reply.parts[0]) >= 400 && lasted(reply.parts[0]) < 5000, `${lasted(reply.parts[0])} ms`);
+  } finally {
+    delete mock.reasons;
+    mock.holdAnswer = false;
+  }
+  const pending = say(t.id, 'do [[["write_file",{"path":"a.txt","content":"a"}]],"written"]');
+  let approval;
+  for (let i = 0; i < 100 && !(approval = (await api('GET', '/api/status')).approvals[0]); i++) await wait(20);
+  const asked = Date.now();
+  await wait(1500);
+  await api('POST', `/api/approvals/${approval.id}`, { decision: 'approve' });
+  const [reply] = await pending;
+  const call = reply.parts.find((p) => p.type === 'tool');
+  assert.equal(call.status, 'done', call.result);
+  assert.ok(call.started >= asked + 1400 && lasted(call) >= 0 && lasted(call) < 1400);
+});
+
 test('the responses API is asked for reasoning summaries, and not again when it refuses', async () => {
   const mk = async (name, model) => (await api('POST', '/api/threads', { members: [(await api('POST', '/api/bots', { name, providerId: 'mock', model, policy: 'auto', isolation: 'host', effort: 'low' })).id] })).id;
   try {
@@ -1015,7 +1048,7 @@ test('the responses API is asked for reasoning summaries, and not again when it 
     assert.equal(reply.status, 'done', reply.error);
     assert.deepEqual(mock.requests.at(-1).reasoning, { effort: 'low', summary: 'auto' });
     assert.deepEqual(reply.parts.map((p) => p.type), ['note', 'tool', 'note', 'text']);
-    assert.deepEqual(reply.parts[0], { type: 'note', thinking: true, text: mock.thinks.join('\n\n') });
+    assert.deepEqual(untimed(reply.parts[0]), { type: 'note', thinking: true, text: mock.thinks.join('\n\n') });
 
     mock.requests.length = 0;
     mock.refusal = (body) => body.reasoning?.summary && [400, 'Your organization must be verified to generate reasoning summaries.'];

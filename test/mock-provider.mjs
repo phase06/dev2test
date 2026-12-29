@@ -175,7 +175,7 @@ export function startMock(port = 0) {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (delta) => res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
       if (server.reasons) send(server.reasons());
-      while (server.reasons && server.holdAnswer) await new Promise((r) => setTimeout(r, 10));
+      while (server.holdAnswer) await new Promise((r) => setTimeout(r, 10));
       if (calls.length)
         calls.forEach(({ name, args }, index) => {
           const id = 'call_' + Math.random().toString(36).slice(2, 10);

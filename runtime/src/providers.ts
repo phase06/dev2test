@@ -87,6 +87,8 @@ export interface Opts {
   showThinking?: boolean;
   /** The thinking, or a summary of it, as it comes in. `begins`: apart from what came before. */
   onThinking?: (text: string, begins: boolean) => void;
+  /** The thinking has ended, although nothing else may show for a while: the input of a tool call can take long to write. */
+  onThought?: () => void;
   /** False: only the chosen model may answer, whatever the provider's fallback setting says. */
   fallbacks?: false;
   /** The provider began to answer, but the reply was stopped or broke off. What is not reported by then is estimated. */
@@ -424,8 +426,10 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
       const begins = thought.split(' ')[0] !== part.split(' ')[0];
       if (o.showThinking) o.onThinking?.(!begins && thought !== part ? `\n\n${ev.delta}` : ev.delta, begins);
       thought = part;
-    } else if (ev.type === 'response.output_item.done' && ev.item) output.push(ev.item);
-    else if ((ev.type === 'response.completed' || ev.type === 'response.incomplete') && ev.response) {
+    } else if (ev.type === 'response.output_item.done' && ev.item) {
+      output.push(ev.item);
+      if (ev.item.type === 'reasoning') o.onThought?.();
+    } else if ((ev.type === 'response.completed' || ev.type === 'response.incomplete') && ev.response) {
       if (ev.response.output) output = ev.response.output;
       usage = responsesUsage(ev.response.usage);
       served = ev.response.model;
@@ -540,6 +544,7 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
       o.open.written += d.content.length;
       o.onDelta?.(d.content);
     }
+    if (d.tool_calls?.length) o.onThought?.();
     for (const t of d.tool_calls || []) {
       const i = t.index ?? calls.length - (t.id ? 0 : 1);
       const c = (calls[i] ??= { id: '', name: '', args: '' });
@@ -781,6 +786,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
     } else if (ev.type === 'content_block_stop') {
       const b = blocks[ev.index];
       if (b?.type === 'tool_use') b.input = parse(json[ev.index] ?? '');
+      if (b?.type === 'thinking') o.onThought?.();
       if (!o.showThinking && b?.type === 'thinking' && b.thinking?.trim()) o.onNote?.(b.thinking.trim());
     }
   }
