@@ -366,11 +366,25 @@ on('POST', '/api/threads/:id/messages', ({ params, body }) => {
   const text = String(body.text || '').trim();
   if (!text) throw new HttpError(400, 'Empty message');
   const t = thread(params[0]);
-  if (t.kind === 'chat' && t.title === UNNAMED) {
+  if (t.kind !== 'dm' && t.title === UNNAMED) {
     t.title = text.split('\n')[0].slice(0, MAX_TITLE).trim();
     changed('threads');
   }
   return postMessage(t, { type: 'user', name: 'You' }, text);
+});
+on('POST', '/api/threads/:id/members', ({ params, body }) => {
+  const t = thread(params[0]);
+  if (t.kind !== 'chat' && t.kind !== 'group') throw new HttpError(400, 'Teammates can be added to threads and group chats, not to a direct message, a routine or a delegation.');
+  const known = db.bots.filter((b) => body.members?.includes(b.id)).map((b) => b.id);
+  if (!known.length) throw new HttpError(400, 'Pick at least one teammate.');
+  const added = known.filter((id) => !t.members.includes(id));
+  if (!added.length) return t;
+  t.members.push(...added);
+  t.kind = 'group';
+  delete t.guardOff; // the user allowed it for those who were here
+  save('threads');
+  changed('threads');
+  return t;
 });
 on('POST', '/api/threads/:id/stop', ({ params }) => (stopThread(params[0]), { ok: true }));
 on('POST', '/api/approvals/:id', ({ params, body }) => {

@@ -775,6 +775,8 @@ function requestsIn(thread: Thread, bot: Bot): Message[] {
   const all = messages(thread.id);
   if (thread.parentId || thread.kind === 'chat') return all.filter((m) => m.author.type === 'system' && !m.auto);
   if (thread.kind === 'routine') return draftsIn(thread);
+  // A thread that got more teammates may hold the task that its first one wrote for itself.
+  if (thread.kind === 'group') return all.filter((m) => m.author.type === 'system' && !m.auto && m.author.name === bot.name);
   // Two teammates share a thread, whoever asks: earlier ones may be answers.
   const last = thread.kind === 'internal' && all.findLast((m) => m.author.type === 'bot' && m.author.id !== bot.id);
   return last ? [last] : [];
@@ -929,7 +931,7 @@ function unseen({ bot, thread, runId }: ToolCtx) {
   return all.slice(last + 1, all.findIndex((m) => m.id === runId)).filter((m) => !mine(m) && !joined.has(m.id) && m.blocked === undefined);
 }
 
-/** What each teammate's hooks said about a group message, by message and teammate id: every member's run asks, and the hooks run once. */
+/** What each teammate's hooks said about a message in a group, or in a thread that may become one, by message and teammate id: every member's run asks, and the hooks run once. */
 const verdicts = new Map<string, Verdict>();
 
 /**
@@ -946,7 +948,7 @@ async function screen(ctx: ToolCtx, list: Message[]): Promise<Map<string, string
     for (const bot of [ctx.bot, ...db.bots.filter((b) => group && b.id !== ctx.bot.id && ctx.thread.members.includes(b.id))]) {
       const key = `${m.id} ${bot.id}`;
       const v = verdicts.get(key) ?? (await fire({ ...ctx, bot }, 'beforeSubmitPrompt', { prompt: textOf(m) }));
-      if (group) verdicts.set(key, v);
+      if (group || ctx.thread.kind === 'chat') verdicts.set(key, v);
       own ??= v;
       if (v.permission !== 'deny') continue;
       m.blocked = v.note;

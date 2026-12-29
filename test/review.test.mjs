@@ -1015,3 +1015,73 @@ test('the AI check sees a task that the teammate wrote as its request, not as th
   assert.match(shown(check), /TASK-WORDS/);
   assert.doesNotMatch(section(check, 'user').join(), /TASK-WORDS/);
 });
+
+// ---------- more teammates in a thread ----------
+
+const invite = (t, ...bots) => api('POST', `/api/threads/${t}/members`, { members: bots.map((b) => b.id ?? b) });
+
+test('a teammate added to a thread reads what was said there and answers when mentioned, and the first still leads', async () => {
+  const [a, b] = [await newBot(), await newBot()];
+  const t = (await chat(a)).id;
+  await settle(t, `EARLIER-WORDS ${play('FIRST-ANSWER')}`);
+  const now = await invite(t, b);
+  assert.deepEqual([now.kind, now.members], ['group', [a.id, b.id]]);
+  const reply = await settle(t, `@${b.name} ${play('SECOND-ANSWER')}`);
+  assert.deepEqual([reply.author.id, reply.parts.at(-1).text], [b.id, 'SECOND-ANSWER']);
+  const sent = JSON.stringify(mock.requests.at(-1));
+  assert.match(sent, /EARLIER-WORDS/);
+  assert.match(sent, new RegExp(`\\[${a.name}\\]: FIRST-ANSWER`));
+  assert.equal((await settle(t, play('LEAD'))).author.id, a.id);
+});
+
+test('adding a teammate twice changes nothing, and a group chat takes more', async () => {
+  const [a, b, c] = [await newBot(), await newBot(), await newBot()];
+  const t = (await chat(a, { title: 'Growing' })).id;
+  assert.deepEqual([(await invite(t, a)).kind, (await invite(t, a)).members], ['chat', [a.id]]);
+  await invite(t, b, b);
+  await invite(t, b);
+  assert.deepEqual((await invite(t, c, a)).members, [a.id, b.id, c.id]);
+});
+
+test('teammates can be added only to threads and group chats', async () => {
+  const [a, b] = [await newBot(), await newBot()];
+  await assert.rejects(invite(await dm(a), b), /direct message/i);
+  await assert.rejects(invite((await chat(a, { title: 'Known' })).id, 'nobody'), /teammate/i);
+  await settle(await dm(a), play([['ask_teammate', { teammate: b.name, message: play('hi') }]], 'ok'));
+  const internal = (await threads()).find((t) => t.kind === 'internal' && t.members.includes(a.id));
+  await assert.rejects(invite(internal.id, await newBot()));
+});
+
+test('a thread that gets a teammate before its first message is still named after that message', async () => {
+  const [a, b] = [await newBot(), await newBot()];
+  const t = (await chat(a)).id;
+  await invite(t, b);
+  await settle(t, 'Plan the move');
+  assert.equal((await threads()).find((x) => x.id === t).title, 'Plan the move');
+});
+
+test('"Allow for this conversation" does not cover a teammate added later', async () => {
+  const [a, b] = [await newBot({ policy: 'auto' }), await newBot({ policy: 'auto' })];
+  const t = (await chat(a, { title: 'Allowed' })).id;
+  await answered(t, play([fetchPage()], [write()], 'ok'), 'conversation');
+  assert.equal((await threads()).find((x) => x.id === t).guardOff, true);
+  const now = await invite(t, b);
+  assert.ok(now.untrustedSince);
+  const { ask } = await answered(t, `@${b.name} ${play([write()], 'ok')}`, 'deny');
+  assert.equal(ask.guard, true);
+});
+
+test('the AI check still sees a task that the teammate wrote once the thread has more teammates', async () => {
+  const [a, b] = [await newBot(), await newBot()];
+  const [part] = tools(await settle(await dm(a), play([opens('Shared', `TASK-WORDS ${play('ok')}`)], 'ok')));
+  await invite(part.threadId, b);
+  const checkOf = async (bot) => {
+    const before = checks().length;
+    await settle(part.threadId, `@${bot.name} ${play([write()], 'ok')}`);
+    return checks().slice(before).at(-1);
+  };
+  const lead = await checkOf(a);
+  assert.match(shown(lead), /TASK-WORDS/);
+  assert.doesNotMatch(section(lead, 'user').join(), /TASK-WORDS/);
+  assert.doesNotMatch(shown(await checkOf(b)), /TASK-WORDS/, 'it is not a request to the other teammate');
+});

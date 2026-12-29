@@ -1324,6 +1324,16 @@ test('hooks Crew cannot run are listed, and a broken hooks file does not break t
   }
 });
 
+test('a teammate added to a thread does not make the hooks check its messages again', async () => {
+  const p = await hooked({ beforeSubmitPrompt: [['']] });
+  const [bot, added] = [await newBot({ plugins: [p.name] }), await newBot()];
+  const t = (await api('POST', '/api/threads', { members: [bot.id], kind: 'chat' })).id;
+  await settle(t, 'first');
+  await api('POST', `/api/threads/${t}/members`, { members: [added.id] });
+  await settle(t, `@${added.name} second`);
+  assert.deepEqual(p.ran().map((r) => r.i.prompt), ['first', `@${added.name} second`]);
+});
+
 test('sessionStart runs once per teammate and conversation; its context and environment stay', async () => {
   const p = await hooked({ sessionStart: [[`say({ additional_context: 'CONTEXT-ONE', env: { FROM_SESSION: 'yes', CURSOR_PROJECT_DIR: 'nope', 'bad name': 'x' } })`]], beforeSubmitPrompt: [['']], preToolUse: [['']] });
   const plain = await hooked({ SessionStart: [[`say('PLAIN-CONTEXT')`]] });
