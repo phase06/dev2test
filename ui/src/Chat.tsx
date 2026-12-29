@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { usd, type AutoSource, type Bot, type Message, type Part, type Runtime, type ServerEvent, type SkillInfo, type Thread } from './api';
+import { DraftFiles, MessageFiles, droppedFiles, pastedFiles, refusal, type DraftFile } from './attach';
 import { Markdown } from './md';
 import { Avatar, Icon } from './ui';
 
@@ -80,7 +81,7 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
       {asking && part.review && <div className="guard-note">The AI check wants you to look at this: {part.review.reason}</div>}
       {asking && part.guard && (
         <div className="guard-note">
-          This conversation contains content from outside (a web page, the browser or a connector), which could carry instructions
+          This conversation contains content from outside (a web page, the browser, a connector or an attached file), which could carry instructions
           planted for the teammate. Check this action is something you asked for.
         </div>
       )}
@@ -142,6 +143,7 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
           <time>{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
           {m.usage && <UsageBadge u={m.usage} cost={m.cost} />}
         </div>
+        {m.files && <MessageFiles rt={rt} threadId={m.threadId} files={m.files} />}
         {m.auto?.by === 'subagent' ? <Report text={m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n')} auto={m.auto} rt={rt} onOpenThread={onOpenThread} /> : m.parts.map((p, i) => (
           <Fragment key={(p.type === 'tool' ? p.id : 't') + i}>
             {i === foldAt && i > 0 && (
@@ -242,6 +244,9 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
   const [msgs, setMsgs] = useState<Message[] | null>(null);
   const meanwhile = useRef<ServerEvent[] | null>(null); // events since the messages began to load
   const [draft, setDraft] = useState('');
+  const [files, setFiles] = useState<DraftFile[]>([]);
+  const [sending, setSending] = useState(false);
+  const [dropping, setDropping] = useState(false);
   const [err, setErr] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -305,16 +310,39 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
 
   const send = async () => {
     const text = draft.trim();
-    if (!text) return;
+    if (sending || (!text && !files.length)) return;
     setDraft('');
+    setFiles([]);
     setErr('');
+    setSending(files.length > 0);
     stick.current = true;
     try {
-      await rt.client.post(`/api/threads/${thread.id}/messages`, { text });
+      const sent = await Promise.all(files.map((f) => rt.client.attach(thread.id, f.file, f.pasted)));
+      await rt.client.post(`/api/threads/${thread.id}/messages`, { text, files: sent.map((f) => f.id) });
     } catch (e: any) {
       setErr(e.message);
-      setDraft(text);
+      setDraft((now) => now || text);
+      setFiles((now) => [...files, ...now]);
+    } finally {
+      setSending(false);
     }
+  };
+
+  const attach = (more: DraftFile[] | null) => {
+    const all = [...files, ...(more ?? [])];
+    const why = more ? refusal(all) : 'A folder cannot be attached. Attach the files in it, or a zip of it.';
+    setErr(why);
+    if (!why) setFiles(all);
+    input.current?.focus();
+  };
+  const readOnly = thread.kind === 'internal';
+  const drop = {
+    onDragOver: (e: DragEvent) => !readOnly && e.dataTransfer.types.includes('Files') && setDropping(true),
+    onDragLeave: (e: DragEvent) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropping(false),
+    onDrop: (e: DragEvent) => {
+      setDropping(false);
+      if (!readOnly && e.dataTransfer.types.includes('Files')) attach(droppedFiles(e.dataTransfer));
+    },
   };
 
   const insert = (o: Option) => {
@@ -338,14 +366,14 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
 
   const kind = thread.parentId ? 'Subagent' : { dm: 'Direct message', chat: 'Thread', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
   return (
-    <div className="chat">
+    <div className={`chat ${dropping ? 'dropping' : ''}`} {...drop}>
       <header className="chat-head">
         <div className="chat-title">
           <h1>{thread.title}</h1>
           <span>{kind} · runs on {rt.info?.name ?? rt.conn.name}</span>
           {thread.untrustedSince && (
             <span className="badge" title={`Since ${new Date(thread.untrustedSince).toLocaleString()}. Teammates ask, or let an AI check look, before acting on it${thread.guardOff ? ' (turned off for this conversation)' : ''}.`}>
-              Contains web content{thread.guardOff ? ' · checks off' : ''}
+              Contains outside content{thread.guardOff ? ' · checks off' : ''}
             </span>
           )}
         </div>
@@ -383,7 +411,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
         ))}
       </div>
 
-      {thread.kind === 'internal' ? (
+      {readOnly ? (
         <div className="composer-note">{thread.parentId ? `This thread shows a subagent working for ${members[0]?.name ?? 'a teammate'}.` : 'This thread shows teammates delegating to each other.'} It's read-only.</div>
       ) : (
         <div className="composer">
@@ -397,6 +425,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
               {stop}
             </div>
           )}
+          <DraftFiles files={files} onRemove={(f) => setFiles(files.filter((x) => x !== f))} />
           <div className="composer-box">
             {menu && (
               <div className={`mention-menu ${menu.kind}`} role="listbox" id={listId} aria-label={menu.kind === 'mention' ? 'Teammates' : 'Skills'}>
@@ -409,8 +438,21 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
                 ))}
               </div>
             )}
+            <label className="btn ghost sm attach" title="Attach files. You can also drop them here, or paste a screenshot.">
+              <Icon name="clip" size={16} />
+              <input type="file" multiple aria-label="Attach files" onChange={(e) => {
+                attach([...(e.target.files ?? [])].map((file) => ({ file, pasted: false })));
+                e.target.value = ''; // so that the same file can be picked again
+              }} />
+            </label>
             <textarea
               ref={input}
+              onPaste={(e) => {
+                const pasted = pastedFiles(e.clipboardData);
+                if (!pasted.length) return;
+                e.preventDefault();
+                attach(pasted);
+              }}
               rows={1}
               value={draft}
               placeholder={thread.kind === 'group' ? 'Message the team — @mention to address someone' : `Message ${members[0]?.name ?? ''}`}
@@ -454,7 +496,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
               }}
             />
             {busy && !subs.length && stop}
-            <button className="btn primary sm" disabled={!draft.trim()} onClick={send} aria-label="Send"><Icon name="send" size={14} /></button>
+            <button className="btn primary sm" disabled={sending || !(draft.trim() || files.length)} onClick={send} aria-label="Send"><Icon name="send" size={14} /></button>
           </div>
         </div>
       )}

@@ -73,6 +73,13 @@ function Shell({ token, onBadToken, onToken }: { token: string; onBadToken: () =
   const [menu, setMenu] = useState(false);
   const [grouping, setGrouping] = useState(false);
   const [inviting, setInviting] = useState(''); // the id of the thread
+  // A file dropped beside a chat would otherwise replace the app.
+  useEffect(() => {
+    const keep = (e: DragEvent) => e.dataTransfer?.types.includes('Files') && e.preventDefault();
+    const events = ['dragover', 'drop'] as const;
+    events.forEach((n) => addEventListener(n, keep));
+    return () => events.forEach((n) => removeEventListener(n, keep));
+  }, []);
   const [rotating, setRotating] = useState<{ conn: Conn; name: string } | null>(null);
 
   useEffect(() => {
