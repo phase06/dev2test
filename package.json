@@ -1,6 +1,6 @@
 {
   "name": "crew",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Desktop agent app: AI teammates that run locally or on a remote VM, with any model provider.",
   "repository": "https://github.com/phase06/dev2test",
