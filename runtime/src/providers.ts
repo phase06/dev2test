@@ -97,6 +97,30 @@ export class ProviderError extends Error {
   }
 }
 
+/** How providers say that a request holds more than the model takes. The number, where there is one, is what it takes. */
+const TOO_LONG = [
+  /maximum (?:context|prompt|input) length (?:is|of) (\d+)/i, // OpenAI, OpenRouter, vLLM, xAI
+  /too long: \d+ tokens > (\d+) maximum/i, // Anthropic
+  /exceed context limit: [\d +]+> (\d+)/i, // Anthropic, with the reply's tokens counted in
+  /exceeds the available context size(?: \((\d+))?/i, // llama.cpp
+  /exceeds the maximum number of tokens allowed(?: \((\d+))?/i, // Gemini
+  /too large for model with (\d+) maximum context length/i, // Mistral
+  /current length is \d+ while limit is (\d+)/i, // Cerebras
+  /exceed model maximum \((\d+)\)/i, // Bedrock
+  /context_length_exceeded|exceeds the context window|longer than the model's context length|(?:prompt|input) is too long/i,
+];
+
+/** Whether the provider refused a request for its length, and how many tokens the model takes if it said so. Some say it in a stream that began well. */
+export function tooLong(e: unknown): { limit?: number } | null {
+  if (!(e instanceof Error) || (e instanceof ProviderError && (e.status === 429 || e.status >= 500))) return null;
+  const text = (e instanceof ProviderError ? e.body : e.message).replace(/(\d),(?=\d{3})/g, '$1');
+  for (const re of TOO_LONG) {
+    const m = re.exec(text);
+    if (m) return m[1] ? { limit: Number(m[1]) } : {};
+  }
+  return null;
+}
+
 /** Why the model declined, in its provider's words. Empty when it did not say. */
 export const whyDeclined = ({ refusal }: ChatResult) =>
   [refusal?.category && `category: ${refusal.category}`, refusal?.explanation?.replace(/\.\s*$/, '')].filter(Boolean).join(' — ');
