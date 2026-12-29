@@ -44,6 +44,14 @@ async function addProvider() {
   for (const end = Date.now() + 10_000; !priced() && Date.now() < end; await page.waitForTimeout(50))
     builtIn = await dlg.getByLabel(/ input price$/).evaluateAll((all) => all.map((i) => i.placeholder));
   if (!priced()) throw new Error(`Suggested Claude models without a built-in price: ${builtIn}`);
+  await dlg.locator('select').first().selectOption({ label: 'GitHub Copilot CLI' });
+  const save = dlg.getByRole('button', { name: 'Save', exact: true });
+  if (!(await save.isEnabled())) throw new Error('A Copilot plan needs no address or key');
+  await shot('copilot-plan');
+  await dlg.getByLabel('Models come from').selectOption('azure');
+  if (await save.isEnabled()) throw new Error('Azure needs an address');
+  await dlg.getByLabel('Base URL').fill('https://example.openai.azure.com');
+  await shot('copilot-azure');
   await dlg.locator('select').first().selectOption({ label: 'Custom OpenAI-compatible' });
   await dlg.getByLabel('Name', { exact: true }).fill('Company gateway');
   await dlg.getByLabel('Base URL').fill(mockUrl);

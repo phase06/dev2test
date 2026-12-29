@@ -2,7 +2,9 @@ export interface Provider {
   id: string;
   name: string;
   /** "openai" = any OpenAI-compatible /chat/completions endpoint (xAI, OpenAI, OpenRouter, Ollama, LM Studio, vLLM…) */
-  kind: 'openai' | 'anthropic';
+  kind: 'openai' | 'anthropic' | 'copilot';
+  /** Copilot only: the service at `baseUrl` that it uses, with `apiKey`. Unset: GitHub's own, on the user's Copilot plan. */
+  backend?: { type: 'openai' | 'azure' | 'anthropic'; wireApi?: 'completions' | 'responses' };
   baseUrl: string;
   apiKey?: string;
   /** Send the key raw in this header (e.g. "api-key" for Azure gateways). Default: Bearer / x-api-key. */

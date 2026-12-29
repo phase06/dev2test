@@ -6,6 +6,12 @@ import { Plugins } from './Plugins';
 import { MODES, THEMES, useTheme } from './theme';
 import { UpdateSettings } from './updates';
 
+const BACKEND_URL = {
+  azure: 'The address of your Azure resource, without a path.',
+  openai: 'The URL that /responses or /chat/completions is appended to — usually ends in /v1.',
+  anthropic: 'The host that /v1/messages is appended to.',
+};
+
 function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provider | null; onClose: () => void }) {
   const [p, setP] = useState<Provider>(initial ?? { id: '', name: 'xAI', kind: PRESETS[0].kind, baseUrl: PRESETS[0].baseUrl, apiKey: '', models: [] });
   const [preset, setPreset] = useState(0);
@@ -17,7 +23,11 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
   useEffect(() => {
     rt.client.get<Record<string, Price>>('/api/prices').then(setBuiltin, () => {});
   }, [rt.client]);
-  const known = (m: string) => builtin[m.split('/').pop()!.replace(/^anthropic\./, '')];
+  const copilot = p.kind === 'copilot';
+  const backend = copilot ? p.backend : undefined;
+  const plan = copilot && !backend;
+  const ready = plan || !!p.baseUrl;
+  const known = (m: string) => (plan ? ({} as typeof builtin) : builtin)[m.split('/').pop()!.replace(/^anthropic\./, '')];
   const setPrice = (m: string, k: 'input' | 'output', v: string) => {
     const prices = { ...(p.prices ?? {}) };
     const cur = prices[m] ?? { input: NaN, output: NaN };
@@ -29,7 +39,7 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
   const current = (): Provider => {
     // Keep only complete prices for models still listed.
     const prices = Object.fromEntries(Object.entries(p.prices ?? {}).filter(([m, v]) => modelList.includes(m) && v.input >= 0 && v.output >= 0));
-    return { ...p, models: modelList, prices };
+    return { ...p, backend, models: modelList, prices };
   };
 
   const run = async (label: string, fn: () => Promise<string>) => {
@@ -66,7 +76,7 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
     <Modal title={initial ? `Edit ${initial.name}` : 'Add model provider'} onClose={onClose}>
       {!initial && (
         <Field label="Provider">
-          <select value={preset} onChange={(e) => { const i = Number(e.target.value); const x = PRESETS[i]; setPreset(i); setP({ ...p, name: x.label.replace(/ \(.*/, ''), kind: x.kind, baseUrl: x.baseUrl }); setModels(x.models.join(', ')); }}>
+          <select value={preset} onChange={(e) => { const i = Number(e.target.value); const x = PRESETS[i]; setPreset(i); setP({ ...p, name: x.label.replace(/ \(.*/, ''), kind: x.kind, baseUrl: x.baseUrl, backend: undefined }); setModels(x.models.join(', ')); }}>
             {PRESETS.map((x, i) => <option key={x.label} value={i}>{x.label}</option>)}
           </select>
         </Field>
@@ -77,18 +87,42 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
           <select value={p.kind} onChange={(e) => setP({ ...p, kind: e.target.value as Provider['kind'] })}>
             <option value="openai">OpenAI-compatible (chat completions)</option>
             <option value="anthropic">Anthropic Messages</option>
+            <option value="copilot">GitHub Copilot CLI</option>
           </select>
         </Field>
       </div>
-      <Field label="Base URL" hint={p.kind === 'openai' ? 'The URL that /chat/completions is appended to — usually ends in /v1.' : 'The host that /v1/messages is appended to.'}>
-        <input value={p.baseUrl} onChange={(e) => setP({ ...p, baseUrl: e.target.value })} placeholder="https://your-gateway.example.com/v1" />
+      {copilot && (
+        <>
+          <p className="lede">Copilot CLI does the thinking; every action still goes through Crew's own tools, approvals and history. It must be installed on “{rt.info?.name}”: <code>npm install -g @github/copilot</code></p>
+          <div className="grid2">
+            <Field label="Models come from">
+              <select value={backend?.type ?? ''} onChange={(e) => setP({ ...p, backend: e.target.value ? { wireApi: 'responses', ...backend, type: e.target.value as NonNullable<Provider['backend']>['type'] } : undefined })}>
+                <option value="">Your GitHub Copilot plan</option>
+                <option value="azure">Azure OpenAI, with your key</option>
+                <option value="openai">OpenAI-compatible, with your key</option>
+                <option value="anthropic">Anthropic, with your key</option>
+              </select>
+            </Field>
+            {backend && backend.type !== 'anthropic' && (
+              <Field label="Wire API">
+                <select value={backend.wireApi} onChange={(e) => setP({ ...p, backend: { ...backend, wireApi: e.target.value as 'completions' | 'responses' } })}>
+                  <option value="responses">Responses (GPT-5 and later)</option>
+                  <option value="completions">Chat completions</option>
+                </select>
+              </Field>
+            )}
+          </div>
+        </>
+      )}
+      {!plan && <Field label="Base URL" hint={backend ? BACKEND_URL[backend.type] : p.kind === 'openai' ? 'The URL that /chat/completions is appended to — usually ends in /v1.' : 'The host that /v1/messages is appended to.'}>
+        <input value={p.baseUrl} onChange={(e) => setP({ ...p, baseUrl: e.target.value })} placeholder={backend?.type === 'azure' ? 'https://your-resource.openai.azure.com' : 'https://your-gateway.example.com/v1'} />
+      </Field>}
+      <Field label={plan ? 'GitHub token (optional)' : 'API key'} hint={`${plan ? 'Leave blank to use the account that “copilot login” signed in on that computer. Otherwise a fine-grained token with the “Copilot Requests” permission. ' : ''}Stored only on the runtime “${rt.info?.name}”, never sent back to this app. Or enter env:VARIABLE_NAME to read it from the runtime's environment, so it's never written to disk.`}>
+        <input type="password" value={p.apiKey || ''} onChange={(e) => setP({ ...p, apiKey: e.target.value })} placeholder={p.hasKey ? 'Saved — leave blank to keep' : backend ? 'the key of that service' : PRESETS[preset].keyHint} autoComplete="off" />
       </Field>
-      <Field label="API key" hint={`Stored only on the runtime “${rt.info?.name}”, never sent back to this app. Or enter env:VARIABLE_NAME to read it from the runtime's environment, so it's never written to disk.`}>
-        <input type="password" value={p.apiKey || ''} onChange={(e) => setP({ ...p, apiKey: e.target.value })} placeholder={p.hasKey ? 'Saved — leave blank to keep' : PRESETS[preset].keyHint} autoComplete="off" />
-      </Field>
-      <Field label="Key header" hint="Leave blank for the standard header. Azure-style gateways (“missing subscription key” errors) usually want api-key; the key is then sent as-is.">
-        <input value={p.keyHeader || ''} onChange={(e) => setP({ ...p, keyHeader: e.target.value })} placeholder={p.kind === 'openai' ? 'Authorization: Bearer …' : 'x-api-key'} />
-      </Field>
+      {!plan && <Field label="Key header" hint="Leave blank for the standard header. Azure-style gateways (“missing subscription key” errors) usually want api-key; the key is then sent as-is.">
+        <input value={p.keyHeader || ''} onChange={(e) => setP({ ...p, keyHeader: e.target.value })} placeholder={copilot ? 'the usual one for that service' : p.kind === 'openai' ? 'Authorization: Bearer …' : 'x-api-key'} />
+      </Field>}
       <Field label="Models" hint="Model ids offered when configuring a teammate, separated by commas or new lines.">
         <textarea rows={2} value={models} onChange={(e) => setModels(e.target.value)} placeholder="model-id-1, model-id-2" />
       </Field>
@@ -108,7 +142,7 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
           ))}
         </div>
       )}
-      <label className="check"><input type="checkbox" checked={p.stream !== false} onChange={(e) => setP({ ...p, stream: e.target.checked })} /> Stream responses <small>(turn off for gateways with broken tool-call streaming)</small></label>
+      {!copilot && <label className="check"><input type="checkbox" checked={p.stream !== false} onChange={(e) => setP({ ...p, stream: e.target.checked })} /> Stream responses <small>(turn off for gateways with broken tool-call streaming)</small></label>}
       {p.kind === 'anthropic' && (
         <label className="check">
           <input type="checkbox" checked={p.fallbacks ?? /^https:\/\/api\.anthropic\.com/.test(p.baseUrl.trim())} onChange={(e) => setP({ ...p, fallbacks: e.target.checked })} />
@@ -117,9 +151,9 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
       )}
       {msg && <div className={`note ${msg.ok ? 'ok' : 'error'}`}>{msg.text}</div>}
       <footer className="page-foot">
-        <button className="btn primary" onClick={saveIt} disabled={!p.name || !p.baseUrl}>Save</button>
-        <button className="btn" onClick={fetchModels} disabled={!!busy || !p.baseUrl}>{busy === 'models' ? 'Fetching…' : 'Fetch models'}</button>
-        <button className="btn" onClick={test} disabled={!!busy || !p.baseUrl}>{busy === 'test' ? 'Testing…' : 'Test'}</button>
+        <button className="btn primary" onClick={saveIt} disabled={!p.name || !ready}>Save</button>
+        <button className="btn" onClick={fetchModels} disabled={!!busy || !ready || !!backend}>{busy === 'models' ? 'Fetching…' : 'Fetch models'}</button>
+        <button className="btn" onClick={test} disabled={!!busy || !ready}>{busy === 'test' ? 'Testing…' : 'Test'}</button>
       </footer>
     </Modal>
   );
@@ -294,11 +328,11 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
 
       <section>
         <div className="row-head"><h3>Model providers</h3><button className="btn sm" onClick={() => setEditing('new')}><Icon name="plus" size={12} /> Add provider</button></div>
-        <p className="lede">Any OpenAI-compatible or Anthropic-compatible endpoint works — hosted APIs, your company gateway, or local models. Each teammate picks its own provider and model.</p>
+        <p className="lede">Any OpenAI-compatible or Anthropic-compatible endpoint works — hosted APIs, your company gateway, or local models — and so does GitHub Copilot CLI. Each teammate picks its own provider and model.</p>
         <ul className="list">
           {rt.config.providers.map((p) => (
             <li key={p.id}>
-              <div><strong>{p.name}</strong><small>{p.baseUrl} · {p.models.length ? `${p.models.length} models` : 'no models listed'}{p.hasKey ? '' : ' · no key'}</small></div>
+              <div><strong>{p.name}</strong><small>{p.kind === 'copilot' ? `GitHub Copilot CLI · ${p.backend ? p.baseUrl : 'your Copilot plan'}` : p.baseUrl} · {p.models.length ? `${p.models.length} models` : 'no models listed'}{p.hasKey || (p.kind === 'copilot' && !p.backend) ? '' : ' · no key'}</small></div>
               <button className="btn sm" onClick={() => setEditing(p)}>Edit</button>
               <button className="icon-btn" onClick={() => removeProvider(p)} aria-label={`Remove ${p.name}`}><Icon name="trash" size={14} /></button>
             </li>

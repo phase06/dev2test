@@ -3,6 +3,7 @@ import { db, HOME, save } from './store';
 import { version } from '../../package.json';
 import { createServer } from './server';
 import { resumeWork, startScheduler, suspendWork } from './agent';
+import { clearCopilot } from './copilot';
 import { stopMcp, syncMcp } from './mcp';
 import { stopServers } from './servers';
 import { closeBrowser } from './tools';
@@ -95,6 +96,7 @@ server.on('listening', () => {
 server.listen(port, host);
 
 prune();
+clearCopilot();
 resumeWork(Promise.all([syncMcp(db.config.mcpServers), detectEngine()]));
 startScheduler();
 

@@ -1,6 +1,6 @@
 import templates from './templates.json';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Attachment, Bot, Config, Connection, Ledger, PluginInfo, Routine, RuntimeInfo, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
+import type { Attachment, Bot, Config, Connection, Ledger, PluginInfo, Provider, Routine, RuntimeInfo, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
 
 export type Spend = Ledger & { monthlyLimit?: number; unpricedBots: string[] };
 
@@ -193,11 +193,12 @@ export function useRuntime(conn: Conn): Runtime {
   return { conn, client, ...state, reload, subscribe };
 }
 
-export const PRESETS: { label: string; kind: 'openai' | 'anthropic'; baseUrl: string; models: string[]; keyHint: string }[] = [
+export const PRESETS: { label: string; kind: Provider['kind']; baseUrl: string; models: string[]; keyHint: string }[] = [
   { label: 'xAI (Grok)', kind: 'openai', baseUrl: 'https://api.x.ai/v1', models: [], keyHint: 'xai-…' },
   { label: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', models: [], keyHint: 'sk-…' },
   { label: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com', models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'], keyHint: 'sk-ant-…' },
   { label: 'OpenRouter', kind: 'openai', baseUrl: 'https://openrouter.ai/api/v1', models: [], keyHint: 'sk-or-…' },
+  { label: 'GitHub Copilot CLI', kind: 'copilot', baseUrl: '', models: [], keyHint: 'not needed after copilot login' },
   { label: 'Ollama (local models)', kind: 'openai', baseUrl: 'http://localhost:11434/v1', models: [], keyHint: 'not needed' },
   { label: 'LM Studio (local models)', kind: 'openai', baseUrl: 'http://localhost:1234/v1', models: [], keyHint: 'not needed' },
   { label: 'Custom OpenAI-compatible', kind: 'openai', baseUrl: '', models: [], keyHint: 'if required' },

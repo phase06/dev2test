@@ -25,6 +25,7 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Work on code | Search by content or file name, reading any part of a long file, several edits of a file in one step (all or none), and commands that run in the background until the reply ends. A project's `AGENTS.md` is added to the first file of it that a teammate opens in a reply. |
 | Local or remote | Built-in local runtime; connect remote VMs from Settings; switch in the top-left menu; copy a bot across. |
 | Any model | OpenAI-compatible (xAI/Grok, OpenAI, OpenRouter, Ollama, LM Studio, vLLM, gateways) or Anthropic-compatible. Per-bot provider + model. Keys stay on the runtime. |
+| GitHub Copilot CLI | A provider that runs the installed Copilot CLI, on your Copilot plan or with your own Azure, OpenAI-compatible or Anthropic key. Copilot does the thinking. It has no tools of its own, so everything it does goes through Crew's tools with your approvals, limits and history. See [GitHub Copilot CLI](#github-copilot-cli). |
 | Teamwork | Group chats with a lead and `@mention` hand-offs; `ask_teammate` delegation from any chat (visible as its own thread). |
 | Skills and plugins | Installs plugins in the Cursor or Claude Code format from GitHub, a git URL or a folder on the runtime (Settings → Plugins), turned on per teammate. Type `/` in a chat to pick a skill. See [Skills and plugins](#skills-and-plugins). |
 | Threads | Besides the main direct message, you can have more threads with a teammate, each with its own history: press **New thread** in the chat, or ask the teammate to open one and work on something there. All of a teammate's threads share its workspace and memory. Press **Invite** to bring more teammates into a thread or group chat: they can read what was said so far, and answer when you @mention them. |
@@ -46,6 +47,24 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Prompt-injection defence | Output from web fetch, the browser and MCP connectors reaches the model wrapped as `<untrusted>` data, with a standing rule never to follow instructions in it. So does the output of shell commands that download: `curl`, `wget`, `git clone`/`fetch`/`pull` (also as `git -C repo pull`, or inside a loop), `gh`, `ssh`, `scp`, `rsync`, `nc`, HTTPie, PowerShell's `Invoke-WebRequest`, and inline fetches such as Python `urlopen` or `requests.get` and Node `fetch(` (a container with the network off is exempt). Once a conversation contains such content, commands, file changes, connector calls, memory writes, routines and delegation need approval even for autonomous teammates ("Allow for this conversation" or a per-teammate setting turns it off). A teammate set to "Ask when unsure" lets its AI check decide which of these need you. That check sees what you wrote, the teammate's profile, the earlier calls of the run and the action. It never sees what pages, connectors or other tools returned, because that could carry instructions meant for the check. When such a teammate asks another one for something, or is asked, the other conversation counts as holding outside content too. Conversation summaries keep that content marked as outside data, and the approvals stay on after summarising. Not covered: downloads by other means, such as a script file that fetches when run, and a downloaded file read in a different conversation. |
 | History | Every run (who, where, what started it, outcome, each tool call, what the AI check said and what you answered, cost) and every settings change (which fields; old and new values only for autonomy, isolation, limits, model and similar, never API keys or instructions) go to append-only monthly files in `history/`. The History page reads them and exports a month. Tool calls keep their first 300 characters of arguments, which can include sensitive data, so Settings → History can limit how many months are kept (`historyMonths`; 1 keeps only the current month). Older month files are deleted at startup, when the setting changes, and when a new month begins, and each deletion is logged as a `history.prune` change. Unset keeps everything. |
 | Spending limits | Each reply shows its cost. Monthly USD limits for the whole runtime (Settings → Spending), each teammate (profile) and each routine; checked before every model call, so a run stops at most one call past the limit and says why. Claude prices are built in; other models need a price per model on their provider, and are listed as "not counted" until they have one. |
+
+### GitHub Copilot CLI
+
+Install it where the runtime runs (`npm install -g @github/copilot`), then add the provider "GitHub Copilot CLI" in
+Settings and pick where its models come from:
+
+- **Your GitHub Copilot plan.** Run `copilot login` once in a terminal on that computer. On a server without a
+  browser or keyring, enter a fine-grained GitHub token with the "Copilot Requests" permission instead. "Fetch models"
+  lists what your plan offers.
+- **Your own key**, for Azure OpenAI, an OpenAI-compatible service or Anthropic. These settings match
+  `COPILOT_PROVIDER_TYPE`, `COPILOT_PROVIDER_BASE_URL`, `COPILOT_PROVIDER_API_KEY` and `COPILOT_PROVIDER_WIRE_API`.
+  Copilot then runs offline: it contacts your provider and nothing of GitHub.
+
+Each reply starts a Copilot process of its own in an empty folder that is deleted afterwards. From your own Copilot
+setup it takes the sign-in and nothing else: no hooks, plugins, MCP servers or instructions, because those would act
+without Crew's approvals. A teammate in a container still thinks with the Copilot on the host, while its tools run in
+the container. If `copilot` is not on the PATH, set `COPILOT_CLI_PATH`. Behind a proxy, `HTTPS_PROXY` and `NO_PROXY`
+of the runtime apply to Copilot too.
 
 ### Container isolation
 
@@ -282,6 +301,12 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   characters per token. That leaves out thinking that the provider does not show, and it takes no account of cached
   input when the provider reports usage only at the end. A reply is not counted when the provider had not begun to
   answer, or when quitting Crew cut it off.
+- **What a Copilot plan costs is not known to Crew.** GitHub bills plans by its own rules, so Crew counts the tokens
+  but no money unless you enter prices for the models, and spending limits don't stop such a teammate. With your own
+  key they work as for any provider.
+- **Copilot CLI adds a little to each reply:** about 2 seconds to start, about 300 MB of memory while it runs, and its
+  own instructions in front of Crew's. Each check of "Ask when unsure" and each summary starts one more. It tries a failing request up to five more times before Crew hears of it, which
+  took 53 seconds when rate-limited. It is tested with version 1.0.129. Never tried: a real Copilot plan or Azure.
 - **A routine's schedule is checked every 15 seconds** while Crew runs. A time that passes while it is off or the
   computer sleeps is skipped. As in standard cron, a schedule that names both a day of the month and a weekday runs
   on either: `0 9 1 * 1` is the 1st and every Monday.

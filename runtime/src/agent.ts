@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { Attachment, AutoSource, Bot, BotStatus, Message, Part, Review, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
+import { endCopilot } from './copilot';
 import { chat, estimateTokens, IMAGE_TOKENS, ProviderError, tooLong, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef, type Used } from './providers';
 import { HOME, closeStore, current, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
 import { attachmentsDir, dropAttachments, filesNote, placeAttachments } from './attachments';
@@ -1163,7 +1164,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         const size = estimateTokens(request);
         try {
           quietSince = Date.now();
-          return await call(request, defs, { onDelta, onNote, onThinking, onThought }).finally(onThought);
+          return await call(request, defs, { run: msg.id, onDelta, onNote, onThinking, onThought }).finally(onThought);
         } catch (e) {
           const refused = tooLong(e);
           if (!refused || abort.signal.aborted) throw e;
@@ -1286,6 +1287,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     }
   } finally {
     endJobs(msg.id);
+    endCopilot(msg.id);
     const routine = routineOf(thread);
     record({
       type: 'run',
