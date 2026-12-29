@@ -21,6 +21,17 @@ function describe(p: ToolPart): { label: string; detail: string } {
     case 'write_file': return { label: 'Write file', detail: a.path || '' };
     case 'edit_file': return { label: 'Edit file', detail: a.path || '' };
     case 'list_dir': return { label: 'List files', detail: a.path || '.' };
+    // Copilot's own
+    case 'bash': case 'powershell': return { label: a.mode === 'async' ? 'Shell in background' : 'Shell', detail: a.command || '' };
+    case 'read_bash': case 'read_powershell': return { label: 'Command output', detail: a.shellId || '' };
+    case 'stop_bash': case 'stop_powershell': return { label: 'Stop command', detail: a.shellId || '' };
+    case 'list_bash': case 'list_powershell': return { label: 'List commands', detail: '' };
+    case 'view': return { label: 'View', detail: a.path || '' };
+    case 'create': return { label: 'Write file', detail: a.path || '' };
+    case 'edit': return { label: 'Edit file', detail: a.path || '' };
+    case 'apply_patch': return { label: 'Change files', detail: (a.patch || '').match(/(?<=^\*\*\* (?:Add|Update|Delete) File: ).+/gm)?.join(', ') || '' };
+    case 'rg': case 'grep': case 'glob': return { label: p.name === 'glob' ? 'Find files' : 'Search', detail: [a.pattern, a.glob, a.paths && `in ${a.paths}`].filter(Boolean).join(' · ') };
+    case 'sql': return { label: 'To-do list', detail: a.description || '' };
     case 'web_search': return { label: 'Search the web', detail: a.query || '' };
     case 'web_fetch': return { label: 'Fetch page', detail: a.url || '' };
     case 'browser': return { label: `Browser · ${a.action}`, detail: a.url || a.selector || '' };

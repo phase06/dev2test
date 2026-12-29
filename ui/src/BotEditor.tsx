@@ -241,6 +241,23 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
             </label>
           ))}
         </div>
+        {rt.config?.providers.find((p) => p.id === d.providerId)?.kind === 'copilot' && (
+          <>
+            <div className="radio-cards">
+              <label className={d.toolset === 'copilot' ? '' : 'on'}>
+                <input type="radio" name="toolset" checked={d.toolset !== 'copilot'} onChange={() => set({ toolset: 'crew' })} />
+                <strong>Crew's tools</strong>
+                <span>Terminal and files work as for your other teammates, in a container too.</span>
+              </label>
+              <label className={d.toolset === 'copilot' ? 'on' : ''}>
+                <input type="radio" name="toolset" checked={d.toolset === 'copilot'} onChange={() => set({ toolset: 'copilot' })} />
+                <strong>Copilot's tools</strong>
+                <span>Copilot's own terminal, file and search tools and its to-do list. Crew still checks each call as set under Autonomy.</span>
+              </label>
+            </div>
+            {d.toolset === 'copilot' && d.isolation === 'container' && <div className="note">Copilot's tools can't run in a container, so this teammate uses Crew's until you choose “Host” above.</div>}
+          </>
+        )}
       </section>
 
       {rt.plugins.length > 0 && (

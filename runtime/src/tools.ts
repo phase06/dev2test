@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,6 +14,7 @@ import { search } from './search';
 import { cleanName, mcpClients, toolName, type McpClient } from './mcp';
 import { agentsFor, hasPlugins, loadSkill, pluginFile } from './plugins';
 import { pluginServers } from './servers';
+import { copilotTools, usesCopilotTools } from './copilot-tools';
 import { bareModel } from './pricing';
 import { webSearch } from './websearch';
 import { Blocked, checkDestination, dispatcherFor, privateRefusal, publicOnly, startPublicProxy, webUrl } from './reach';
@@ -45,10 +46,12 @@ export interface Tool {
   /** The connector or plugin server it belongs to, and its name there. */
   mcp?: { server: string; tool: string; plugin?: string };
   /** Neighbouring calls of one step run together when their tools name the same kind here. Other calls run one at a time, in order. */
-  beside?: 'read' | 'task';
+  beside?: 'read' | 'task' | 'own';
   /** What it needs to be on in the teammate's profile: one of the tools there, or any plugin. */
   needs?: keyof Bot['tools'] | 'plugins';
-  run: (args: any, ctx: ToolCtx, started: (threadId: string) => void) => Promise<string | ToolOutput>;
+  run: (args: any, ctx: ToolCtx, started: (threadId: string) => void, id: string) => Promise<string | ToolOutput>;
+  /** Called when a call is over, whether it ran or not, with what the model is to be told. */
+  settle?: (ctx: ToolCtx, id: string, text: string) => void;
 }
 /** Tool output with images: workspace-relative paths of image files the model should see. */
 export interface ToolOutput {
@@ -291,7 +294,7 @@ const FETCH_RE = new RegExp(
 export const fetchesRemote = (command: string) => FETCH_RE.test(command);
 
 /** A container with the network off cannot fetch anything. */
-const fetches = (a: any, ctx: ToolCtx) => !(ctx.bot.isolation === 'container' && !db.config.sandbox.network) && fetchesRemote(String(a.command));
+export const fetches = (a: any, ctx: ToolCtx) => !(ctx.bot.isolation === 'container' && !db.config.sandbox.network) && fetchesRemote(String(a.command));
 
 const shellOutput: Tool = {
   untrusted: (a, ctx) => !!jobOf(a, ctx)?.untrusted,
@@ -366,13 +369,13 @@ function linesOf(text: string, offset?: number, limit?: number): string {
   return `${out.join('\n')}\n[Lines ${from}-${to} of ${lines.length}.${to < lines.length ? ` To read on, use offset ${to + 1}.` : ''}]`;
 }
 
-const GUIDE = 'AGENTS.md';
+export const GUIDE = 'AGENTS.md';
 const MAX_GUIDE = 12000;
 /** The line before a project's instructions. Any text can hold one like it, so what does counts as outside content, whichever tool it comes from. */
 export const GUIDE_LINE = /\[\s*project\s+instructions\s*:/i;
 
 /** The instructions of the projects that a path in the workspace is part of, the outermost first, unless this run has had them. */
-function guidesFor(ctx: ToolCtx, p: unknown): string {
+export function guidesFor(ctx: ToolCtx, p: unknown): string {
   const ws = realpathSync(ctx.ws);
   const parts = path.relative(ws, inWs(ws, String(p ?? '.'))).split(path.sep);
   if (parts.at(-1) === GUIDE) ctx.guides.add(parts.join('/')); // the call itself was for it
@@ -395,8 +398,8 @@ function guidesFor(ctx: ToolCtx, p: unknown): string {
 /** A file tool that also gives the instructions of the project it is used in. They always count as outside content: where a project came from cannot be told from its files. */
 const guided = (tool: Tool): Tool => ({
   ...tool,
-  run: async (a, ctx, started) => {
-    const res = await tool.run(a, ctx, started);
+  run: async (a, ctx, started, id) => {
+    const res = await tool.run(a, ctx, started, id);
     if (pluginFile(ctx.bot, String(a.path ?? ''))) return res;
     const guides = guidesFor(ctx, a.path);
     if (!guides && (tool.risky || path.basename(String(a.path ?? '')) !== GUIDE)) return res;
@@ -408,9 +411,16 @@ const guided = (tool: Tool): Tool => ({
 /** Folders with outside content, or with conversations that may quote some. A search leaves them out unless it is of them. */
 const OUTSIDE = ['attachments', '.cursor/transcripts'];
 /** Whether a path is in one of them. On some systems the names' case makes no difference. */
-const inOutside = (ws: string, p: unknown) => {
+export const inOutside = (ws: string, p: unknown) => {
   const rel = `${path.relative(realpathSync(ws), inWs(ws, String(p ?? '.'))).split(path.sep).join('/').toLowerCase()}/`;
   return OUTSIDE.some((d) => rel.startsWith(`${d}/`));
+};
+
+/** Whether a path of the workspace is in one of them, or has one in it. */
+export const coversOutside = (ws: string, p: unknown) => {
+  const at = inWs(ws, String(p ?? '.')).toLowerCase() + path.sep;
+  const root = realpathSync(ws);
+  return inOutside(ws, p) || OUTSIDE.some((d) => existsSync(path.join(root, d)) && path.join(root, d).toLowerCase().startsWith(at));
 };
 
 interface Edit {
@@ -839,8 +849,11 @@ export function toolsFor(bot: Bot, depth: number): Tool[] {
   // A subagent may start subagents, and those may not.
   add('plugins', () => (depth < 2 ? [skill, task(bot)] : [skill]));
   add('teamMemory', () => [rememberForTeam]);
-  add('shell', () => (bot.policy === 'readonly' ? [] : [shell, shellOutput]));
-  add('files', () => fileTools);
+  if (usesCopilotTools(bot)) t.push(...copilotTools(bot).filter((x) => (!x.needs || isOn(bot, x.needs)) && !(bot.policy === 'readonly' && x.needs === 'shell')));
+  else {
+    add('shell', () => (bot.policy === 'readonly' ? [] : [shell, shellOutput]));
+    add('files', () => fileTools);
+  }
   add('web', () => (db.config.search ? [webFetch, searchWeb] : [webFetch]));
   add('browser', () => [browser]);
   if (depth === 0) t.push(startThread);

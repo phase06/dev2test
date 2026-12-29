@@ -21,11 +21,11 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Feature | What it does |
 |---|---|
 | Teammates | Named bots with a role, instructions, model, autonomy level and capabilities. Templates included. |
-| Own computer | Terminal, workspace files, web fetch, web search (needs a service, see below), optional headless browser (Playwright). |
+| Own computer | Terminal, workspace files, web fetch, web search (needs a service, see [Web search](#web-search)), optional headless browser (Playwright). |
 | Work on code | Search by content or file name, reading any part of a long file, several edits of a file in one step (all or none), and commands that run in the background until the reply ends. A project's `AGENTS.md` is added to the first file of it that a teammate opens in a reply. |
 | Local or remote | Built-in local runtime; connect remote VMs from Settings; switch in the top-left menu; copy a bot across. |
 | Any model | OpenAI-compatible (xAI/Grok, OpenAI, OpenRouter, Ollama, LM Studio, vLLM, gateways) or Anthropic-compatible. Per-bot provider + model. Keys stay on the runtime. |
-| GitHub Copilot CLI | A provider that runs the installed Copilot CLI, on your Copilot plan or with your own Azure, OpenAI-compatible or Anthropic key. Copilot does the thinking. It has no tools of its own, so everything it does goes through Crew's tools with your approvals, limits and history. See [GitHub Copilot CLI](#github-copilot-cli). |
+| GitHub Copilot CLI | A provider that runs the installed Copilot CLI, on your Copilot plan or with your own Azure, OpenAI-compatible or Anthropic key. Copilot does the thinking. Each teammate uses either Crew's tools or Copilot's own, and both go through your approvals, limits and history. See [GitHub Copilot CLI](#github-copilot-cli). |
 | Teamwork | Group chats with a lead and `@mention` hand-offs; `ask_teammate` delegation from any chat (visible as its own thread). |
 | Skills and plugins | Installs plugins in the Cursor or Claude Code format from GitHub, a git URL or a folder on the runtime (Settings → Plugins), turned on per teammate. Type `/` in a chat to pick a skill. See [Skills and plugins](#skills-and-plugins). |
 | Threads | Besides the main direct message, you can have more threads with a teammate, each with its own history: press **New thread** in the chat, or ask the teammate to open one and work on something there. All of a teammate's threads share its workspace and memory. Press **Invite** to bring more teammates into a thread or group chat: they can read what was said so far, and answer when you @mention them. |
@@ -65,6 +65,30 @@ setup it takes the sign-in and nothing else: no hooks, plugins, MCP servers or i
 without Crew's approvals. A teammate in a container still thinks with the Copilot on the host, while its tools run in
 the container. If `copilot` is not on the PATH, set `COPILOT_CLI_PATH`. Behind a proxy, `HTTPS_PROXY` and `NO_PROXY`
 of the runtime apply to Copilot too.
+
+**Crew's tools or Copilot's.** A teammate's profile has this choice under Capabilities.
+
+| | Crew's tools (default) | Copilot's tools |
+|---|---|---|
+| Terminal and files | Crew's `shell`, `read_file`, `write_file`, `edit_file`, `list_dir`, `search` | Copilot's `bash` or `powershell`, `view`, `create`, `edit`, `apply_patch`, `rg`, `glob` |
+| To-do list | none | Copilot's `sql`, kept until the reply ends |
+| Web, browser, connectors, memory, delegation, skills, subagents | Crew's | Crew's |
+| Where they run | host or container | host only; in a container the teammate gets Crew's |
+
+Copilot asks Crew before each call of its own tools. The call then waits for your approval, a plugin's hooks or the AI
+check like any other, file tools are refused outside the workspace, and Stop ends a running command. Copilot starts the
+calls of one step together, once you have answered all of them. Its remaining tools (its subagents, skills, workflows
+and session store) stay off, because Crew has its own or could not test them.
+
+### Web search
+
+Choose a service in Settings → Web search. Teammates with "Web" on then get a `web_search` tool.
+
+- **Tavily** and **Brave Search** need an API key from their website. Both charge above a free amount.
+- **SearXNG** is a search server that you run yourself. Enter its address, and turn on the `json` format in its settings.
+
+What a teammate searches for goes to that service. Its fees don't count in Crew's spending. Results count as outside
+content, like web pages.
 
 ### Container isolation
 
@@ -307,6 +331,11 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 - **Copilot CLI adds a little to each reply:** about 2 seconds to start, about 300 MB of memory while it runs, and its
   own instructions in front of Crew's. Each check of "Ask when unsure" and each summary starts one more. It tries a failing request up to five more times before Crew hears of it, which
   took 53 seconds when rate-limited. It is tested with version 1.0.129. Never tried: a real Copilot plan or Azure.
+- **Copilot's own tools depend on Copilot asking first.** Crew has it ask through a hook, and stops the reply if a call
+  was made without. Another version of Copilot CLI could change how that works, and Crew would notice only after that
+  call. As with Crew's own terminal, a command on the host can reach everything your user can. Commands that Copilot
+  leaves running end with the reply. Their Windows form is tested only with a stand-in for Copilot.
+- **Web search was tested against stand-ins** for the three services, never with a real key.
 - **A routine's schedule is checked every 15 seconds** while Crew runs. A time that passes while it is off or the
   computer sleeps is skipped. As in standard cron, a schedule that names both a day of the month and a weekday runs
   on either: `0 9 1 * 1` is the 1st and every Monday.

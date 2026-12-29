@@ -3,6 +3,7 @@
 import { fork } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -745,6 +746,38 @@ try {
   if ((await page.getByText('Continued after a restart').count()) !== 1) errors.push('the restart is not shown once');
   if (await page.getByText(/Can't reach/).count()) errors.push('the window still says the runtime is gone');
   await shot('continued-after-restart');
+
+  // Web search with one's own server, and a Copilot teammate's choice of tools.
+  const search = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results: [{ title: 'A found page', url: 'https://example.com/a', content: 'x' }] })));
+  await new Promise((r) => search.listen(0, '127.0.0.1', r));
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Search with').selectOption('searxng');
+  await page.getByLabel('Server address').fill(`http://127.0.0.1:${search.address().port}`);
+  await page.getByRole('button', { name: 'Test search' }).click();
+  await page.getByText('Works. First result: A found page').waitFor();
+  await page.getByRole('button', { name: 'Save web search' }).click();
+  await page.getByText('Saved. Teammates with “Web” on can search').waitFor();
+  await page.getByLabel('Search with').scrollIntoViewIfNeeded();
+  await shot('web-search');
+  search.close();
+  const ask = (method, p, body) => localApi(method, p, body, homeToken);
+  const { providers } = await ask('GET', '/api/config');
+  await ask('PUT', '/api/config', { providers: [...providers, { id: 'cop', name: 'Copilot', kind: 'copilot', models: ['gpt-5.5'] }] });
+  await ask('POST', '/api/bots', { name: 'Cody', role: 'Coder', providerId: 'cop', model: 'gpt-5.5', isolation: 'host', policy: 'ask' });
+  await page.reload();
+  const toolset = async () => (await ask('GET', '/api/bots')).find((b) => b.name === 'Cody').toolset;
+  await page.getByRole('button', { name: 'Edit Cody' }).click({ force: true });
+  await page.getByText("Copilot's tools", { exact: true }).click();
+  await page.getByText("Copilot's tools", { exact: true }).scrollIntoViewIfNeeded();
+  await shot('copilot-tools');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByText('Saved.').waitFor();
+  if ((await toolset()) !== 'copilot') errors.push("Copilot's tools were not saved");
+  await page.getByText("Crew's tools", { exact: true }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  for (const end = Date.now() + 5000; (await toolset()) && Date.now() < end; ) await page.waitForTimeout(50);
+  if (await toolset()) errors.push("going back to Crew's tools was not saved");
 
   // Phone width must not scroll sideways.
   await page.setViewportSize({ width: 390, height: 800 });

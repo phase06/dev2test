@@ -98,6 +98,7 @@ function botFrom(body: any, old?: Bot): Bot {
     guard: typeof body.guard === 'boolean' ? body.guard : old?.guard ?? true,
     isolation: ['host', 'container'].includes(body.isolation) ? body.isolation : old?.isolation || (sandboxInfo().available ? 'container' : 'host'),
     tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false, ...(old?.tools || {}), ...(body.tools || {}) },
+    toolset: (body.toolset ?? old?.toolset) === 'copilot' ? 'copilot' : undefined,
     // A plugin removed while the profile was open is dropped; the rest of the choice stands.
     plugins: Array.isArray(body.plugins) ? [...new Set<string>(body.plugins)].filter((n) => db.plugins.some((p) => p.name === n)) : old?.plugins,
     createdAt: old?.createdAt || Date.now(),

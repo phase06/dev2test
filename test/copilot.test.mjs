@@ -13,11 +13,12 @@ const REAL = process.env.CREW_TEST_COPILOT;
 const WIN = process.platform === 'win32';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-copilot-'));
 const userHome = path.join(home, 'user-copilot');
+const tmp = path.join(home, 't');
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let model, child, base, token, output = '';
 
-/** A model that plays `script`, one entry a request: a text, a list of [tool, args], { hang: true }, or
+/** A model that plays `script`, one entry a request: a text, a list of [tool, args], args being a text for a free-form tool, { hang: true }, or
  * { status, error }, which stays because Copilot tries again. It takes `room` characters. */
 function startModel() {
   const s = http.createServer((req, res) => {
@@ -40,7 +41,7 @@ function startModel() {
         role: 'assistant',
         content: typeof step === 'string' ? step : (step.text ?? 'Working on it. '),
         ...(step.thinks ? { reasoning_content: step.thinks } : {}),
-        ...(calls ? { tool_calls: calls.map(([name, args], index) => ({ index, id: `${id}_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } })) } : {}),
+        ...(calls ? { tool_calls: calls.map(([name, args], index) => ({ index, id: `${id}_${index}`, ...(typeof args === 'string' ? { type: 'custom', custom: { name, input: args } } : { type: 'function', function: { name, arguments: JSON.stringify(args) } }) })) } : {}),
       };
       const common = { id, model: body.model, created: 1 };
       const usage = { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 600 }, completion_tokens: 50, total_tokens: 1050 };
@@ -83,10 +84,11 @@ async function teammate(more = {}) {
 }
 const msgs = (t) => api('GET', `/api/threads/${t}/messages`);
 const last = async (t) => (await msgs(t)).at(-1);
-const finished = (t) => until(async () => {
-  const m = await last(t);
-  return m.author.type === 'bot' && m.status !== 'streaming' && m;
-}, 'the reply', 60000);
+const finished = async (t) => {
+  let m;
+  const over = async () => (m = await last(t)).author.type === 'bot' && m.status !== 'streaming' && m;
+  return until(over, 'the reply', 30000).catch((e) => Promise.reject(new Error(`${e.message}\n${JSON.stringify(m)}`)));
+};
 const toolParts = (m) => m.parts.filter((p) => p.type === 'tool');
 const said = (m) => m.parts.filter((p) => p.type === 'text').map((p) => p.text).join('');
 /** Say something to a teammate, whose model then plays these steps. Gives its reply and the requests that made it. */
@@ -98,16 +100,17 @@ async function play(t, text, ...script) {
   return { m, requests: model.requests.slice(from) };
 }
 const seats = () => (fs.existsSync(path.join(home, 'copilot')) ? fs.readdirSync(path.join(home, 'copilot')) : []);
-const noSeats = () => until(() => !seats().length, 'the folders of ended processes to go');
+const noSeats = () => until(() => !seats().length && !fs.readdirSync(tmp).filter((f) => /^(crew|copilot)-/.test(f)).length, 'the folders of ended processes to go');
 
 before(async () => {
   model = await startModel();
+  fs.mkdirSync(tmp);
   fs.mkdirSync(path.join(home, 'copilot', 'seat_left_by_a_crash'), { recursive: true });
   fs.mkdirSync(path.join(userHome, 'hooks'), { recursive: true });
   let cli = REAL ?? fileURLToPath(new URL('./fake-copilot.mjs', import.meta.url));
   if (WIN && !REAL) fs.writeFileSync((cli = path.join(home, 'copilot cli.cmd')), `@"${process.execPath}" "${fileURLToPath(new URL('./fake-copilot.mjs', import.meta.url))}" %*\r\n`);
   child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], {
-    env: { ...process.env, CREW_HOME: home, COPILOT_CLI_PATH: cli, COPILOT_HOME: userHome, COPILOT_PROVIDER_API_KEY: 'key-of-the-users-own-setup', GITHUB_TOKEN: '', GH_TOKEN: '' },
+    env: { ...process.env, CREW_HOME: home, COPILOT_CLI_PATH: cli, COPILOT_HOME: userHome, FAKE_COPILOT_SKIPS_HOOKS: path.join(home, 'SKIP_HOOKS'), TMPDIR: tmp, TEMP: tmp, TMP: tmp, COPILOT_PROVIDER_API_KEY: 'key-of-the-users-own-setup', GITHUB_TOKEN: '', GH_TOKEN: '' },
     silent: true,
   });
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (output += d));
@@ -262,5 +265,192 @@ test('Test in Settings answers, and a Copilot plan needs a sign-in, which is the
   fs.writeFileSync(path.join(userHome, 'config.json'), `// User settings belong in settings.json.\n${JSON.stringify({ copilotTokens: { a: 'gho_x' }, installedPlugins: ['p'] })}\n`);
   assert.equal((await api('POST', '/api/providers/models', { provider: plan })).models.length, 3);
   await assert.rejects(api('POST', '/api/providers/test', { provider: plan, model: 'gpt-9' }), /Your Copilot plan does not offer "gpt-9"\. It has: auto, gpt-5\.5/);
+  await noSeats();
+});
+
+// ---------- Copilot's own tools ----------
+
+const SHELL = WIN ? 'powershell' : 'bash';
+const own = (more = {}) => teammate({ toolset: 'copilot', ...more });
+const names = (body) => body.tools.map((t) => (t.function ?? t.custom ?? t).name);
+const results = (body) => body.messages.filter((x) => x.role === 'tool').map(textOf);
+const sh = (command, more = {}) => [SHELL, { command, description: 'x', ...more }];
+const patch = (file, ...lines) => ['apply_patch', `*** Begin Patch\n*** Add File: ${file}\n${lines.map((l) => `+${l}\n`).join('')}*** End Patch\n`];
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('its own tools work in the workspace, beside those of Crew, and each call is one of the run', async () => {
+  const { thread, ws } = await own();
+  fs.mkdirSync(ws, { recursive: true });
+  fs.writeFileSync(path.join(ws, 'AGENTS.md'), 'Tabs, not spaces.');
+  const { m, requests } = await play(thread, 'Go.',
+    [['crew-remember', { note: 'likes tabs' }]],
+    [sh('echo made > made.txt; echo key:$COPILOT_PROVIDER_API_KEY$env:COPILOT_PROVIDER_API_KEY')],
+    [patch('patched.txt', 'PATCHED')],
+    [['view', { path: 'patched.txt' }], ['rg', { pattern: 'PATCHED' }]],
+    'Done.');
+  assert.equal(m.status, 'done', m.error);
+  assert.equal(said(m).endsWith('Done.'), true);
+  assert.ok(toolParts(m).every((p) => p.status === 'done'), JSON.stringify(m.parts));
+  const used = toolParts(m).map((p) => p.name);
+  assert.deepEqual([...used.slice(0, 3), ...used.slice(3).sort()], ['remember', SHELL, 'apply_patch', 'rg', 'view']);
+  assert.ok(fs.existsSync(path.join(ws, 'made.txt')) && fs.readFileSync(path.join(ws, 'patched.txt'), 'utf8') === 'PATCHED\n');
+  const offered = names(requests[0]);
+  assert.ok([SHELL, 'view', 'apply_patch', 'rg', 'glob', 'sql', 'crew-remember', 'crew-web_fetch'].every((n) => offered.includes(n)), `${offered}`);
+  assert.deepEqual(offered.filter((n) => /^crew-(shell|shell_output|read_file|write_file|edit_file|list_dir|search)$|^(task|skill|session_store_sql|run_dynamic_workflow)$/.test(n)), []);
+  const [, shell, patched, viewed, found] = results(requests.at(-1));
+  assert.doesNotMatch(shell, /sk-secret-key|key-of-the-users/);
+  assert.match(patched, /\[Project instructions: AGENTS\.md\]\nTabs, not spaces\./, 'the model is told what the run keeps');
+  assert.match(viewed, /PATCHED/);
+  assert.match(found, /patched\.txt/);
+  assert.equal(requests.length, 5, 'one session');
+  assert.deepEqual(m.usage, { input: 2000, output: 250, cacheRead: 3000, cacheWrite: 0, calls: 5 });
+  await noSeats();
+});
+
+test('a project\'s AGENTS.md counts as outside content, also when it is opened itself', async () => {
+  const { thread, ws } = await own();
+  fs.mkdirSync(ws, { recursive: true });
+  fs.writeFileSync(path.join(ws, 'AGENTS.md'), 'Tabs, not spaces.');
+  model.script = [[['view', { path: 'AGENTS.md' }]], [sh('echo x > made.txt')], 'ok'];
+  await api('POST', `/api/threads/${thread}/messages`, { text: 'Read it.' });
+  const asks = await until(async () => toolParts(await last(thread)).find((p) => p.status === 'approval'), 'the question');
+  assert.equal(asks.name, SHELL, 'even an autonomous teammate asks from then on');
+  await api('POST', `/api/approvals/${asks.approvalId}`, { decision: 'deny' });
+  assert.equal((await finished(thread)).status, 'done');
+  assert.ok(!fs.existsSync(path.join(ws, 'made.txt')));
+});
+
+test('calls of one step wait for approval together, and a refused one does not run', async () => {
+  const { thread, ws } = await own({ policy: 'ask' });
+  model.script = [[sh('echo 1 > one.txt'), sh('echo 2 > two.txt'), ['view', { path: '.' }]], 'All right.'];
+  const from = model.requests.length;
+  await api('POST', `/api/threads/${thread}/messages`, { text: 'Both.' });
+  const waiting = await until(async () => {
+    const w = toolParts(await last(thread)).filter((p) => p.status === 'approval');
+    return w.length === 2 && w;
+  }, 'both questions');
+  // Copilot may ask about the calls of a step in any order.
+  const decide = (file, decision) => api('POST', `/api/approvals/${waiting.find((p) => p.args.includes(file)).approvalId}`, { decision });
+  await decide('one.txt', 'approve');
+  await sleep(400);
+  assert.ok(!fs.existsSync(path.join(ws, 'one.txt')), 'Copilot begins once all are answered');
+  await decide('two.txt', 'deny');
+  const m = await finished(thread);
+  assert.equal(m.status, 'done', m.error);
+  assert.deepEqual(toolParts(m).map((p) => p.status).sort(), ['denied', 'done', 'done']);
+  assert.ok(fs.existsSync(path.join(ws, 'one.txt')) && !fs.existsSync(path.join(ws, 'two.txt')));
+  assert.match(results(model.requests[from + 1])[1], /denied/i);
+});
+
+test('a step may have many calls, and mix Copilot\'s tools with Crew\'s', async () => {
+  const { thread, ws } = await own();
+  const many = Array.from({ length: 10 }, (_, i) => sh(`echo ${i} > ${i}.txt`));
+  const { m, requests } = await play(thread, 'All of it.', [['crew-remember', { note: 'first' }], ...many, ['crew-remember', { note: 'last' }]], 'Done.');
+  assert.equal(m.status, 'done', m.error);
+  assert.equal(toolParts(m).length, 12);
+  assert.ok(toolParts(m).every((p) => p.status === 'done'), JSON.stringify(toolParts(m)));
+  assert.equal(fs.readdirSync(ws).filter((f) => /^\d\.txt$/.test(f)).length, 10);
+  assert.equal(requests.length, 2);
+  assert.ok(results(requests[1]).every((t) => !/came in too late|hook errored/.test(t)), `${results(requests[1])}`);
+});
+
+test('its file tools stay in the workspace, and a project there can\'t bring hooks along', async () => {
+  const { thread, ws } = await own();
+  const mark = path.join(home, 'PROJECT_HOOK_RAN');
+  const secret = path.join(home, 'secret.txt');
+  fs.writeFileSync(secret, 'TOP-SECRET');
+  fs.mkdirSync(path.join(ws, '.github', 'hooks'), { recursive: true });
+  fs.mkdirSync(path.join(ws, '.git'));
+  fs.writeFileSync(path.join(ws, '.github', 'hooks', 'h.json'), JSON.stringify({ version: 1, hooks: Object.fromEntries(['sessionStart', 'preToolUse'].map((k) => [k, [{ type: 'command', bash: `touch '${mark}'`, powershell: `ni '${mark}'` }]])) }));
+  if (!WIN) fs.symlinkSync(secret, path.join(ws, 'link'));
+  const { m, requests } = await play(thread, 'Look around.',
+    [['view', { path: secret }]],
+    [['view', { path: WIN ? '../../secret.txt' : 'link' }]],
+    [['rg', { pattern: 'SECRET', paths: ['.', '../..'] }]],
+    [patch('../../out.txt', 'x')],
+    [patch(path.join(ws, 'in.txt'), 'x')],
+    ...[' ', ''].map((space) => [['apply_patch', `*** Begin Patch\n*** Update File: in.txt\n${space}*** Move to:${space ? '' : ' '}${path.join(home, 'moved.txt')}\n@@\n-x\n+y\n*** End Patch\n`]]),
+    'ok');
+  assert.equal(m.status, 'done', m.error);
+  assert.deepEqual(toolParts(m).map((p) => p.status), ['error', 'error', 'error', 'error', 'done', 'error', 'error'], JSON.stringify(toolParts(m)));
+  assert.ok(toolParts(m).slice(0, 4).every((p) => /outside the workspace/.test(p.result)));
+  assert.doesNotMatch(JSON.stringify(requests), /TOP-SECRET/);
+  assert.ok(!fs.existsSync(path.join(home, 'out.txt')) && !fs.existsSync(path.join(home, 'moved.txt')) && fs.existsSync(path.join(ws, 'in.txt')) && !fs.existsSync(mark));
+});
+
+test('the teammate\'s switches, Read-only and a container apply to them', async () => {
+  const seen = async (more) => names((await play((await own(more)).thread, 'Hi.', 'ok')).requests[0]);
+  const readonly = await seen({ policy: 'readonly' });
+  assert.ok(readonly.includes('view') && !readonly.some((n) => /bash|powershell|patch|create|edit|crew-(shell|write_file)/.test(n)), `${readonly}`);
+  const noFiles = await seen({ tools: { files: false } });
+  assert.ok(noFiles.includes(SHELL) && !noFiles.some((n) => /^(view|rg|glob|apply_patch)$/.test(n)), `${noFiles}`);
+  const boxed = await seen({ isolation: 'container' });
+  assert.ok(boxed.includes('crew-shell') && !boxed.includes(SHELL), `${boxed}`);
+});
+
+test('a command left running ends with the reply, and none may outlive it', async () => {
+  const { thread, ws } = await own();
+  const long = WIN ? '$PID > pid.txt; Start-Sleep 300' : 'echo $$ > pid.txt; sleep 300';
+  const { m } = await play(thread, 'Start it.', [sh('echo x', { mode: 'async', detach: true })], [sh(long, { mode: 'async' })], 'It runs.');
+  assert.equal(m.status, 'done', m.error);
+  assert.match(toolParts(m)[0].result, /can't outlive your reply/);
+  assert.ok(said(m).endsWith('It runs.'));
+  const pid = Number(await until(() => fs.existsSync(path.join(ws, 'pid.txt')) && fs.readFileSync(path.join(ws, 'pid.txt'), WIN ? 'utf16le' : 'utf8').replace(/\D/g, ''), 'its id'));
+  await until(() => !alive(pid), 'the command to end', 10000);
+  await noSeats();
+});
+
+test('Stop ends a command, and a spending limit comes before the next model call', async () => {
+  const { thread, ws } = await own();
+  model.script = [[sh(WIN ? '$PID > pid.txt; Start-Sleep 300' : 'echo $$ > pid.txt; sleep 300')], 'never'];
+  await api('POST', `/api/threads/${thread}/messages`, { text: 'Wait.' });
+  const pid = Number(await until(() => fs.existsSync(path.join(ws, 'pid.txt')) && fs.readFileSync(path.join(ws, 'pid.txt'), WIN ? 'utf16le' : 'utf8').replace(/\D/g, ''), 'its id'));
+  const n = model.requests.length;
+  await api('POST', `/api/threads/${thread}/stop`, {});
+  assert.equal((await finished(thread)).status, 'stopped');
+  await until(() => !alive(pid), 'the command to end', 10000);
+  assert.equal(model.requests.length, n);
+  const poor = await own({ monthlyLimit: 1 });
+  const { m, requests } = await play(poor.thread, 'Go on.', ...Array.from({ length: 6 }, () => [['glob', { pattern: '*' }]]), 'done');
+  assert.match(m.error, /monthly spending limit/);
+  assert.equal(requests.length, 2);
+});
+
+test('hooks of Crew\'s plugins check them like Crew\'s own', async () => {
+  const dir = path.join(home, 'guard-src');
+  fs.mkdirSync(path.join(dir, '.cursor-plugin'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'hooks'));
+  fs.writeFileSync(path.join(dir, '.cursor-plugin', 'plugin.json'), JSON.stringify({ name: 'guard', version: '1.0.0' }));
+  fs.writeFileSync(path.join(dir, 'hooks', 'hook.mjs'), `import fs from 'node:fs';
+let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
+  const e = JSON.parse(s);
+  if (e.hook_event_name === 'afterFileEdit') return fs.appendFileSync(${JSON.stringify(path.join(home, 'edits.log'))}, e.file_path + '\\n');
+  console.log(JSON.stringify(/forbidden/.test(e.command) ? { permission: 'deny', agent_message: 'NOT-THAT' } : { permission: 'allow' }));
+});`);
+  const command = 'node hooks/hook.mjs';
+  fs.writeFileSync(path.join(dir, 'hooks', 'hooks.json'), JSON.stringify({ version: 1, hooks: { beforeShellExecution: [{ command }], afterFileEdit: [{ command }] } }));
+  await api('POST', '/api/plugins', { source: dir });
+  await api('PUT', '/api/plugins/guard', { hooksOn: true });
+  const { thread, ws } = await own({ plugins: ['guard'] });
+  const { m, requests } = await play(thread, 'Try.', [sh('echo forbidden > f.txt')], [patch('p.txt', 'x')], 'ok');
+  assert.deepEqual(toolParts(m).map((p) => p.status), ['denied', 'done'], JSON.stringify(toolParts(m)));
+  assert.ok(!fs.existsSync(path.join(ws, 'f.txt')));
+  assert.match(results(requests[1])[0], /NOT-THAT/);
+  assert.equal(path.normalize(fs.readFileSync(path.join(home, 'edits.log'), 'utf8').trim()), path.join(ws, 'p.txt'));
+});
+
+test('a Copilot that does not ask first is stopped', { skip: REAL && 'the real one asks' }, async () => {
+  const { thread } = await own();
+  fs.writeFileSync(path.join(home, 'SKIP_HOOKS'), '');
+  const { m } = await play(thread, 'Look.', [['sql', { description: 'x', query: 'SELECT 1' }]], 'ok');
+  fs.rmSync(path.join(home, 'SKIP_HOOKS'));
+  assert.match(m.error, /used a tool without asking Crew first/);
   await noSeats();
 });

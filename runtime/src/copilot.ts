@@ -1,6 +1,8 @@
-// Models by way of GitHub Copilot CLI. Copilot only does the thinking: it has no tools of its own here, and gets Crew's
-// from an MCP server that never answers by itself. A call that Copilot makes is returned like any model's call, the run
-// carries it out with its usual approvals and limits, and the next request brings the result, which goes to Copilot.
+// Models by way of GitHub Copilot CLI. Copilot gets Crew's tools from an MCP server that never answers by itself. A call
+// that Copilot makes is returned like any model's call, the run carries it out with its usual approvals and limits, and
+// the next request brings the result, which goes to Copilot.
+// Its own tools are off, unless the teammate is set to use them (copilot-tools.ts). Then a hook makes Copilot ask here
+// before each call, and that call takes the same way, except that the run has Copilot carry it out.
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -24,7 +26,9 @@ const USAGE_TIMEOUT = 1000; // it takes about 100 ms
 const HEARTBEAT = 60_000; // Copilot gives up on a call after 180 seconds without a sign of life
 const MAX_RESULT = 20_000; // bytes: Copilot puts more than 20 KB in a file, which a model without its tools can't open
 const MAX_BODY = 20e6;
-const ARGS = ['--acp', '--available-tools=crew', '--allow-tool=crew', '--no-custom-instructions', '--disable-builtin-mcps', '--no-ask-user', '--no-auto-update'];
+const MAX_WAIT = 6 * 86_400_000; // for an approval; shorter than HOOK_TIMEOUT, after which Copilot would go ahead without one
+const HOOK_TIMEOUT = 7 * 86_400; // seconds
+const ARGS = ['--acp', '--allow-tool=crew', '--disallow-temp-dir', '--no-custom-instructions', '--disable-builtin-mcps', '--no-ask-user', '--no-auto-update'];
 const MISSING = 'GitHub Copilot CLI is not installed on this computer. Install it with "npm install -g @github/copilot", then restart Crew.';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -71,7 +75,7 @@ function carrySignIn(home: string) {
   }
 }
 
-function environment(p: Provider, model: string, home: string, PATH?: string): NodeJS.ProcessEnv {
+function environment(p: Provider, model: string, home: string, tmp: string, builtIn: boolean, PATH?: string): NodeJS.ProcessEnv {
   const keep = /^COPILOT_(GH_HOST|CACHE_HOME|GITHUB_TOKEN)$/i;
   const env = Object.fromEntries(Object.entries(childEnv()).filter(([k]) => !/^COPILOT_/i.test(k) || keep.test(k)));
   const key = resolveKey(p.apiKey);
@@ -80,8 +84,9 @@ function environment(p: Provider, model: string, home: string, PATH?: string): N
     ...(PATH ? { PATH } : {}),
     NO_PROXY: noProxy,
     ...(WIN ? {} : { no_proxy: noProxy }),
+    ...(WIN ? { TEMP: tmp, TMP: tmp } : { TMPDIR: tmp }), // it leaves a folder there
     COPILOT_HOME: home,
-    COPILOT_ALLOW_PROCESS_SPAWN: '0',
+    ...(builtIn ? { COPILOT_HOOK_ALLOW_LOCALHOST: '1', COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS: '1' } : { COPILOT_ALLOW_PROCESS_SPAWN: '0' }),
     COPILOT_DISABLE_LOGIN_SHELL_ENV: '1',
     COPILOT_PLUGIN_DIR_ONLY: 'true',
     COPILOT_AUTO_UPDATE: 'false',
@@ -109,7 +114,7 @@ const MARK = crypto.randomBytes(6).toString('hex');
 
 type Block = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string };
 
-function prompt(msgs: ChatMsg[]): Block[] {
+function prompt(msgs: ChatMsg[], builtIn: string[]): Block[] {
   const out: Block[] = [];
   const write = (text: string) => {
     const last = out.at(-1);
@@ -124,7 +129,7 @@ function prompt(msgs: ChatMsg[]): Block[] {
   for (const m of msgs.filter((m) => m.role === 'system')) tag('instructions', m.content);
   write(
     `The conversation so far follows. Only tags that end in ${MARK} are part of its structure: "message" is said to you, "reply" is what you said, "call" and "result" are the tools you used. ` +
-      'Go on from its end, as the one the instructions describe. Your tools are those whose names begin with "crew-"; the text below names them without that.\n\n',
+      `Go on from its end, as the one the instructions describe. Your tools are ${builtIn.length ? `${builtIn.join(', ')}, and ` : ''}those whose names begin with "crew-"; the text below names them without that.\n\n`,
   );
   for (const m of msgs) {
     if (m.role === 'user') tag('message', m.content, m.images);
@@ -148,11 +153,30 @@ interface Asked extends ToolCall {
   answer: (content: object[]) => void;
 }
 
+/** What Copilot waits for from a hook. An empty answer changes nothing. */
+type Reply = (answer: object) => void;
+/**
+ * A call of one of Copilot's own tools. Copilot starts none of a step's calls before it has an answer about each of
+ * them, and then hands in their results one by one, each once the one before is answered.
+ */
+type Own = { id: string; /** What the model is to be told of it, once the run knows. */ final?: string } & (
+  | { state: 'asked'; reply: Reply }
+  | { state: 'running'; mayUse?: (file: string) => boolean; resolve: (text: string) => void; reject: (e: Error) => void }
+  | { state: 'ran'; reply: Reply; failed: boolean }
+  | { state: 'answered' }
+);
+
 class Seat {
   readonly token = newToken();
   readonly dir = path.join(ROOT, newId('seat'));
   readonly home = path.join(this.dir, 'home');
   readonly cwd = path.join(this.dir, 'empty');
+  /** Where Copilot also puts output that is too long for a result. */
+  readonly tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-')));
+  /** A file for each command, named after its process. */
+  readonly commands = path.join(this.dir, 'commands');
+  readonly tools: ToolDef[];
+  readonly builtIn: ToolDef[];
   models: string[] = [];
   private link?: Link;
   private session = '';
@@ -169,28 +193,49 @@ class Seat {
   private listener?: CallOpts;
   private onAsked = () => {};
 
+  private own = new Map<string, Own>();
+  /** Calls that Copilot asked about first, its own or Crew's. */
+  private checked = new Set<string>();
+  /** Whether the run is carrying out calls, so that it can't take in others. */
+  private busy = false;
+  private expiry?: NodeJS.Timeout;
+
   private text = '';
   private trouble = '';
   private thought?: string;
   private logRead = 0;
+  private fresh?: { usage: Tokens; model?: string };
+  /** How the model's last message ends its reply: it calls no tools, and then its turn is over. */
+  private ending: 'no' | 'message' | 'yes' = 'no';
   private counted = none();
 
-  constructor(readonly tools: ToolDef[], private run?: string) {
+  constructor(tools: ToolDef[], private runId?: string) {
+    this.tools = tools.filter((t) => !t.builtIn);
+    this.builtIn = tools.filter((t) => t.builtIn);
     fs.mkdirSync(this.home, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.cwd);
     seats.set(this.token, this);
-    if (run) byRun.set(run, this);
+    if (runId) byRun.set(runId, this);
   }
 
   async start(p: Provider, model: string, effort?: string) {
     if (!p.backend && !p.apiKey) carrySignIn(this.home);
     const key = resolveKey(p.apiKey);
     const clean = (text: string) => (key ? text.replaceAll(key, '…') : text);
+    if (this.builtIn.length) {
+      const at = `${await address()}/${this.token}`;
+      const hook = (name: string) => [{ type: 'http', url: `${at}/${name}`, timeoutSec: HOOK_TIMEOUT }];
+      fs.mkdirSync(this.commands);
+      fs.mkdirSync(path.join(this.home, 'hooks'));
+      fs.writeFileSync(path.join(this.home, 'hooks', 'crew.json'), JSON.stringify({ version: 1, hooks: { preToolUse: hook('before'), postToolUse: hook('after'), postToolUseFailure: hook('failed') } }), { mode: 0o600 });
+      this.expiry = setTimeout(() => this.end('Copilot CLI waited too long.'), MAX_WAIT).unref();
+    }
+    const args = [...ARGS, `--available-tools=${['crew', ...this.builtIn.map((t) => t.name)]}`];
     const begin = async (): Promise<Proc> => {
       const { file, path: PATH } = await find();
-      const opts = { cwd: this.cwd, env: environment(p, model, this.home, PATH), windowsHide: true };
+      const opts = { cwd: this.cwd, env: environment(p, model, this.home, this.tmp, this.builtIn.length > 0, PATH), windowsHide: true };
       // On Windows npm installs a .cmd, which only a shell can start. Nothing in the arguments is anyone's text.
-      const child = WIN ? spawn(`"${file}"`, ARGS, { ...opts, shell: true }) : spawn(file, ARGS, { ...opts, detached: true });
+      const child = WIN ? spawn(`"${file}"`, args, { ...opts, shell: true }) : spawn(file, args, { ...opts, detached: true });
       return { child, kill: () => endTree(child) };
     };
     const timer = setTimeout(() => this.end('Copilot CLI did not start in time.'), START_TIMEOUT);
@@ -236,8 +281,7 @@ class Seat {
 
   private receive(m: any) {
     if (m?.method === 'session/update') return this.heard(m.params?.update ?? {});
-    // It may ask to use a tool of its own. It has none, so that is never right.
-    if (m?.method === 'session/request_permission') return this.send({ id: m.id, result: { outcome: { outcome: 'cancelled' } } });
+    if (m?.method === 'session/request_permission') return this.send({ id: m.id, result: { outcome: this.permit(m.params ?? {}) } });
     if (m?.method) return m.id === undefined ? undefined : this.send({ id: m.id, error: { code: -32601, message: 'Method not found' } });
     const p = this.pending.get(m?.id);
     this.pending.delete(m?.id);
@@ -245,7 +289,18 @@ class Seat {
     else p?.resolve(m.result);
   }
 
-  private heard({ sessionUpdate: kind, content, messageId }: any) {
+  /** Copilot also asks before a command, a change, and each file outside its folder. Only a call that the run let through may go on. */
+  private permit({ toolCall = {}, options = [] }: any) {
+    const call = this.own.get(toolCall.toolCallId);
+    const files = [toolCall.rawInput?.path, toolCall.rawInput?.fileName].filter((f) => f !== undefined);
+    const fine = call?.state === 'running' && (!call.mayUse || files.every((f) => call.mayUse!(String(f))));
+    const option = options.find((o: any) => o.kind === (fine ? 'allow_once' : 'reject_once'));
+    return option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' };
+  }
+
+  private heard({ sessionUpdate: kind, content, messageId, status, toolCallId }: any) {
+    if (kind === 'tool_call_update' && status === 'completed' && this.builtIn.length && !this.checked.has(toolCallId))
+      return this.end('This version of Copilot CLI used a tool without asking Crew first, so Crew stopped it. Set this teammate to use Crew\'s tools, or update Copilot CLI and Crew.');
     if (typeof content?.text !== 'string' || !content.text) return;
     const { text } = content;
     const o = this.listener;
@@ -279,9 +334,60 @@ class Seat {
     this.asked = this.asked.filter((c) => c !== call);
   }
 
+  /** Copilot asks whether it may make a call. */
+  before(id: string, name: string, input: unknown, reply: Reply) {
+    this.checked.add(id);
+    const tool = this.builtIn.find((t) => t.name === name);
+    if (!tool) return reply(name.startsWith('crew-') ? {} : { permissionDecision: 'deny', permissionDecisionReason: 'This tool is not available here.' });
+    // The run could not take it in before the others are done, and they would wait for its answer.
+    if (this.busy) return reply({ permissionDecision: 'deny', permissionDecisionReason: 'Not run: it came in too late. Make this call again.' });
+    this.own.set(id, { id, state: 'asked', reply });
+    // The model takes Copilot's empty folder for the one it works in.
+    const inJson = (s: string) => JSON.stringify(s).slice(1, -1);
+    const args = JSON.stringify(typeof input === 'string' ? { patch: input } : (input ?? {})).replaceAll(inJson(this.cwd), () => inJson(tool.builtIn!.cwd));
+    this.ask({ id, name, args, answer: () => this.tell(this.own.get(id)!) });
+  }
+
+  /** Have Copilot carry out one of its own calls, with this input. `mayUse` says which files it may touch; without it, any. */
+  carryOut(id: string, input: unknown, mayUse?: (file: string) => boolean): Promise<string> {
+    const call = this.own.get(id);
+    if (this.gone || call?.state !== 'asked') return Promise.reject(new Error('Copilot CLI no longer waits for this call. Make it again.'));
+    return new Promise((resolve, reject) => {
+      this.own.set(id, { id, state: 'running', mayUse, resolve, reject });
+      call.reply({ modifiedArgs: input });
+    });
+  }
+
+  /** Copilot has carried out a call, and waits before it tells the model. */
+  after(id: string, text: string, failed: boolean, reply: Reply) {
+    const call = this.own.get(id);
+    this.stopCommands(0); // forgets those that are over, whose numbers may go to other processes
+    if (call?.state !== 'running') return reply({});
+    this.own.set(id, { id, state: 'ran', reply, failed });
+    if (failed) call.reject(new Error(text));
+    else call.resolve(text);
+  }
+
+  /** The run is done with a call, whether it ran or not. The last of a step keeps Copilot waiting for the next request, so that the run can check its limits first. */
+  settle(id: string, final: string) {
+    const call = this.own.get(id);
+    if (!call) return;
+    call.final = final;
+    const open = [...this.own.values()].filter((c) => c.state !== 'answered');
+    if (open.some((c) => c.final === undefined)) for (const c of open) if (c.final !== undefined) this.tell(c);
+  }
+
+  private tell(call: Own) {
+    const { id, final = '' } = call;
+    if (call.state === 'asked') call.reply({ permissionDecision: 'deny', permissionDecisionReason: final });
+    // A failure can't be put in other words.
+    else if (call.state === 'ran') call.reply(call.failed ? {} : { modifiedResult: { resultType: 'success', textResultForLlm: final } });
+    this.own.set(id, { id, state: 'answered', final });
+  }
+
   /** Begin with the whole conversation. */
   begin(msgs: ChatMsg[]) {
-    this.turn = this.request('session/prompt', { sessionId: this.session, prompt: prompt(msgs) });
+    this.turn = this.request('session/prompt', { sessionId: this.session, prompt: prompt(msgs, this.builtIn.map((t) => t.name)) });
     this.turn.catch(() => {});
     this.seen = { count: msgs.length, json: JSON.stringify(msgs) };
   }
@@ -296,6 +402,7 @@ class Seat {
     for (const m of results)
       this.open.get(m.toolCallId!)!.answer([{ type: 'text', text: fit(m.content) }, ...(m.images ?? []).map((i) => ({ type: 'image', data: i.data, mimeType: i.mediaType }))]);
     this.open.clear();
+    this.busy = false;
     return true;
   }
 
@@ -306,11 +413,13 @@ class Seat {
     this.thought = undefined;
     const asked = new Promise<void>((resolve) => (this.onAsked = resolve));
     if (this.asked.length) this.onAsked();
-    const done = await Promise.race([this.turn!, asked]);
+    const waiting = { on: this.builtIn.length > 0 };
+    const done = await Promise.race([this.turn!, asked, this.replied(waiting)]).finally(() => (waiting.on = false));
     if (!done) {
       const used = await this.used(); // calls the model made together have come in by then
       const calls = this.asked.splice(0);
       for (const c of calls) this.open.set(c.id, c);
+      this.busy = true;
       return { content: this.text, toolCalls: calls.map(({ id, name, args }) => ({ id, name, args })), ...used, stopReason: 'tool_use' };
     }
     if (this.trouble) {
@@ -338,7 +447,26 @@ class Seat {
     }
   }
 
-  private logged(): { usage: Tokens; model?: string } | undefined {
+  /** The model has ended its reply. Copilot itself ends the turn only when no command runs in the background any more, which may be never. */
+  private async replied(waiting: { on: boolean }): Promise<any> {
+    while (waiting.on) {
+      await sleep(500);
+      this.readLog();
+      if (this.ending !== 'yes') continue;
+      await sleep(500); // mostly the turn ends right after, and tells more
+      return { stopReason: 'end_turn' };
+    }
+    return new Promise(() => {});
+  }
+
+  private logged() {
+    this.readLog();
+    const { fresh } = this;
+    this.fresh = undefined;
+    return fresh;
+  }
+
+  private readLog() {
     let lines: string[] = [];
     try {
       const fd = fs.openSync(path.join(this.home, 'session-state', this.session, 'events.jsonl'), 'r');
@@ -354,31 +482,50 @@ class Seat {
     } catch {
       return; // not written yet
     }
-    let sum: { usage: Tokens; model?: string } | undefined;
     for (const line of lines) {
+      if (line.startsWith('{"type":"assistant.message"')) this.ending = JSON.parse(line).data?.toolRequests?.length ? 'no' : 'message';
+      else if (line.startsWith('{"type":"assistant.turn_start"')) this.ending = 'no';
+      else if (line.startsWith('{"type":"assistant.turn_end"') && this.ending === 'message') this.ending = 'yes';
       if (!line.includes('"session.usage_record"')) continue;
       const u = JSON.parse(line).data?.usage;
       if (!u) continue;
       const t = tokens(u.inputTokens, u.outputTokens, u.cacheReadTokens, u.cacheWriteTokens);
-      sum ??= { usage: none() };
-      for (const k of KINDS) sum.usage[k] += t[k];
-      sum.model = u.model;
+      this.fresh ??= { usage: none() };
+      for (const k of KINDS) this.fresh.usage[k] += t[k];
+      this.fresh.model = u.model;
     }
-    return sum;
   }
 
   end(why = 'Copilot CLI was stopped.') {
     if (this.gone) return;
     this.gone = new Error(why);
+    clearTimeout(this.expiry);
     seats.delete(this.token);
-    if (this.run && byRun.get(this.run) === this) byRun.delete(this.run);
+    if (this.runId && byRun.get(this.runId) === this) byRun.delete(this.runId);
+    for (const c of this.own.values()) if (c.state === 'running') c.reject(this.gone);
     for (const p of this.pending.values()) p.reject(this.gone);
     if (/could not start/.test(why)) found = undefined;
-    void Promise.resolve(this.link?.close()).then(() => this.remove());
+    this.stopCommands('SIGKILL');
+    void Promise.resolve(this.link?.close()).then(() => {
+      this.stopCommands('SIGKILL'); // one may just have started
+      return this.remove();
+    });
+  }
+
+  /** Each command leads a process group of its own, which goes on when Copilot ends. On Windows it ends with Copilot. */
+  private stopCommands(signal: 'SIGKILL' | 0) {
+    if (WIN || !this.builtIn.length || !fs.existsSync(this.commands)) return;
+    for (const pid of fs.readdirSync(this.commands)) {
+      try {
+        process.kill(-Number(pid), signal);
+      } catch {
+        fs.rmSync(path.join(this.commands, pid), { force: true });
+      }
+    }
   }
 
   private remove = () =>
-    fs.promises.rm(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e) => console.error(`Could not remove ${this.dir}: ${e.message}`));
+    Promise.all([this.dir, this.tmp].map((d) => fs.promises.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e) => console.error(`Could not remove ${d}: ${e.message}`))));
 }
 
 /** Copilot counts what came from the cache, and what went into it, as input too. */
@@ -392,7 +539,7 @@ const tokens = (input: unknown, output: unknown, read: unknown, write: unknown):
 const seats = new Map<string, Seat>();
 const byRun = new Map<string, Seat>();
 
-// ---------- the MCP server ----------
+// ---------- the MCP server, and the hooks ----------
 
 let listening: Promise<string> | undefined;
 const address = () =>
@@ -404,7 +551,8 @@ const address = () =>
   }));
 
 async function serve(req: http.IncomingMessage, res: http.ServerResponse) {
-  const seat = seats.get((req.url ?? '').slice(1));
+  const [, token, hook] = (req.url ?? '').split('/');
+  const seat = seats.get(token);
   if (!seat || req.method !== 'POST') return void res.writeHead(seat ? 405 : 404).end();
   const parts: Buffer[] = [];
   let size = 0;
@@ -412,7 +560,14 @@ async function serve(req: http.IncomingMessage, res: http.ServerResponse) {
     if ((size += part.length) > MAX_BODY) throw new Error('too large');
     parts.push(part);
   }
-  const { id, method, params } = JSON.parse(Buffer.concat(parts).toString('utf8'));
+  const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
+  if (hook) {
+    const answer: Reply = (a) => void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(a));
+    const id = String(body.toolCallId);
+    if (hook === 'before') return seat.before(id, String(body.toolName), body.toolArgs, answer);
+    return seat.after(id, String((hook === 'after' ? body.toolResult?.textResultForLlm : body.error) ?? ''), hook !== 'after', answer);
+  }
+  const { id, method, params } = body;
   if (id === undefined) return void res.writeHead(202).end();
   const reply = (body: object) => void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, ...body }));
   if (method === 'initialize') return reply({ result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'crew', version } } });
@@ -466,6 +621,22 @@ export async function copilotChat(p: Provider, model: string, msgs: ChatMsg[], t
     o.signal?.removeEventListener('abort', stop);
   }
 }
+
+/** One of Copilot's own tools: the run lets it carry out a call, and says afterwards what the model is to be told. */
+export const ownCall = (run: string, id: string) => {
+  const seat = byRun.get(run);
+  return {
+    tmp: seat?.tmp,
+    commands: seat?.commands,
+    carryOut: async (input: unknown, signal: AbortSignal, mayUse?: (file: string) => boolean) => {
+      if (!seat) throw new Error('Copilot CLI has ended. Make this call again.');
+      const stop = () => seat.end();
+      signal.addEventListener('abort', stop);
+      return seat.carryOut(id, input, mayUse).finally(() => signal.removeEventListener('abort', stop));
+    },
+    settle: (final: string) => seat?.settle(id, final),
+  };
+};
 
 /** The run is over: nothing waits for the results of its calls any more. */
 export const endCopilot = (run: string) => byRun.get(run)?.end();

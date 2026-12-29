@@ -128,6 +128,8 @@ export interface Bot {
   /** Where shell commands run: on the runtime host, or in this bot's own container. */
   isolation: 'host' | 'container';
   tools: BotTools;
+  /** Whose tools for the terminal and files. 'copilot' needs a Copilot provider and no container; unset: Crew's. */
+  toolset?: 'crew' | 'copilot';
   /** Names of installed plugins whose skills, rules and subagents this teammate can use. */
   plugins?: string[];
   createdAt: number;

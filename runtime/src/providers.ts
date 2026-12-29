@@ -33,6 +33,8 @@ export interface ToolDef {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /** A tool that the provider brings and carries out itself, once the run lets it. It works in this folder. */
+  builtIn?: { cwd: string };
 }
 export interface ChatResult {
   content: string;

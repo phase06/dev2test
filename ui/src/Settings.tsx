@@ -93,7 +93,7 @@ function ProviderModal({ rt, initial, onClose }: { rt: Runtime; initial: Provide
       </div>
       {copilot && (
         <>
-          <p className="lede">Copilot CLI does the thinking; every action still goes through Crew's own tools, approvals and history. It must be installed on “{rt.info?.name}”: <code>npm install -g @github/copilot</code></p>
+          <p className="lede">Copilot CLI does the thinking; every action still goes through Crew's approvals and history. A teammate's profile sets whether it uses Crew's tools or Copilot's. It must be installed on “{rt.info?.name}”: <code>npm install -g @github/copilot</code></p>
           <div className="grid2">
             <Field label="Models come from">
               <select value={backend?.type ?? ''} onChange={(e) => setP({ ...p, backend: e.target.value ? { wireApi: 'responses', ...backend, type: e.target.value as NonNullable<Provider['backend']>['type'] } : undefined })}>
