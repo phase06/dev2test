@@ -16,6 +16,7 @@ import { agentsFor, hasPlugins, loadSkill, pluginFile } from './plugins';
 import { pluginServers } from './servers';
 import { copilotTools, usesCopilotTools } from './copilot-tools';
 import { bareModel } from './pricing';
+import { STATUSES, progress, todosFrom } from './todos';
 import { webSearch } from './websearch';
 import { Blocked, checkDestination, dispatcherFor, privateRefusal, publicOnly, startPublicProxy, webUrl } from './reach';
 
@@ -570,6 +571,19 @@ const remember: Tool = {
   },
 };
 
+const todo: Tool = {
+  def: {
+    name: 'todo',
+    description:
+      'Keep a to-do list for work of three steps or more; the user sees it in the chat. Write it before you start, and give the whole list each time: it replaces the one before. Have one item in_progress while you work, and mark an item completed as soon as it is done and checked, not before. Not needed for simple requests.',
+    parameters: obj(
+      { todos: { type: 'array', items: obj({ content: str('One outcome, in a few words.'), status: { type: 'string', enum: [...STATUSES] } }, ['content', 'status']) } },
+      ['todos'],
+    ),
+  },
+  run: async (a) => `Saved: ${progress(todosFrom(a))}.`,
+};
+
 const rememberForTeam: Tool = {
   risky: true,
   def: {
@@ -851,6 +865,7 @@ export function toolsFor(bot: Bot, depth: number): Tool[] {
   add('teamMemory', () => [rememberForTeam]);
   if (usesCopilotTools(bot)) t.push(...copilotTools(bot).filter((x) => (!x.needs || isOn(bot, x.needs)) && !(bot.policy === 'readonly' && x.needs === 'shell')));
   else {
+    t.push(todo); // Copilot has a list of its own
     add('shell', () => (bot.policy === 'readonly' ? [] : [shell, shellOutput]));
     add('files', () => fileTools);
   }

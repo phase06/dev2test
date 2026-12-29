@@ -139,6 +139,7 @@ const TOOLS: Record<string, ToolNames | undefined> = {
   web_fetch: { cursor: 'WebFetch', claude: ['WebFetch'] },
   web_search: { cursor: 'WebSearch', claude: ['WebSearch'] },
   skill: { cursor: 'Skill', claude: ['Skill'], keys: { name: 'skill' } },
+  todo: { cursor: 'TodoWrite', claude: ['TodoWrite'] },
   task: { cursor: 'Task', claude: ['Agent', 'Task'] },
 };
 

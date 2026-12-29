@@ -106,6 +106,39 @@ test('a long task goes on when its steps get too long for the model', async () =
   assert.match(reply.runSummary.text, /^PROGRESS/);
 });
 
+const list = (...items) => ['todo', { todos: items.map(([content, status]) => ({ content, status })) }];
+
+test('a to-do list stays known when the step that wrote it is summarised', async () => {
+  const { bot, t } = await chat('ctx-10000');
+  fs.writeFileSync(path.join(home, 'workspaces', bot.id, 'some.txt'), 'y'.repeat(14000));
+  const reply = await settle(t, play([list(['Read all', 'in_progress'], ['Report', 'pending'])], ...Array(9).fill([['read_file', { path: 'some.txt' }]]), 'all read'));
+  assert.equal(said(reply), 'all read', reply.error);
+  assert.equal(reply.parts.find((p) => p.name === 'todo').result, 'Saved: 0 of 2 done.');
+  const sent = mock.requests.at(-1).messages;
+  assert.ok(!JSON.stringify(sent).includes('"todo"'), 'the call itself is no longer sent');
+  assert.match(sent.find((x) => /^\[Summary of your earlier steps/.test(x.content)).content, /Your to-do list at that point:\n\[>\] Read all\n\[ \] Report$/);
+});
+
+test('a to-do list stays known when its message is summarised, until all of it is done', async () => {
+  const { t } = await chat('ctx-10000');
+  const system = () => mock.requests.at(-1).messages.filter((x) => x.role === 'system').map((x) => x.content).join('\n');
+  const talk = async () => {
+    const before = (await summaryOf(t))?.count ?? 0;
+    for (let i = 0; i < 12; i++) await settle(t, `${'words '.repeat(700)} ${play(`answer ${i}`)}`);
+    assert.ok((await summaryOf(t)).count > before);
+  };
+  await settle(t, play([list(['Old', 'pending'])], [list(['Book', 'completed'], ['Pay', 'pending'])], 'ok'));
+  await talk();
+  assert.match(system(), /Your to-do list at that point:\n\[x\] Book\n\[ \] Pay/);
+  assert.doesNotMatch(system(), /\] Old/);
+  await settle(t, play([list(['Book', 'completed'], ['Pay', 'completed'])], [['todo', { todos: [{ content: 'x', status: 'later' }] }]], [['todo', { items: [] }]], 'ok'));
+  const wrong = (await msgs(t)).at(-1).parts.filter((p) => p.type === 'tool').slice(1);
+  assert.match(wrong[0].result, /Item 1 needs a "status": pending, in_progress, completed/);
+  assert.match(wrong[1].result, /"todos" must be the whole list/);
+  await talk();
+  assert.doesNotMatch(system(), /to-do list at that point/);
+});
+
 test('what cannot be shortened is explained, and the thread is not stuck', async () => {
   const { bot, t } = await chat('ctx-10000');
   const failed = await settle(t, 'z'.repeat(60000));

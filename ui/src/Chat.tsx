@@ -21,6 +21,7 @@ function describe(p: ToolPart): { label: string; detail: string } {
     case 'write_file': return { label: 'Write file', detail: a.path || '' };
     case 'edit_file': return { label: 'Edit file', detail: a.path || '' };
     case 'list_dir': return { label: 'List files', detail: a.path || '.' };
+    case 'todo': return { label: 'To-do list', detail: todoLine(todosOf(p)) };
     // Copilot's own
     case 'bash': case 'powershell': return { label: a.mode === 'async' ? 'Shell in background' : 'Shell', detail: a.command || '' };
     case 'read_bash': case 'read_powershell': return { label: 'Command output', detail: a.shellId || '' };
@@ -44,6 +45,26 @@ function describe(p: ToolPart): { label: string; detail: string } {
     default: return { label: p.name.replace(/^mcp__/, '').replace(/__/g, ' · '), detail: p.args.length > 2 ? p.args : '' };
   }
 }
+
+type Todo = { content?: string; status?: string };
+/** Empty while the model is still writing the call. */
+function todosOf(p: ToolPart): Todo[] {
+  try {
+    const { todos } = JSON.parse(p.args);
+    return Array.isArray(todos) ? todos.filter((t) => t && typeof t === 'object') : [];
+  } catch {
+    return [];
+  }
+}
+const todoLine = (list: Todo[]) => [`${list.filter((t) => t.status === 'completed').length} of ${list.length} done`, list.find((t) => t.status === 'in_progress')?.content].filter(Boolean).join(' · ');
+const TODO_WORD: Record<string, string> = { completed: 'Done', in_progress: 'Doing' };
+const Todos = ({ list }: { list: Todo[] }) => (
+  <ul className="todos">
+    {list.map((t, i) => (
+      <li key={i} className={t.status}><span className="todo-box" role="img" aria-label={TODO_WORD[t.status ?? ''] ?? 'To do'} />{String(t.content)}</li>
+    ))}
+  </ul>
+);
 
 const STATUS_TEXT: Record<ToolPart['status'], string> = {
   pending: 'queued', approval: 'needs approval', running: 'running…', done: '', error: 'failed', denied: 'denied',
@@ -75,8 +96,11 @@ function CardTop({ open, onToggle, label, detail, time, status, sub, onOpenThrea
   );
 }
 
-function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runtime; botId?: string; onOpenThread: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
+/** `latest`: no later call in the message replaces this to-do list. */
+function ToolCard({ part, latest, rt, botId, onOpenThread }: { part: ToolPart; latest?: boolean; rt: Runtime; botId?: string; onOpenThread: (id: string) => void }) {
+  const todos = part.name === 'todo' && part.status === 'done' ? todosOf(part) : undefined;
+  const [opened, setOpen] = useState<boolean>();
+  const open = opened ?? !!(latest && todos?.some((t) => t.status !== 'completed'));
   const { label, detail } = describe(part);
   const asking = part.status === 'approval';
   const sub = rt.threads.find((t) => t.id === part.threadId);
@@ -93,9 +117,9 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
       <CardTop open={open || asking} onToggle={() => setOpen(!open)} label={label} detail={detail || sub?.title || ''} time={part.started && !inBackground && (part.ended || part.status === 'running') ? <Elapsed from={part.started} to={part.ended} /> : null} status={status} sub={sub} onOpenThread={onOpenThread} />
       {(open || asking) && (
         <div className="tool-body">
-          <pre>{part.name === 'shell' ? `$ ${detail}` : part.args}</pre>
+          {todos ? <Todos list={todos} /> : <pre>{part.name === 'shell' ? `$ ${detail}` : part.args}</pre>}
           {part.review?.verdict === 'approve' && <div className="review-note">Approved by the AI check{part.review.reason ? `: ${part.review.reason}` : '.'}</div>}
-          {part.result !== undefined && <pre className="tool-result">{part.result}</pre>}
+          {part.result !== undefined && !todos && <pre className="tool-result">{part.result}</pre>}
         </div>
       )}
       {botId && part.images?.map((p) => (
@@ -182,7 +206,7 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
               </div>
             )}
             {m.restarts?.includes(i) && restart}
-            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' && p.thinking ? <Thinking note={p} live={working && i === m.parts.length - 1} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
+            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' && p.thinking ? <Thinking note={p} live={working && i === m.parts.length - 1} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} latest={p.name === 'todo' && !m.parts.slice(i + 1).some((x) => x.type === 'tool' && x.name === 'todo')} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
           </Fragment>
         ))}
         {m.restarts?.includes(m.parts.length) && restart}

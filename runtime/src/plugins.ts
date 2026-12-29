@@ -594,7 +594,7 @@ export function pluginPrompt(bot: Bot): string {
     `## Names used in skills
 Skills are written for Cursor or Claude Code. Here:
 - Task, Agent, "spawn a subagent": the task tool, with run_in_background and resume. To wait for a background subagent, end your turn: its answer is posted here and you get a new turn. There is no cloud environment. For generalPurpose, leave subagent_type out.
-- AskQuestion: ask in your reply and end your turn. Todo list: keep it in your replies.
+- AskQuestion: ask in your reply and end your turn. TodoWrite, "todo list": ${own ? 'your own to-do list' : 'the todo tool'}.
 - Read, Write, StrReplace, Shell, Grep and Glob: ${own ? 'view, your tools for changing files, your shell, rg or grep, glob' : 'read_file, write_file, edit_file, shell, search'}.
 - \`/name\` or "the **name** skill": the skill tool.
 - \`~/.cursor/\` and \`.cursor/\`: \`.cursor/\` in your workspace, never the home folder (e.g. .cursor/rules/pstack-models.mdc; if it is missing, use the skill's defaults).

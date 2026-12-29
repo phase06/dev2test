@@ -23,6 +23,7 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Teammates | Named bots with a role, instructions, model, autonomy level and capabilities. Templates included. |
 | Own computer | Terminal, workspace files, web fetch, web search (needs a service, see [Web search](#web-search)), optional headless browser (Playwright). |
 | Work on code | Search by content or file name, reading any part of a long file, several edits of a file in one step (all or none), and commands that run in the background until the reply ends. A project's `AGENTS.md` is added to the first file of it that a teammate opens in a reply. |
+| To-do lists | For longer work a teammate writes a to-do list, which you see in the chat with what is done and what it is on. It stays known when older steps are summarised. Each teammate and subagent has its own in each conversation. |
 | Local or remote | Built-in local runtime; connect remote VMs from Settings; switch in the top-left menu; copy a bot across. |
 | Any model | OpenAI-compatible (xAI/Grok, OpenAI, OpenRouter, Ollama, LM Studio, vLLM, gateways) or Anthropic-compatible. Per-bot provider + model. Keys stay on the runtime. |
 | GitHub Copilot CLI | A provider that runs the installed Copilot CLI, on your Copilot plan or with your own Azure, OpenAI-compatible or Anthropic key. Copilot does the thinking. Each teammate uses either Crew's tools or Copilot's own, and both go through your approvals, limits and history. See [GitHub Copilot CLI](#github-copilot-cli). |
@@ -71,7 +72,7 @@ of the runtime apply to Copilot too.
 | | Crew's tools (default) | Copilot's tools |
 |---|---|---|
 | Terminal and files | Crew's `shell`, `read_file`, `write_file`, `edit_file`, `list_dir`, `search` | Copilot's `bash` or `powershell`, `view`, `create`, `edit`, `apply_patch`, `rg`, `glob` |
-| To-do list | none | Copilot's `sql`, kept until the reply ends |
+| To-do list | Crew's `todo`, shown in the chat and kept with the conversation | Copilot's `sql`, kept until the reply ends |
 | Web, browser, connectors, memory, delegation, skills, subagents | Crew's | Crew's |
 | Where they run | host or container | host only; in a container the teammate gets Crew's |
 
@@ -84,8 +85,10 @@ and session store) stay off, because Crew has its own or could not test them.
 
 Choose a service in Settings → Web search. Teammates with "Web" on then get a `web_search` tool.
 
-- **Tavily** and **Brave Search** need an API key from their website. Both charge above a free amount.
-- **SearXNG** is a search server that you run yourself. Enter its address, and turn on the `json` format in its settings.
+- **Tavily** works at once, without an account, for a few searches at a time. A free key from app.tavily.com, for which
+  you need no credit card, gives 1,000 searches a month.
+- **Brave Search** needs an API key and a credit card. It charges above a free amount.
+- **SearXNG** is a free search server that you run yourself. Enter its address, and turn on the `json` format in its settings.
 
 What a teammate searches for goes to that service. Its fees don't count in Crew's spending. Results count as outside
 content, like web pages.
@@ -335,7 +338,8 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   was made without. Another version of Copilot CLI could change how that works, and Crew would notice only after that
   call. As with Crew's own terminal, a command on the host can reach everything your user can. Commands that Copilot
   leaves running end with the reply. Their Windows form is tested only with a stand-in for Copilot.
-- **Web search was tested against stand-ins** for the three services, never with a real key.
+- **Web search was tested against stand-ins** for the three services. Of the real ones only Tavily without a key has answered, and only to say
+  that this address had used up its searches.
 - **A routine's schedule is checked every 15 seconds** while Crew runs. A time that passes while it is off or the
   computer sleeps is skipped. As in standard cron, a schedule that names both a day of the month and a weekday runs
   on either: `0 9 1 * 1` is the 1st and every Monday.

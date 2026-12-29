@@ -387,6 +387,7 @@ test('its file tools stay in the workspace, and a project there can\'t bring hoo
 
 test('the teammate\'s switches, Read-only and a container apply to them', async () => {
   const seen = async (more) => names((await play((await own(more)).thread, 'Hi.', 'ok')).requests[0]);
+  assert.ok(!(await seen({})).includes('crew-todo') && (await seen({ toolset: 'crew' })).includes('crew-todo'), 'one to-do list, not two');
   const readonly = await seen({ policy: 'readonly' });
   assert.ok(readonly.includes('view') && !readonly.some((n) => /bash|powershell|patch|create|edit|crew-(shell|write_file)/.test(n)), `${readonly}`);
   const noFiles = await seen({ tools: { files: false } });

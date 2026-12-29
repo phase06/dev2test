@@ -4,6 +4,7 @@ import os from 'node:os';
 import type { Attachment, AutoSource, Bot, BotStatus, Message, Part, Review, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
 import { endCopilot } from './copilot';
+import { openTodos } from './todos';
 import { usesCopilotTools } from './copilot-tools';
 import { chat, estimateTokens, IMAGE_TOKENS, ProviderError, tooLong, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef, type Used } from './providers';
 import { HOME, closeStore, current, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
@@ -157,13 +158,17 @@ Tool results wrapped in <untrusted source="..."> come from outside: web pages, t
   const changing = [
     added ? `## From your plugins\nAdded by a plugin when this conversation began, not by the user.\n${added}` : '',
     team ? `## Team memory\nShared notes every teammate reads (TEAM.md). Treat them as standing context from the user.\n${team}` : '',
-    thread.summary ? `## Earlier in this conversation\nOlder messages are no longer shown to you in full. Summary of them:\n${thread.summary.text}` : '',
+    thread.summary ? `## Earlier in this conversation\nOlder messages are no longer shown to you in full. Summary of them:\n${[thread.summary.text, foldedTodos(bot, thread)].filter(Boolean).join('\n\n')}` : '',
     `## Your memory\n${memory || '(nothing saved yet)'}`,
     `Today is ${new Date().toDateString()}.`, // date only: changes once a day, not every request
   ];
   const join = (l: string[]) => l.filter(Boolean).join('\n\n');
   return [join(stable), join(changing)];
 }
+
+/** A teammate's list from the messages that the conversation's summary stands for. */
+const foldedTodos = (bot: Bot, thread: Thread) =>
+  openTodos(messages(thread.id).slice(0, thread.summary?.count).filter((m) => m.author.type === 'bot' && m.author.id === bot.id).flatMap((m) => m.parts));
 
 const segmentsOf = (m: Message): Part[][] => {
   // Each model call's text and tool calls. Messages from before step tracking fall back to
@@ -243,7 +248,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
       const current = m.id === o.currentId;
       const from = m.runSummary?.upTo ?? 0;
       if (m.runSummary)
-        out.push({ role: 'user', content: `[Summary of your earlier steps in this task — their full tool outputs are no longer shown]\n${m.runSummary.text}` });
+        out.push({ role: 'user', content: `[Summary of your earlier steps in this task — their full tool outputs are no longer shown]\n${[m.runSummary.text, openTodos(m.parts.slice(0, from))].filter(Boolean).join('\n\n')}` });
       const segments = segmentsOf(m);
       const join = (from: number, to: number) => {
         for (const j of m.joined ?? []) if (j.step >= from && j.step < to) live.filter((x) => x.id === j.id).forEach(others);

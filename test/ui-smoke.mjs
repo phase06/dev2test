@@ -747,11 +747,25 @@ try {
   if (await page.getByText(/Can't reach/).count()) errors.push('the window still says the runtime is gone');
   await shot('continued-after-restart');
 
+  // A to-do list shows as one, and only the latest stays open.
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  const todo = (...states) => [['todo', { todos: states.map((status, i) => ({ content: ['Read the report', 'Draft the summary', 'Check the numbers'][i], status })) }]];
+  await send('do ' + JSON.stringify([todo('in_progress', 'pending', 'pending'), todo('completed', 'in_progress', 'pending'), 'One down.']));
+  await page.getByText('One down.', { exact: true }).waitFor();
+  await page.getByText('1 of 3 done · Draft the summary').waitFor();
+  const shown = await page.locator('.todos').last().locator('li').evaluateAll((all) => all.map((li) => `${li.querySelector('.todo-box').getAttribute('aria-label')}: ${li.textContent}`));
+  if ((await page.locator('.todos').count()) !== 1 || shown.join('; ') !== 'Done: Read the report; Doing: Draft the summary; To do: Check the numbers') errors.push(`to-do lists shown: ${await page.locator('.todos').count()}, the last with ${shown.join('; ')}`);
+  await shot('todo-list');
+
   // Web search with one's own server, and a Copilot teammate's choice of tools.
   const search = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results: [{ title: 'A found page', url: 'https://example.com/a', content: 'x' }] })));
   await new Promise((r) => search.listen(0, '127.0.0.1', r));
   await page.reload();
   await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Search with').selectOption('tavily');
+  if (!(await page.getByRole('button', { name: 'Save web search' }).isEnabled())) errors.push('Tavily needs no key');
+  await page.getByLabel('Search with').scrollIntoViewIfNeeded();
+  await shot('web-search-tavily');
   await page.getByLabel('Search with').selectOption('searxng');
   await page.getByLabel('Server address').fill(`http://127.0.0.1:${search.address().port}`);
   await page.getByRole('button', { name: 'Test search' }).click();
