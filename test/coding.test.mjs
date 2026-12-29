@@ -235,18 +235,24 @@ test('shell_output reads on, waits for the end and stops a command; Stop ends it
     if (found) id = found.result.match(/job\w*/)[0];
   }, 20);
   try {
-    const slow = WIN ? 'echo one; Start-Sleep 2; echo two; exit 3' : 'echo one; sleep 2; echo two; exit 3';
-    await send(thread, [['shell', { command: slow, run_in_background: true }]], { gate: 'so1', tools: [['shell_output', { id: 'JOB', wait: 1 }]] }, [['shell_output', { id: 'JOB', wait: 30 }]], [['shell', { command: TICK, run_in_background: true }]], { gate: 'so2', tools: [['shell_output', { id: 'JOB', stop: true }]] }, { gate: 'so3', text: 'x' });
+    // It ends once the test makes the file "go".
+    const slow = WIN
+      ? 'echo one; Set-Content began x; while (!(Test-Path go)) { Start-Sleep -Milliseconds 100 }; echo two; exit 3'
+      : 'echo one; touch began; until [ -f go ]; do sleep 0.1; done; echo two; exit 3';
+    await send(thread, [['shell', { command: slow, run_in_background: true }]], { gate: 'so1', tools: [['shell_output', { id: 'JOB', wait: 1 }]] }, { gate: 'so1b', tools: [['shell_output', { id: 'JOB', wait: 30 }]] }, [['shell', { command: TICK, run_in_background: true }]], { gate: 'so2', tools: [['shell_output', { id: 'JOB', stop: true }]] }, { gate: 'so3', text: 'x' });
     await until(() => id, 'the id');
-    if (WIN) await sleep(1500); // PowerShell starts slowly
+    await until(() => fs.existsSync(path.join(ws, 'began')), 'the first command to run');
     const first = id;
     mock.gates.add('so1');
+    const read = await until(async () => toolParts((await msgs(thread)).at(-1)).find((p) => p.name === 'shell_output' && p.status === 'done'), 'the first read');
+    assert.match(read.result, /^one\s*\[still running\]$/);
+    mock.gates.add('so1b');
+    fs.writeFileSync(path.join(ws, 'go'), '');
     await until(() => id !== first, 'the second command');
     await until(() => fs.existsSync(path.join(ws, 'ticks')), 'it to run');
     mock.gates.add('so2');
     const parts = await until(async () => { const p = toolParts((await msgs(thread)).at(-1)); return p.length === 5 && p[4].status === 'done' && p; }, 'the stop');
-    if (!WIN) assert.equal(parts[1].result, 'one\n[still running]');
-    assert.match(parts[2].result, /two\s*\[exit code: 3\]$/);
+    assert.match(parts[2].result, /^two\s*\[exit code: 3\]$/);
     assert.match(parts[4].result, /^begin\s*\[stopped\]$/);
     await still(ws);
     mock.gates.add('so3');
