@@ -21,11 +21,11 @@ const SERVICES: Record<SearchCfg['service'], Service> = {
   tavily: {
     request: (_, query, count, key) => [
       'https://api.tavily.com/search',
-      { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ query, max_results: count }) },
+      { method: 'POST', headers: { ...(key ? { authorization: `Bearer ${key}` } : { 'x-tavily-access-mode': 'keyless' }), 'content-type': 'application/json' }, body: JSON.stringify({ query, max_results: count }) },
     ],
     hits: (b) => b.results,
     text: 'content',
-    why: (b) => b.detail?.error ?? b.detail?.[0]?.msg,
+    why: (b) => b.detail?.error ?? b.detail?.[0]?.msg ?? b.error?.message,
   },
   brave: {
     request: (_, q, count, key) => [
@@ -53,7 +53,7 @@ export async function webSearch(cfg: SearchCfg, query: string, count: number, si
   const s = SERVICES[cfg.service];
   const name = NAMES[cfg.service];
   const key = resolveKey(cfg.apiKey);
-  if (cfg.service !== 'searxng' && !key) throw new Error(`${name} needs an API key. The user can enter it in Settings.`);
+  if (cfg.service !== 'searxng' && !key && (cfg.apiKey || cfg.service !== 'tavily')) throw new Error(`${name} needs an API key. The user can enter it in Settings.`);
   const [url, init] = s.request(cfg, query, count, key);
   let r: Response;
   try {
@@ -63,6 +63,7 @@ export async function webSearch(cfg: SearchCfg, query: string, count: number, si
     signal.throwIfAborted();
     throw new Error(`${name} could not be reached: ${e?.cause?.message || e?.message || e}`);
   }
+  if (r.status === 429 && cfg.service === 'tavily' && !key) throw new Error('Tavily allows only a few searches without a key, and this computer has used them up for now. Try again in a minute. With a free key, which the user can enter in Settings, there are more.');
   const body = await r.json().catch(() => undefined);
   if (!r.ok) throw new Error(`${name} returned ${r.status}: ${plain(body && s.why(body)).slice(0, 300) || s.notes?.[r.status] || r.statusText}`);
   const hits = body && s.hits(body);

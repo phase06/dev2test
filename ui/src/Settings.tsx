@@ -273,7 +273,7 @@ function Notifications() {
 }
 
 type Service = SearchCfg['service'] | '';
-const KEY_FROM = { tavily: 'From app.tavily.com.', brave: 'From api-dashboard.search.brave.com.' };
+const KEY_FROM = { tavily: 'Free from app.tavily.com, for 1,000 searches a month. Without one, only a few searches at a time work.', brave: 'From api-dashboard.search.brave.com.' };
 
 function WebSearch({ rt }: { rt: Runtime }) {
   const saved = rt.config?.search;
@@ -281,7 +281,7 @@ function WebSearch({ rt }: { rt: Runtime }) {
   const [note, setNote] = useState('');
   useEffect(() => setS({ service: saved?.service ?? '', url: saved?.url ?? '', apiKey: saved?.apiKey ?? '' }), [rt.conn.id, saved?.service, saved?.url, saved?.apiKey]);
   const hasKey = !!saved?.hasKey && saved.service === s.service;
-  const ready = !s.service || (s.service === 'searxng' ? !!s.url.trim() : hasKey || !!s.apiKey.trim());
+  const ready = !s.service || s.service === 'tavily' || (s.service === 'searxng' ? !!s.url.trim() : hasKey || !!s.apiKey.trim());
   const run = (work: Promise<string>, doing: string) => (setNote(doing), work.then(setNote, (e) => setNote(e.message)));
   const save = async () => {
     await rt.client.put('/api/config', { search: s.service ? s : null });
@@ -295,12 +295,12 @@ function WebSearch({ rt }: { rt: Runtime }) {
   return (
     <section>
       <h3>Web search</h3>
-      <p className="lede">Lets teammates with “Web” on look things up. What they search for goes to the service you choose. It bills you directly, so its costs are not part of Crew's spending.</p>
+      <p className="lede">Lets teammates with “Web” on look things up. What they search for goes to the service you choose. If it charges you, that is not part of Crew's spending.</p>
       <div className="grid2">
         <Field label="Search with">
           <select value={s.service} onChange={(e) => (setNote(''), setS({ ...s, service: e.target.value as Service, apiKey: '' }))}>
             <option value="">Off</option>
-            <option value="tavily">Tavily</option>
+            <option value="tavily">Tavily (works without a key)</option>
             <option value="brave">Brave Search</option>
             <option value="searxng">SearXNG (your own server)</option>
           </select>
@@ -311,8 +311,8 @@ function WebSearch({ rt }: { rt: Runtime }) {
           </Field>
         )}
         {(s.service === 'tavily' || s.service === 'brave') && (
-          <Field label="Search API key" hint={`${KEY_FROM[s.service]} Or env:NAME to read it from the runtime's environment.`}>
-            <input type="password" autoComplete="off" value={s.apiKey} onChange={(e) => setS({ ...s, apiKey: e.target.value })} placeholder={hasKey ? 'Saved — leave blank to keep' : 'required'} />
+          <Field label={s.service === 'tavily' ? 'Search API key (optional)' : 'Search API key'} hint={`${KEY_FROM[s.service]} Or env:NAME to read it from the runtime's environment.`}>
+            <input type="password" autoComplete="off" value={s.apiKey} onChange={(e) => setS({ ...s, apiKey: e.target.value })} placeholder={hasKey ? 'Saved — leave blank to keep' : s.service === 'tavily' ? 'none' : 'required'} />
           </Field>
         )}
       </div>

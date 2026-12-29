@@ -90,6 +90,23 @@ test('Tavily: the results reach the teammate as outside content, and the key sta
   assert.doesNotMatch(JSON.stringify(await api('GET', '/api/history')), /tvly-secret/);
 });
 
+test('Tavily works without a key, and says what to do when that is used up', async () => {
+  await setUp(null); // turning it off forgets the key
+  await setUp({ service: 'tavily', apiKey: '' });
+  answer = () => [200, { results: [{ title: 'T', url: 'https://a.example/', content: 'c' }] }];
+  assert.match((await call({ query: 'x' })).part.result, /^1\. T/);
+  assert.equal(asked.at(-1).headers['x-tavily-access-mode'], 'keyless');
+  assert.equal(asked.at(-1).headers.authorization, undefined);
+  answer = () => [429, { error: { code: 'ip_rate_limit_exceeded', message: 'Too many keyless requests. Pay via x402.' } }];
+  const { result } = (await call({ query: 'x' })).part;
+  assert.match(result, /only a few searches without a key[^]*free key/);
+  assert.doesNotMatch(result, /x402/);
+  const n = asked.length;
+  await setUp({ service: 'tavily', apiKey: 'env:NOT_SET_ANYWHERE' });
+  assert.match((await call({ query: 'x' })).part.result, /Tavily needs an API key/, 'a key that is missing is not passed over');
+  assert.equal(asked.length, n);
+});
+
 test('a key stays when the settings are saved without it, but never goes to another service', async () => {
   await setUp({ service: 'tavily', apiKey: 'tvly-secret' });
   await setUp({ service: 'tavily', apiKey: '' });
