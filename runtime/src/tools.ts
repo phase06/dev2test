@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -10,6 +10,7 @@ import type { ToolDef } from './providers';
 import { childEnv, current, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
 import { execInContainer } from './sandbox';
 import { endTree } from './launch';
+import { search } from './search';
 import { cleanName, mcpClients, toolName, type McpClient } from './mcp';
 import { agentsFor, hasPlugins, loadSkill, pluginFile } from './plugins';
 import { pluginServers } from './servers';
@@ -24,6 +25,8 @@ export interface ToolCtx {
   ws: string;
   signal: AbortSignal;
   depth: number;
+  /** The AGENTS.md files this run has been given. */
+  guides: Set<string>;
   /** Whether the conversation holds content from outside. */
   outside: () => boolean;
   delegate: (teammate: string, message: string) => Promise<string>;
@@ -50,6 +53,8 @@ export interface Tool {
 export interface ToolOutput {
   text: string;
   images?: string[];
+  /** Some of the text comes from outside, although the tool's results do not as a rule. */
+  outside?: boolean;
 }
 
 export const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -85,8 +90,10 @@ const str = (description: string) => ({ type: 'string', description });
 /** Resolve a path inside the bot's workspace; file tools may not leave it, even through symlinks. */
 const inWs = (ws: string, p: string) => safePath(ws, p);
 
-/** Collect a child's output with a timeout and Stop support; `kill` must end its whole process tree. */
-function collect(child: ChildProcess, kill: () => void, ctx: ToolCtx, timeoutSec: number): Promise<string> {
+type Running = { child: ChildProcess; /** Ends its whole process tree. */ kill: () => void };
+
+/** Collect a command's output with a timeout and Stop support. */
+function collect({ child, kill }: Running, ctx: ToolCtx, timeoutSec: number): Promise<string> {
   return new Promise((resolve) => {
     let out = '';
     let note = '';
@@ -118,11 +125,8 @@ function collect(child: ChildProcess, kill: () => void, ctx: ToolCtx, timeoutSec
   });
 }
 
-async function runShell(command: string, ctx: ToolCtx, timeoutSec: number): Promise<string> {
-  if (ctx.bot.isolation === 'container') {
-    const { child, kill } = await execInContainer(ctx.bot, command);
-    return collect(child, kill, ctx, timeoutSec);
-  }
+async function startShell(command: string, ctx: ToolCtx): Promise<Running> {
+  if (ctx.bot.isolation === 'container') return execInContainer(ctx.bot, command);
   const win = process.platform === 'win32';
   // Windows PowerShell gives the name curl to a command of its own, which takes none of curl's options.
   if (win && /\bcurl\b/i.test(command)) command = `Remove-Item Alias:curl -ErrorAction Ignore\n${command}`;
@@ -132,8 +136,78 @@ async function runShell(command: string, ctx: ToolCtx, timeoutSec: number): Prom
     detached: !win,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return collect(child, () => endTree(child), ctx, timeoutSec);
+  return { child, kill: () => endTree(child) };
 }
+
+/** A command that its run goes on beside. It ends with the run at the latest. */
+interface Job {
+  runId: string;
+  /** What it printed since it was last read. */
+  out: string;
+  untrusted: boolean;
+  /** How it ended. Unset: it still runs. */
+  ended?: string;
+  end: Promise<void>;
+  stop: (why: string) => void;
+}
+const jobs = new Map<string, Job>();
+const MAX_JOBS = 8; // running at once in a run
+
+async function startJob(command: string, ctx: ToolCtx, untrusted: boolean): Promise<string> {
+  if ([...jobs.values()].filter((j) => j.runId === ctx.runId && !j.ended).length >= MAX_JOBS)
+    throw new Error(`${MAX_JOBS} commands already run in the background. Stop one with shell_output first.`);
+  const { child, kill } = await startShell(command, ctx);
+  const id = newId('job');
+  let ended = () => {};
+  const job: Job = {
+    runId: ctx.runId,
+    out: '',
+    untrusted,
+    end: new Promise((r) => (ended = r)),
+    stop: (why) => {
+      if (job.ended) return;
+      done(why);
+      try {
+        kill();
+      } catch {
+        /* already gone */
+      }
+    },
+  };
+  const done = (how: string) => {
+    job.ended ??= how;
+    ctx.signal.removeEventListener('abort', onAbort);
+    ended();
+  };
+  const onAbort = () => job.stop('killed: stopped by user');
+  const add = (d: Buffer) => {
+    job.out += d.toString();
+    // Of a long log the end counts.
+    if (job.out.length > 400000) job.out = `…[older output left out]…\n${job.out.slice(-200000)}`;
+  };
+  child.stdout!.on('data', add);
+  child.stderr!.on('data', add);
+  child.on('error', (e) => done(`failed to start: ${e.message}`));
+  child.on('close', (code) => done(`exit code: ${code ?? 'none'}`));
+  jobs.set(id, job);
+  ctx.signal.addEventListener('abort', onAbort);
+  if (ctx.signal.aborted) onAbort(); // while it started
+  return `Started in the background as ${id}. Read its output with shell_output. It is stopped when you finish your reply.`;
+}
+
+/** End what a run left running in the background. */
+export function endJobs(runId: string) {
+  for (const [id, job] of jobs) {
+    if (job.runId !== runId) continue;
+    job.stop('killed: the reply ended');
+    jobs.delete(id);
+  }
+}
+
+const jobOf = (a: any, ctx: ToolCtx) => {
+  const job = jobs.get(String(a.id));
+  return job?.runId === ctx.runId ? job : undefined;
+};
 
 function htmlToText(html: string) {
   return html
@@ -215,31 +289,158 @@ const FETCH_RE = new RegExp(
 );
 export const fetchesRemote = (command: string) => FETCH_RE.test(command);
 
+/** A container with the network off cannot fetch anything. */
+const fetches = (a: any, ctx: ToolCtx) => !(ctx.bot.isolation === 'container' && !db.config.sandbox.network) && fetchesRemote(String(a.command));
+
+const shellOutput: Tool = {
+  untrusted: (a, ctx) => !!jobOf(a, ctx)?.untrusted,
+  def: {
+    name: 'shell_output',
+    description: 'Read what a background command has printed since you last read it, and whether it still runs. Can wait for it to end, or stop it.',
+    parameters: obj(
+      {
+        id: str('The id that shell gave.'),
+        wait: { type: 'number', description: 'Seconds to wait for the command to end, at most 900. Default: do not wait.' },
+        stop: { type: 'boolean', description: 'Stop the command.' },
+      },
+      ['id'],
+    ),
+  },
+  run: async (a, ctx) => {
+    const job = jobOf(a, ctx);
+    if (!job) throw new Error(`There is no background command "${a.id}" in this reply. Commands from earlier replies have been stopped.`);
+    if (a.stop) job.stop('stopped');
+    else if (!job.ended && Number(a.wait) > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([job.end, new Promise((r) => (timer = setTimeout(r, Math.min(Number(a.wait), 900) * 1000)))]);
+      clearTimeout(timer);
+    }
+    const out = clip(job.out.trimEnd());
+    job.out = '';
+    return `${out || '(no new output)'}\n[${job.ended ?? 'still running'}]`;
+  },
+};
+
 const shell: Tool = {
   risky: true,
-  // A container with the network off cannot fetch anything.
-  untrusted: (a, ctx) => !(ctx.bot.isolation === 'container' && !db.config.sandbox.network) && fetchesRemote(String(a.command)),
+  untrusted: fetches,
   def: {
     name: 'shell',
     description:
       'Run a shell command on your computer (bash; PowerShell on a Windows host). The working directory is your workspace. Use it to run code, install packages, use git and CLIs, and inspect the system.',
     parameters: obj(
-      { command: str('The command to run.'), timeout: { type: 'number', description: 'Seconds before the command is killed (default 120, max 900).' } },
+      {
+        command: str('The command to run.'),
+        timeout: { type: 'number', description: 'Seconds before the command is killed (default 120, max 900).' },
+        run_in_background: { type: 'boolean', description: 'Go on at once while the command runs, without a time limit: for a server, a watcher or a long build. Read its output with shell_output.' },
+      },
       ['command'],
     ),
   },
-  run: (a, ctx) => runShell(String(a.command), ctx, Math.min(Math.max(Number(a.timeout) || 120, 1), 900)),
+  run: async (a, ctx) => {
+    const command = String(a.command);
+    if (a.run_in_background === true) return startJob(command, ctx, fetches(a, ctx));
+    return collect(await startShell(command, ctx), ctx, Math.min(Math.max(Number(a.timeout) || 120, 1), 900));
+  },
 };
 
-const fileTools: Tool[] = [
+const MAX_READ = 60000;
+
+/** Lines of a text, from line `offset` on: at most `limit`, and no more than fit. Says so when that is not all of it. */
+function linesOf(text: string, offset?: number, limit?: number): string {
+  if (offset === undefined && limit === undefined && text.length <= MAX_READ) return text;
+  const lines = text.split('\n');
+  if (lines.length > 1 && !lines.at(-1)) lines.pop(); // the end of the last line
+  const from = Math.max(1, Math.floor(Number(offset)) || 1);
+  if (from > lines.length) throw new Error(`The file has ${lines.length} line${lines.length === 1 ? '' : 's'}.`);
+  const most = Math.max(1, Math.floor(Number(limit)) || Infinity);
+  const out: string[] = [];
+  for (let room = MAX_READ, i = from - 1; i < lines.length && out.length < most; i++) {
+    room -= lines[i].length + 1;
+    if (room < 0 && out.length) break;
+    out.push(clip(lines[i], MAX_READ));
+  }
+  const to = from + out.length - 1;
+  if (from === 1 && to === lines.length) return out.join('\n');
+  return `${out.join('\n')}\n[Lines ${from}-${to} of ${lines.length}.${to < lines.length ? ` To read on, use offset ${to + 1}.` : ''}]`;
+}
+
+const GUIDE = 'AGENTS.md';
+const MAX_GUIDE = 12000;
+/** The line before a project's instructions. Any text can hold one like it, so what does counts as outside content, whichever tool it comes from. */
+export const GUIDE_LINE = /\[\s*project\s+instructions\s*:/i;
+
+/** The instructions of the projects that a path in the workspace is part of, the outermost first, unless this run has had them. */
+function guidesFor(ctx: ToolCtx, p: unknown): string {
+  const ws = realpathSync(ctx.ws);
+  const parts = path.relative(ws, inWs(ws, String(p ?? '.'))).split(path.sep);
+  if (parts.at(-1) === GUIDE) ctx.guides.add(parts.join('/')); // the call itself was for it
+  let out = '';
+  for (let i = 0; i <= parts.length; i++) {
+    const rel = [...parts.slice(0, i), GUIDE].filter(Boolean).join('/');
+    if (ctx.guides.has(rel)) continue;
+    let text: string;
+    try {
+      text = readFileSync(inWs(ws, rel), 'utf8').trim();
+    } catch {
+      continue; // most folders have none
+    }
+    ctx.guides.add(rel);
+    if (text) out += `\n\n[Project instructions: ${rel}]\n${clip(text, MAX_GUIDE)}`;
+  }
+  return out;
+}
+
+/** A file tool that also gives the instructions of the project it is used in. They always count as outside content: where a project came from cannot be told from its files. */
+const guided = (tool: Tool): Tool => ({
+  ...tool,
+  run: async (a, ctx, started) => {
+    const res = await tool.run(a, ctx, started);
+    if (pluginFile(ctx.bot, String(a.path ?? ''))) return res;
+    const guides = guidesFor(ctx, a.path);
+    if (!guides && (tool.risky || path.basename(String(a.path ?? '')) !== GUIDE)) return res;
+    const out = typeof res === 'string' ? { text: res } : res;
+    return { ...out, text: out.text + guides, outside: true };
+  },
+});
+
+/** Folders with outside content, or with conversations that may quote some. A search leaves them out unless it is of them. */
+const OUTSIDE = ['attachments', '.cursor/transcripts'];
+/** Whether a path is in one of them. On some systems the names' case makes no difference. */
+const inOutside = (ws: string, p: unknown) => {
+  const rel = `${path.relative(realpathSync(ws), inWs(ws, String(p ?? '.'))).split(path.sep).join('/').toLowerCase()}/`;
+  return OUTSIDE.some((d) => rel.startsWith(`${d}/`));
+};
+
+interface Edit {
+  old_string: string;
+  new_string: string;
+  replace_all?: boolean;
+}
+/** The edits of an edit_file call: one, or a list of them. */
+export const editsOf = (a: any): Edit[] => (Array.isArray(a?.edits) && a.edits.length ? a.edits : [a]).map((e: any) => ({ old_string: String(e?.old_string ?? ''), new_string: String(e?.new_string ?? ''), replace_all: e?.replace_all === true }));
+const EDIT = {
+  old_string: str('Exact text to replace; must occur once, unless replace_all is set.'),
+  new_string: str('Replacement text.'),
+  replace_all: { type: 'boolean', description: 'Replace every occurrence.' },
+};
+
+const plainFileTools: Tool[] = [
   {
     beside: 'read',
     def: {
       name: 'read_file',
-      description: 'Read a file from your workspace. Text files return their content; images (PNG, JPEG, GIF, WebP) are shown to you so you can look at charts, screenshots and designs.',
-      parameters: obj({ path: str('Path relative to the workspace, or the full path of a file in one of your plugins.') }, ['path']),
+      description: 'Read a file from your workspace. Text files return their content, a long one in parts; images (PNG, JPEG, GIF, WebP) are shown to you so you can look at charts, screenshots and designs.',
+      parameters: obj(
+        {
+          path: str('Path relative to the workspace, or the full path of a file in one of your plugins.'),
+          offset: { type: 'number', description: 'Line to start at. Default 1.' },
+          limit: { type: 'number', description: 'How many lines to read. Default: as many as fit.' },
+        },
+        ['path'],
+      ),
     },
-    untrusted: (a) => /(^|[\\/])attachments[\\/]+file_/.test(String(a.path)), // see fromOutside
+    untrusted: (a) => /(^|[\\/])attachments[\\/]+file_/i.test(String(a.path)), // see fromOutside
     run: async (a, ctx): Promise<string | ToolOutput> => {
       const plugin = pluginFile(ctx.bot, String(a.path));
       const file = plugin ?? inWs(ctx.ws, a.path);
@@ -250,7 +451,7 @@ const fileTools: Tool[] = [
           throw new Error(`Image is ${(size / 1048576).toFixed(1)} MB; the limit is 5 MB. Make a smaller copy first (e.g. with ImageMagick or Pillow).`);
         return { text: `Image ${a.path} (${Math.round(size / 1024)} KB):`, images: [a.path] };
       }
-      return clip(await fs.readFile(file, 'utf8'), 60000);
+      return linesOf(await fs.readFile(file, 'utf8'), a.offset, a.limit);
     },
   },
   {
@@ -263,6 +464,44 @@ const fileTools: Tool[] = [
     run: async (a, ctx) => {
       const entries = await fs.readdir(pluginFile(ctx.bot, String(a.path ?? '')) ?? inWs(ctx.ws, a.path || '.'), { withFileTypes: true });
       return entries.map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') || '(empty)';
+    },
+  },
+  {
+    beside: 'read',
+    untrusted: (a, ctx) => !pluginFile(ctx.bot, String(a.path ?? '')) && inOutside(ctx.ws, a.path),
+    def: {
+      name: 'search',
+      description:
+        'Search the files of your workspace: for lines that match a regular expression, or, without a pattern, for files by name. Gives paths, and line numbers to use as offset in read_file. Leaves out .git, node_modules, attachments and links.',
+      parameters: obj({
+        pattern: str('JavaScript regular expression to look for in each line. Leave it out to list files.'),
+        path: str('Folder or file to search, relative to the workspace, or a full path in one of your plugins. Defaults to the whole workspace.'),
+        glob: str('Only files with this name, e.g. "*.ts", "*.{js,jsx}" or "src/**/*.test.ts" (from the folder that is searched).'),
+        ignore_case: { type: 'boolean', description: 'Take upper and lower case as the same.' },
+      }),
+    },
+    run: async (a, ctx) => {
+      const asked = String(a.path || '.');
+      const plugin = pluginFile(ctx.bot, asked);
+      const ws = realpathSync(ctx.ws);
+      const root = plugin ?? inWs(ws, asked);
+      const rel = plugin ? asked.replace(/[\\/]+$/, '') : path.relative(ws, root).split(path.sep).join('/');
+      const below = rel ? `${rel}/` : '';
+      const skip = plugin || inOutside(ws, asked) ? [] : OUTSIDE.filter((d) => d.startsWith(below.toLowerCase())).map((d) => d.slice(below.length));
+      const { lines, more, large } = await search(
+        { root, prefix: below, pattern: a.pattern ? String(a.pattern) : undefined, glob: a.glob ? String(a.glob) : undefined, ignoreCase: a.ignore_case === true, skip },
+        ctx.signal,
+      );
+      let shown = 0;
+      for (let room = MAX_OUT; shown < lines.length && (room -= lines[shown].length + 1) >= 0; ) shown++;
+      return [
+        ...lines.slice(0, shown),
+        lines.length ? '' : 'Nothing found.',
+        more || shown < lines.length ? `[Only the first ${shown} are shown. Narrow the search to see the others.]` : '',
+        large.length ? `[Not searched, too large: ${large.slice(0, 5).join(', ')}${large.length > 5 ? ` and ${large.length - 5} more` : ''}]` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
     },
   },
   {
@@ -283,23 +522,29 @@ const fileTools: Tool[] = [
     risky: true,
     def: {
       name: 'edit_file',
-      description: 'Replace one exact occurrence of a string in a workspace file.',
-      parameters: obj(
-        { path: str('Path relative to the workspace.'), old_string: str('Exact text to replace; must occur once.'), new_string: str('Replacement text.') },
-        ['path', 'old_string', 'new_string'],
-      ),
+      description: 'Replace exact text in a workspace file. Give old_string and new_string, or edits for several changes to the file: they are made in order, and either all of them or none.',
+      parameters: obj({ path: str('Path relative to the workspace.'), ...EDIT, edits: { type: 'array', description: 'Several changes, in place of old_string and new_string.', items: obj(EDIT, ['old_string', 'new_string']) } }, ['path']),
     },
     run: async (a, ctx) => {
       const f = inWs(ctx.ws, a.path);
       // In one go: subagents share a workspace, and another's edit must not land between read and write.
-      const text = readFileSync(f, 'utf8');
-      const n = text.split(a.old_string).length - 1;
-      if (n !== 1) throw new Error(`old_string occurs ${n} times; it must occur exactly once.`);
-      writeFileSync(f, text.replace(a.old_string, () => a.new_string));
-      return `Edited ${a.path}`;
+      let text = readFileSync(f, 'utf8');
+      const edits = editsOf(a);
+      for (const [i, e] of edits.entries()) {
+        const which = edits.length > 1 ? `Edit ${i + 1} of ${edits.length}: ` : '';
+        if (!e.old_string) throw new Error(`${which}old_string is empty. Nothing was changed.`);
+        const n = text.split(e.old_string).length - 1;
+        if (!n || (n > 1 && !e.replace_all))
+          throw new Error(`${which}old_string occurs ${n} times; it must occur ${e.replace_all ? 'at least' : 'exactly'} once. Nothing was changed.`);
+        text = text.split(e.old_string).join(e.new_string);
+      }
+      writeFileSync(f, text);
+      return `Edited ${a.path}${edits.length > 1 ? ` (${edits.length} edits)` : ''}`;
     },
   },
 ];
+
+const fileTools = plainFileTools.map(guided);
 
 const remember: Tool = {
   def: {
@@ -574,7 +819,7 @@ export function toolsFor(bot: Bot, depth: number): Tool[] {
   // A subagent may start subagents, and those may not.
   add('plugins', () => (depth < 2 ? [skill, task(bot)] : [skill]));
   add('teamMemory', () => [rememberForTeam]);
-  add('shell', () => [shell]);
+  add('shell', () => (bot.policy === 'readonly' ? [] : [shell, shellOutput]));
   add('files', () => fileTools);
   add('web', () => [webFetch]);
   add('browser', () => [browser]);

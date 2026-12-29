@@ -11,6 +11,7 @@ import { HOME, db, emit, mayQuoteOutside, messages, newId, safePath, wsDir } fro
 import { launch, place, pluginEnv, type Place, type Proc } from './launch';
 import { cleanName } from './mcp';
 import { PLUGINS_DIR, hasPlugins, hooksFor, pluginFile } from './plugins';
+import { editsOf } from './tools';
 
 /** The version of Cursor whose hooks documentation this follows, for scripts that check it. */
 const CURSOR_VERSION = '1.7.2';
@@ -118,7 +119,9 @@ interface ToolNames {
 const TOOLS: Record<string, ToolNames | undefined> = {
   shell: { cursor: 'Shell', claude: ['Bash'], before: 'beforeShellExecution', after: 'afterShellExecution' },
   read_file: { cursor: 'Read', claude: ['Read'], keys: { path: 'file_path' }, before: 'beforeReadFile' },
+  shell_output: { cursor: 'shell_output', claude: ['TaskOutput', 'BashOutput'] },
   list_dir: { cursor: 'LS', claude: ['LS'] },
+  search: { cursor: 'Grep', claude: ['Grep'], keys: { ignore_case: '-i' } },
   write_file: { cursor: 'Write', claude: ['Write'], keys: { path: 'file_path' }, after: 'afterFileEdit' },
   edit_file: { cursor: 'Write', claude: ['Edit'], keys: { path: 'file_path' }, after: 'afterFileEdit' },
   web_fetch: { cursor: 'WebFetch', claude: ['WebFetch'] },
@@ -257,7 +260,7 @@ const EVENTS: { [E in HookEvent]: EventSpec<EventData[E]> } = {
   },
   afterFileEdit: {
     match: always('Write'),
-    input: ({ args }, at) => ({ file_path: at.full(args.path), edits: [{ old_string: String(args.old_string ?? ''), new_string: String(args.new_string ?? args.content ?? '') }] }),
+    input: ({ args }, at) => ({ file_path: at.full(args.path), edits: args.content === undefined ? editsOf(args).map(({ old_string, new_string }) => ({ old_string, new_string })) : [{ old_string: '', new_string: String(args.content) }] }),
   },
   afterAgentResponse: { match: always('AgentResponse'), input: (d) => d },
   preCompact: {

@@ -14,7 +14,9 @@ function describe(p: ToolPart): { label: string; detail: string } {
     /* show raw below */
   }
   switch (p.name) {
-    case 'shell': return { label: 'Shell', detail: a.command || '' };
+    case 'shell': return { label: a.run_in_background ? 'Shell in background' : 'Shell', detail: a.command || '' };
+    case 'shell_output': return { label: a.stop ? 'Stop command' : a.wait ? 'Wait for command' : 'Command output', detail: a.id || '' };
+    case 'search': return { label: 'Search', detail: [a.pattern, a.glob, a.path && `in ${a.path}`].filter(Boolean).join(' · ') };
     case 'read_file': return { label: 'Read file', detail: a.path || '' };
     case 'write_file': return { label: 'Write file', detail: a.path || '' };
     case 'edit_file': return { label: 'Edit file', detail: a.path || '' };

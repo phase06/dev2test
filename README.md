@@ -22,6 +22,7 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 |---|---|
 | Teammates | Named bots with a role, instructions, model, autonomy level and capabilities. Templates included. |
 | Own computer | Terminal, workspace files, web fetch, optional headless browser (Playwright). |
+| Work on code | Search by content or file name, reading any part of a long file, several edits of a file in one step (all or none), and commands that run in the background until the reply ends. A project's `AGENTS.md` is added to the first file of it that a teammate opens in a reply. |
 | Local or remote | Built-in local runtime; connect remote VMs from Settings; switch in the top-left menu; copy a bot across. |
 | Any model | OpenAI-compatible (xAI/Grok, OpenAI, OpenRouter, Ollama, LM Studio, vLLM, gateways) or Anthropic-compatible. Per-bot provider + model. Keys stay on the runtime. |
 | Teamwork | Group chats with a lead and `@mention` hand-offs; `ask_teammate` delegation from any chat (visible as its own thread). |
@@ -261,6 +262,11 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
 
 - **Host bots are not sandboxed.** A bot set to "Host" runs shell commands as the runtime's OS user.
   Use "Ask first", or prefer a container or VM.
+- **The file tools and search work in the teammate's workspace only.** For a project elsewhere on the computer a Host
+  teammate has just the terminal, which adds no `AGENTS.md`. Clone the project into the workspace instead.
+- **An `AGENTS.md` counts as outside content**, also in your own projects, because files cannot prove where they came
+  from. So once one is read, even an autonomous teammate asks before it changes things, until you allow it for the
+  conversation. A teammate's profile can turn that off.
 - **The AI check is a judgement, not a sandbox.** "Ask when unsure" relies on the teammate's own model, which
   can be wrong and can be tricked. It also doesn't know what a tool returned, so it can miss that an
   action rests on something planted there. Use "Ask first" where a mistake would be costly.
