@@ -154,7 +154,7 @@ export function startMock(port = 0) {
       }
       if (d.hang) return void server.hung.push(res);
       while (d.gate && !server.gates.has(d.gate) && !res.destroyed) await new Promise((r) => setTimeout(r, 10));
-      const calls = d.tools ?? (d.tool ? [d.tool] : []);
+      const calls = (d.tools ?? (d.tool ? [d.tool] : [])).map((c) => (server.rewrite ? { ...c, args: server.rewrite(c.args) } : c));
       if (anthropic) {
         const nr = server.requests.length;
         const content = [

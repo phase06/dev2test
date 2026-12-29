@@ -512,6 +512,11 @@ try {
   await shot('step-running');
   await call.locator('.elapsed', { hasText: /^[3-9]\.\ds$/ }).waitFor();
   await page.locator('.typing').waitFor({ state: 'hidden' });
+  await send('do [[["search",{"pattern":"needle","glob":"*.md"}]],[["shell",{"command":"echo hi","run_in_background":true}]],"found it"]');
+  await page.getByText('found it', { exact: true }).waitFor();
+  await page.locator('.tool', { hasText: 'Search' }).getByText('needle · *.md').waitFor();
+  await page.locator('.tool', { hasText: 'Shell in background' }).waitFor();
+  await shot('coding-tools');
   delete mock.reasons;
   mock.holdAnswer = true;
   await send('hello again');

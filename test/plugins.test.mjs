@@ -1074,6 +1074,17 @@ test('hooks run only after the user lets them, and only for teammates that have 
   assert.ok(!(await p.info()).hooksOn, 'installing again starts from off');
 });
 
+test('hooks know a search as Grep, and see every edit of a call with several', async () => {
+  const p = await hooked({ PreToolUse: [['', { matcher: 'Grep|Edit' }]], afterFileEdit: [['']] });
+  const bot = await newBot({ plugins: [p.name] });
+  const edits = [{ old_string: 'one', new_string: 'two' }, { old_string: 'two', new_string: 'three' }];
+  await settle(await dm(bot), play(one('write_file', { path: 'n.txt', content: 'one' }), one('edit_file', { path: 'n.txt', edits }), one('search', { pattern: 'THREE', path: 'n.txt', ignore_case: true }), 'ok'));
+  const ws = slashed(wsOf(bot));
+  const seen = (event) => p.ran().filter((r) => r.event === event).map((r) => r.i);
+  assert.deepEqual(seen('PreToolUse').map((i) => [i.tool_name, i.tool_input]), [['Edit', { file_path: `${ws}/n.txt`, edits }], ['Grep', { pattern: 'THREE', path: `${ws}/n.txt`, '-i': true }]]);
+  assert.deepEqual(seen('afterFileEdit')[1].edits, edits);
+});
+
 test('Cursor and Claude Code hooks each get their own names, and paths and secrets as they should be', async () => {
   const p = await hooked({
     preToolUse: [[''], ['', { matcher: '^Write$' }], ['', { matcher: 'Edit' }]],
