@@ -124,6 +124,20 @@ export function startMock(port = 0) {
       const anthropic = req.url.endsWith('/messages');
       const asked = anthropic ? fromAnthropic(body) : body;
       const d = !isReview(asked) ? decide(asked) : typeof server.review === 'function' ? server.review(asked) : { ...server.review };
+      // "ctx-N" is a model that takes N tokens, here of 4 characters; "ctx-N-silent" does not say so.
+      const size = Math.ceil(JSON.stringify([body.messages, body.tools ?? []]).replace(/;base64,[\w+/=]+/g, '').length / 4);
+      const room = /^ctx-(\d+)(-silent)?$/.exec(body.model);
+      if (room && size > Number(room[1])) {
+        server.refused.push(body);
+        d.status = 400;
+        d.error = room[2] ? 'Your input exceeds the context window of this model.' : `This model's maximum context length is ${room[1]} tokens. However, your messages resulted in ${size} tokens.`;
+      }
+      const refusal = server.refusal?.(body);
+      if (refusal?.[0] === 200) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        return res.end(`data: ${JSON.stringify({ error: { message: refusal[1] } })}\n\n`);
+      }
+      if (refusal) [d.status, d.error] = refusal;
       if (d.status) {
         res.writeHead(d.status, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ error: { message: d.error } }));
@@ -170,6 +184,7 @@ export function startMock(port = 0) {
       res.end('data: [DONE]\n\n');
     });
   });
+  server.refused = [];
   server.requests = [];
   server.headers = [];
   server.hung = [];

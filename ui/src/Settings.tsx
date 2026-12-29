@@ -357,7 +357,7 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
 
       <section>
         <h3>Context</h3>
-        <p className="lede">When a conversation, or a single long task, grows past this many tokens, teammates summarise older parts so they can keep going. Lower saves cost and suits small local models; higher keeps more detail. Full history always stays visible here.</p>
+        <p className="lede">When a conversation, or a single long task, grows past this many tokens, teammates summarise older parts so they can keep going. Lower saves cost and suits small local models; higher keeps more detail. When a model says that a request is too long, Crew shortens it, tries again, and summarises sooner for that model until it restarts. Full history always stays visible here.</p>
         <div className="grid2">
           <Field label="Context budget (tokens)" hint="Estimated at about 4 characters per token. Default 32,000.">
             <input type="number" min={1000} step={1000} value={budget} onChange={(e) => setBudget(e.target.value)} />

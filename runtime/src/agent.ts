@@ -3,10 +3,10 @@ import path from 'node:path';
 import os from 'node:os';
 import type { Attachment, AutoSource, Bot, BotStatus, Message, Part, Review, Routine, StatusSnapshot, SubagentSetup, Thread, Usage, WaitingCall } from './types';
 import type { Provider } from './types';
-import { chat, estimateTokens, IMAGE_TOKENS, ProviderError, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef, type Used } from './providers';
+import { chat, estimateTokens, IMAGE_TOKENS, ProviderError, tooLong, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef, type Used } from './providers';
 import { HOME, closeStore, current, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
 import { attachmentsDir, dropAttachments, filesNote, placeAttachments } from './attachments';
-import { IMAGE_TYPES, MAX_IMAGE_BYTES, closeTab, resolveModel, toolsFor, turnedOff, type Tool, type ToolCtx } from './tools';
+import { IMAGE_TYPES, MAX_IMAGE_BYTES, clip, closeTab, resolveModel, toolsFor, turnedOff, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
 import { startServers } from './servers';
 import { afterTool, beforeTool, dropTranscripts, fire, sessionOf, type Verdict } from './hooks';
@@ -199,6 +199,8 @@ interface CtxOpts {
   skills: Map<string, string>;
   /** The message this run is writing: its tool results go in full, with images. */
   currentId?: string;
+  /** Cut tool results of the present run to this many characters each: the model does not take them whole. */
+  maxResult?: number;
   /** Leave images out (the model rejected them). */
   noImages?: boolean;
   /** Replay stored Anthropic content blocks (thinking included) when the provider speaks that format. */
@@ -257,7 +259,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
               : cleared
                 ? '[output cleared to save context]'
                 : current || c.result.length <= OLD_RESULT
-                  ? c.result
+                  ? clip(c.result, (current && o.maxResult) || Infinity)
                   : c.result.slice(0, OLD_RESULT) + '\n…[clipped]';
           if (c.untrusted) content = wrapUntrusted(c.name, content);
           let images: ImageInput[] | undefined;
@@ -303,13 +305,14 @@ const sizeOf = (m: Message) => filesNote(m.files).length + (m.files?.filter((f) 
 /**
  * Summarise old history once a thread outgrows the budget. The summary is stored on the thread and
  * shared by every bot in it; the messages themselves stay on disk and in the UI.
+ * `room` is what the history may take, and `most` what the model takes in one request, if known: both in tokens.
  */
-async function compact(ctx: ToolCtx, provider: Provider) {
+async function compact(ctx: ToolCtx, provider: Provider, room: number, most: number | undefined, checkLimit: () => void) {
   const { bot, thread, signal } = ctx;
   const start = thread.summary?.count ?? 0;
   const all = messages(thread.id);
   const live = all.slice(start, all.findIndex((m) => m.id === ctx.runId)); // up to the reply being written
-  const limit = db.config.contextTokens * 4; // characters
+  const limit = room * 4; // characters
   const skills = attachedSkills(bot, thread);
   const size = (m: Message) => (m.blocked === undefined ? sizeOf(m) + (skills.get(m.id)?.length ?? 0) : 0);
   const total = live.reduce((n, m) => n + size(m), 0);
@@ -322,7 +325,7 @@ async function compact(ctx: ToolCtx, provider: Provider) {
   }
   const chunk = live.slice(0, live.length - keep);
   if (!chunk.length) return;
-  await fire(ctx, 'preCompact', { tokens: Math.ceil(total / 4), limit: db.config.contextTokens, messages: live.length, folding: chunk.length, first: !thread.summary });
+  await fire(ctx, 'preCompact', { tokens: Math.ceil(total / 4), limit: room, messages: live.length, folding: chunk.length, first: !thread.summary });
   const lines = chunk.filter((m) => m.blocked === undefined).flatMap((m) => [
     ...(m.files ? [`[${m.author.name}]: ${filesNote(m.files)}`] : []),
     ...m.parts.map((p) => {
@@ -335,24 +338,38 @@ async function compact(ctx: ToolCtx, provider: Provider) {
   // Keep the newest 200k characters, cut between parts so no untrusted block loses its opening tag.
   let from = lines.length;
   for (let size = 0; from > 0 && (size += lines[from - 1].length + 1) <= 200000; ) from--;
-  const transcript = lines.slice(from).join('\n');
+  // A model that takes little gets them in pieces, each with the summary of those before it.
+  const piece = most ? Math.max(2000, (most - SUMMARY_TOKENS) * 4) : Infinity;
+  const pieces: string[] = [];
+  for (const line of lines.slice(from)) {
+    const last = pieces.at(-1);
+    if (last !== undefined && last.length + line.length < piece) pieces[pieces.length - 1] = `${last}\n${line}`;
+    else pieces.push(line);
+  }
   const count = (used: Used) => charge(provider, bot, used, routineOf(thread)?.id);
-  const res = await chat(
-    provider,
-    bot.model,
-    [
-      { role: 'system', content: SUMMARISER },
-      { role: 'user', content: `${thread.summary ? `Summary so far:\n${thread.summary.text}\n\n` : ''}New messages:\n${transcript}` },
-    ],
-    [],
-    { signal, onCut: count },
-  );
-  count(res);
-  if (!res.content.trim()) return;
-  thread.summary = { text: res.content.trim(), count: start + chunk.length };
+  let text = thread.summary?.text ?? '';
+  for (const transcript of pieces) {
+    checkLimit();
+    const res = await chat(
+      provider,
+      bot.model,
+      [
+        { role: 'system', content: SUMMARISER },
+        { role: 'user', content: `${text ? `Summary so far:\n${text}\n\n` : ''}New messages:\n${transcript}` },
+      ],
+      [],
+      { signal, onCut: count },
+    );
+    count(res);
+    if (!res.content.trim()) return;
+    text = res.content.trim();
+  }
+  thread.summary = { text, count: start + chunk.length };
   save('threads');
   emit({ type: 'changed', what: 'threads' });
 }
+
+const SUMMARY_TOKENS = 1200; // for the instructions above and the summary so far
 
 const RUN_SUMMARISER = `Pause the task. Your context is getting long, so your earlier steps in this task are about to be replaced by a summary that you write now. Write it for yourself, to carry on from where you are.
 Include: the goal and any constraints from the user; what you have done so far and what you found, with exact file paths, commands, ids, numbers and error messages you will need; decisions you made and why; what remains to do next.
@@ -365,18 +382,17 @@ Leave out output you no longer need. Plain text, under 400 words. Do not call an
  * run (same system, tools and history) with one extra message, so it reads from the prompt cache.
  * If summarising fails, fall back to dropping those steps' tool outputs.
  */
-async function compactRun(ctx: ToolCtx, msg: Message, o: CtxOpts, tools: ToolDef[], call: CallFn) {
+async function compactRun(ctx: ToolCtx, msg: Message, o: CtxOpts, tools: ToolDef[], call: CallFn, budget: number) {
   const { bot, thread, signal } = ctx;
-  const budget = db.config.contextTokens;
   const starts = msg.stepStarts ?? [];
   const from = Math.max(msg.runSummary?.upTo ?? 0, msg.clearedUpTo ?? 0);
-  const open = starts.filter((st) => st >= from);
+  const open = starts.filter((st) => st >= from && st < msg.parts.length); // not a step that has only begun
   if (open.length < 2) return false; // nothing older than the latest step to fold
   // Keep the newest steps verbatim, up to half the budget, and always at least the latest one.
   let keepFrom = open[open.length - 1];
   const total = estimateTokens(buildContext(bot, thread, o));
   for (let i = open.length - 2; i >= 1; i--) {
-    const size = total - estimateTokensOfParts(msg, from, open[i]);
+    const size = total - estimateTokensOfParts(msg, from, open[i], o.maxResult);
     if (size > budget / 2) break;
     keepFrom = open[i];
   }
@@ -398,13 +414,13 @@ async function compactRun(ctx: ToolCtx, msg: Message, o: CtxOpts, tools: ToolDef
 }
 
 /** Tokens taken by the parts in [from, to) of a message, as they would be replayed. */
-function estimateTokensOfParts(m: Message, from: number, to: number) {
+function estimateTokensOfParts(m: Message, from: number, to: number, maxResult = Infinity) {
   let chars = 0;
   let images = 0;
   for (const p of m.parts.slice(from, to)) {
     if (p.type !== 'tool') chars += p.type === 'text' ? p.text.length : 0;
     else {
-      chars += p.args.length + (p.result?.length ?? 0);
+      chars += p.args.length + Math.min(p.result?.length ?? 0, maxResult);
       images += p.images?.length ?? 0;
     }
   }
@@ -416,6 +432,11 @@ type CallFn = (ctx: ChatMsg[], tools: ToolDef[], opts?: Opts) => Promise<ChatRes
 
 /** Models (provider id + model) that rejected image input; their requests are sent without images. */
 const noVision = new Set<string>();
+
+/** The most that a request to a model may take, by provider id + model: in tokens as Crew estimates them, learnt from requests that were too long. */
+const mostTokens = new Map<string, number>();
+const SAFE_SHARE = 0.6; // of what a model takes: estimates can be far off, and the reply needs room too
+const MAX_SHORTENED = 3; // times a request is made shorter before Crew gives up
 
 function touch(thread: Thread) {
   thread.updatedAt = Date.now();
@@ -1061,22 +1082,31 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const blocked = fresh.filter((m) => m.blocked !== undefined);
     if (blocked.length && !fresh.some((m) => m.blocked === undefined && (m.auto || addressed(thread, m).includes(bot.id))))
       throw new Error(`A plugin blocked this message. ${blocked.map((m) => m.blocked).join('\n')}`.trim());
-    await compact(ctx, provider).catch((e) => {
-      if (abort.signal.aborted) throw e;
-      console.error(`Could not summarise "${thread.title}": ${e?.message || e}`); // carry on with the capped window
-    });
+    await startServers(bot, abort.signal);
+    const tools = toolsFor(bot, depth);
+    const defs = tools.map((t) => t.def);
+    const toolTokens = Math.ceil(JSON.stringify(defs).length / 4);
+    const modelKey = `${provider.id}\u0000${bot.model}`;
+    let sys = systemPrompt(bot, thread, sub?.agent); // changes only when the history is folded, so that steps hit the cache
+    const sysTokens = () => Math.ceil((sys[0].length + sys[1].length) / 4);
+    /** What the instructions and the conversation may take together. */
+    const budget = () => Math.min(db.config.contextTokens, (mostTokens.get(modelKey) ?? Infinity) - toolTokens);
+    const foldHistory = async () => {
+      const most = mostTokens.get(modelKey);
+      await compact(ctx, provider, most ? Math.max(0, budget() - sysTokens()) : db.config.contextTokens, most, checkLimit).catch((e) => {
+        if (abort.signal.aborted) throw e;
+        console.error(`Could not summarise "${thread.title}": ${e?.message || e}`); // carry on with the capped window
+      });
+      sys = systemPrompt(bot, thread, sub?.agent);
+    };
+    await foldHistory();
     const called = new Set<string>();
     const live = liveMessages(thread);
     const at = live.indexOf(msg);
     const skills = attachedSkills(bot, thread, live.filter((m, i) => i < at || msg.joined?.some((j) => j.id === m.id)), called);
     const extend = (more: Map<string, string>) => more.forEach((text, id) => skills.set(id, (skills.get(id) ?? '') + text));
     extend(extra);
-    await startServers(bot, abort.signal);
-    const sys = systemPrompt(bot, thread, sub?.agent); // frozen for the whole run, so every step hits the cache
-    const tools = toolsFor(bot, depth);
-    const defs = tools.map((t) => t.def);
     const besideOf = (p: ToolPart) => tools.find((t) => t.def.name === p.name)?.beside;
-    const visionKey = `${provider.id}\u0000${bot.model}`;
     const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0, ...msg.usage };
     const count = (used: Used) => {
       usage.calls++;
@@ -1099,17 +1129,50 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       try {
         res = await chat(provider, bot.model, messagesIn, toolDefs, opts);
       } catch (e) {
-        // A model without vision: retry once without images and remember, if that works.
-        if (!(hasImages && e instanceof ProviderError && e.status >= 400 && e.status < 500 && e.status !== 429)) throw e;
-        const stripped = messagesIn.map((m) => (m.images?.length ? { ...m, images: undefined, content: m.content + '\n[image omitted: this model does not accept images]' } : m));
+        // A model without vision: retry once without images and remember, if that works. A server can also refuse this one request for its size.
+        if (!(hasImages && e instanceof ProviderError && e.status >= 400 && e.status < 500 && e.status !== 429) || tooLong(e)) throw e;
+        const why = e.status === 413 ? 'the request was too large' : 'this model does not accept images';
+        const stripped = messagesIn.map((m) => (m.images?.length ? { ...m, images: undefined, content: `${m.content}\n[image omitted: ${why}]` } : m));
         res = await chat(provider, bot.model, stripped, toolDefs, opts);
-        noVision.add(visionKey);
+        if (e.status !== 413) noVision.add(modelKey);
       }
       count(res);
       if (res.stopReason) msg.stopReason = res.stopReason;
       return res;
     };
-    const context = () => buildContext(bot, thread, { sys, skills, currentId: msg.id, noImages: noVision.has(visionKey), raw: provider.kind === 'anthropic' });
+    let maxResult: number | undefined;
+    const context = () => buildContext(bot, thread, { sys, skills, currentId: msg.id, maxResult, noImages: noVision.has(modelKey), raw: provider.kind === 'anthropic' });
+    const over = () => estimateTokens(context()) > budget();
+    const foldRun = () => compactRun(ctx, msg, { sys, skills, currentId: msg.id, maxResult }, defs, call, budget());
+    /** Call the model for the next step. When it says that the request is too long, make it shorter and try again. */
+    const nextStep = async (): Promise<ChatResult> => {
+      const start = msg.parts.length;
+      for (let shortened = 0; ; shortened++) {
+        const request = context();
+        const size = estimateTokens(request);
+        try {
+          return await call(request, defs, { onDelta, onNote });
+        } catch (e) {
+          const refused = tooLong(e);
+          if (!refused || abort.signal.aborted) throw e;
+          msg.parts.length = start;
+          mostTokens.set(modelKey, Math.floor(Math.min(refused.limit ?? Infinity, size + toolTokens) * SAFE_SHARE));
+          if (shortened < MAX_SHORTENED) {
+            await foldHistory();
+            if (over()) maxResult = Math.max(500, budget()); // characters, so a quarter of the budget each
+            if (over()) await foldRun();
+            if (estimateTokens(context()) < size) continue;
+          }
+          const fixed = sysTokens() + toolTokens;
+          throw new Error(
+            `This conversation is too long for ${bot.model}, ${refused.limit ? `which takes ${refused.limit.toLocaleString('en-US')} tokens, ` : ''}and Crew could not make it short enough. ` +
+              (fixed > mostTokens.get(modelKey)!
+                ? `${bot.name}'s instructions and tools alone take about ${fixed.toLocaleString('en-US')}. Turn off tools and plugins it does not need, or give it a model that takes more.`
+                : `Send less at once, start a new thread, or give ${bot.name} a model that takes more.`),
+          );
+        }
+      }
+    };
     const onDelta = (text: string) => {
       const last = msg.parts[msg.parts.length - 1];
       if (last?.type === 'text') last.text += text;
@@ -1136,12 +1199,11 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     let step = msg.stepStarts.length;
     for (; step < MAX_STEPS; step++) {
       if (abort.signal.aborted) throw new Error('aborted'); // the thread may be deleted already: don't load its messages again
-      if (step > 0 && estimateTokens(context()) > db.config.contextTokens)
-        await compactRun(ctx, msg, { sys, skills, currentId: msg.id }, defs, call);
+      if (step > 0 && over()) await foldRun();
       const stepStart = msg.parts.length;
       msg.stepStarts.push(stepStart);
       await join(msg.stepStarts.length - 1);
-      const res = await call(context(), defs, { onDelta, onNote });
+      const res = await nextStep();
       if (res.stopReason === 'refusal') {
         // A decline can come after partial output; that partial is not a real answer, so drop it.
         msg.parts.length = stepStart;
