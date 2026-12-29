@@ -220,6 +220,20 @@ try {
   await page.getByText('Added travel costs.', { exact: true }).waitFor();
   await shot('teammate-threads');
 
+  // Another teammate joins that thread, reads what was said, and answers when mentioned.
+  await page.getByRole('button', { name: 'Invite' }).click();
+  const inviting = page.getByRole('dialog', { name: 'Invite to “Draft the budget”' });
+  if (await inviting.getByText('Rex', { exact: true }).count()) errors.push('Invite lists a teammate who is in the thread');
+  await inviting.getByText('Ada', { exact: true }).click();
+  await shot('invite');
+  await inviting.getByRole('button', { name: 'Invite', exact: true }).click();
+  await inviting.waitFor({ state: 'hidden' });
+  await page.getByText('Budget drafted.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: /^Draft the budget 2 teammates/ }).waitFor();
+  await send('@Ada do ["Checked the budget."]');
+  await page.locator('.msg.bot').filter({ hasText: 'Checked the budget.' }).getByText('Ada', { exact: true }).waitFor();
+  await shot('invited');
+
   // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.
   const expectTheme = async (theme, bg, when) => {
     const got = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, document.querySelector('.side-nav svg')?.getAttribute('viewBox')]);

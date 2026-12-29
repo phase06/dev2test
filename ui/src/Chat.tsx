@@ -238,7 +238,7 @@ function catchUp(list: Message[], events: ServerEvent[]): Message[] {
   }, list);
 }
 
-export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void; onOpenThread: (id: string) => void; onNewThread: (botId: string) => Promise<void> }) {
+export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvite }: { rt: Runtime; thread: Thread; onEditBot: (id: string) => void; onOpenThread: (id: string) => void; onNewThread: (botId: string) => Promise<void>; onInvite: () => void }) {
   const [msgs, setMsgs] = useState<Message[] | null>(null);
   const meanwhile = useRef<ServerEvent[] | null>(null); // events since the messages began to load
   const [draft, setDraft] = useState('');
@@ -352,6 +352,9 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread }: { rt:
         <div className="members">
           {(thread.kind === 'dm' || thread.kind === 'chat') && (
             <button className="btn sm" onClick={() => onNewThread(thread.members[0]).catch((e) => setErr(e.message))} title={`Talk with ${members[0]?.name} about something else, with its own history`}><Icon name="plus" size={12} /> New thread</button>
+          )}
+          {(thread.kind === 'chat' || thread.kind === 'group') && (
+            <button className="btn sm" disabled={!rt.bots.some((b) => !thread.members.includes(b.id))} onClick={onInvite} title={rt.bots.some((b) => !thread.members.includes(b.id)) ? 'Bring another teammate into this conversation' : 'All your teammates are here'}><Icon name="users" size={12} /> Invite</button>
           )}
           {parent && <button className="btn sm" onClick={() => onOpenThread(parent.id)} title={`Open “${parent.title}”`}>Parent chat</button>}
           {members.map((b) => (
