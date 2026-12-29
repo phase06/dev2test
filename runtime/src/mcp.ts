@@ -204,9 +204,9 @@ function parse(text: string): unknown {
   }
 }
 
-/** A server that is a process, with one message per line on its stdin and stdout. `clean`: see McpClient. */
+/** A server that is a process, with one message per line on its stdin and stdout. `clean`: see McpClient. `what` it is, for errors. */
 export const overStdio =
-  (start: () => Proc | Promise<Proc>, clean = (text: string) => text): Open =>
+  (start: () => Proc | Promise<Proc>, clean = (text: string) => text, what = 'MCP server'): Open =>
   async (on) => {
     const { child, kill } = await start();
     let head = ''; // `kill` may need how its output began
@@ -215,7 +215,7 @@ export const overStdio =
     const gone = new Promise((resolve) => child.on('close', resolve).on('error', resolve));
     const ended = (code: number | null) => {
       const last = clean(said).trim().replace(/\s+/g, ' ').slice(-300); // cleaned first: half a secret would not be found
-      on.closed(`MCP server exited (code ${code})${last && `: ${last}`}`);
+      on.closed(`${what} exited (code ${code})${last && `: ${last}`}`);
     };
     child.on('error', (e) => on.closed(`could not start: ${e.message}`));
     child.on('close', ended);

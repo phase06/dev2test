@@ -2,7 +2,9 @@ export interface Provider {
   id: string;
   name: string;
   /** "openai" = any OpenAI-compatible /chat/completions endpoint (xAI, OpenAI, OpenRouter, Ollama, LM Studio, vLLM…) */
-  kind: 'openai' | 'anthropic';
+  kind: 'openai' | 'anthropic' | 'copilot';
+  /** Copilot only: the service at `baseUrl` that it uses, with `apiKey`. Unset: GitHub's own, on the user's Copilot plan. */
+  backend?: { type: 'openai' | 'azure' | 'anthropic'; wireApi?: 'completions' | 'responses' };
   baseUrl: string;
   apiKey?: string;
   /** Send the key raw in this header (e.g. "api-key" for Azure gateways). Default: Bearer / x-api-key. */
@@ -51,6 +53,8 @@ export interface Config {
   name: string;
   providers: Provider[];
   mcpServers: McpServerCfg[];
+  /** Where teammates search the web. Unset: they can't. */
+  search?: SearchCfg;
   /** Other runtimes this one's UI knows about (remote VMs). */
   connections: Connection[];
   sandbox: SandboxCfg;
@@ -67,6 +71,14 @@ export interface Config {
    * (e.g. "https://crew-vm1.example.com" when another runtime's web UI manages this one).
    */
   allowedOrigins: string[];
+}
+
+export interface SearchCfg {
+  service: 'tavily' | 'brave' | 'searxng';
+  /** SearXNG only: the address of the user's own server. */
+  url?: string;
+  apiKey?: string;
+  hasKey?: boolean;
 }
 
 export interface SandboxCfg {
@@ -116,6 +128,8 @@ export interface Bot {
   /** Where shell commands run: on the runtime host, or in this bot's own container. */
   isolation: 'host' | 'container';
   tools: BotTools;
+  /** Whose tools for the terminal and files. 'copilot' needs a Copilot provider and no container; unset: Crew's. */
+  toolset?: 'crew' | 'copilot';
   /** Names of installed plugins whose skills, rules and subagents this teammate can use. */
   plugins?: string[];
   createdAt: number;

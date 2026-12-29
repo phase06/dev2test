@@ -12,6 +12,7 @@ import { launch, place, pluginEnv, type Place, type Proc } from './launch';
 import { cleanName } from './mcp';
 import { PLUGINS_DIR, hasPlugins, hooksFor, pluginFile } from './plugins';
 import { editsOf } from './tools';
+import { patchedFiles } from './copilot-tools';
 
 /** The version of Cursor whose hooks documentation this follows, for scripts that check it. */
 const CURSOR_VERSION = '1.7.2';
@@ -119,15 +120,30 @@ interface ToolNames {
 const TOOLS: Record<string, ToolNames | undefined> = {
   shell: { cursor: 'Shell', claude: ['Bash'], before: 'beforeShellExecution', after: 'afterShellExecution' },
   read_file: { cursor: 'Read', claude: ['Read'], keys: { path: 'file_path' }, before: 'beforeReadFile' },
+  // Copilot's own
+  bash: { cursor: 'Shell', claude: ['Bash'], before: 'beforeShellExecution', after: 'afterShellExecution' },
+  powershell: { cursor: 'Shell', claude: ['Bash'], before: 'beforeShellExecution', after: 'afterShellExecution' },
+  view: { cursor: 'Read', claude: ['Read'], keys: { path: 'file_path' }, before: 'beforeReadFile' },
+  rg: { cursor: 'Grep', claude: ['Grep'] },
+  grep: { cursor: 'Grep', claude: ['Grep'] },
+  glob: { cursor: 'Glob', claude: ['Glob'] },
+  create: { cursor: 'Write', claude: ['Write'], keys: { path: 'file_path', file_text: 'content' }, after: 'afterFileEdit' },
+  edit: { cursor: 'Write', claude: ['Edit'], keys: { path: 'file_path', old_str: 'old_string', new_str: 'new_string' }, after: 'afterFileEdit' },
+  apply_patch: { cursor: 'Write', claude: ['Edit', 'Write'], after: 'afterFileEdit' },
+
   shell_output: { cursor: 'shell_output', claude: ['TaskOutput', 'BashOutput'] },
   list_dir: { cursor: 'LS', claude: ['LS'] },
   search: { cursor: 'Grep', claude: ['Grep'], keys: { ignore_case: '-i' } },
   write_file: { cursor: 'Write', claude: ['Write'], keys: { path: 'file_path' }, after: 'afterFileEdit' },
   edit_file: { cursor: 'Write', claude: ['Edit'], keys: { path: 'file_path' }, after: 'afterFileEdit' },
   web_fetch: { cursor: 'WebFetch', claude: ['WebFetch'] },
+  web_search: { cursor: 'WebSearch', claude: ['WebSearch'] },
   skill: { cursor: 'Skill', claude: ['Skill'], keys: { name: 'skill' } },
+  todo: { cursor: 'TodoWrite', claude: ['TodoWrite'] },
   task: { cursor: 'Task', claude: ['Agent', 'Task'] },
 };
+
+const isShell = (c: ToolCall) => TOOLS[c.name]?.before === 'beforeShellExecution';
 
 /** A tool's names in a format: its own first, then others a plain matcher may use. */
 const toolNames = (c: ToolCall, style: Style) => {
@@ -144,23 +160,23 @@ const agentNames = (type: string | undefined, style: Style) => {
 function toolInput(c: ToolCall, at: Place, style: Style): any {
   if (c.mcp) return c.args;
   const { keys } = TOOLS[c.name] ?? {};
-  const out = Object.entries(c.args ?? {}).map(([k, v]) => [keys?.[k] ?? k, k === 'path' ? at.full(v) : c.name === 'shell' && k === 'timeout' ? Number(v) * 1000 : v]);
-  return { ...Object.fromEntries(out), ...(c.name === 'shell' && style === 'cursor' ? { working_directory: at.ws } : {}) };
+  const out = Object.entries(c.args ?? {}).map(([k, v]) => [keys?.[k] ?? k, k === 'path' ? at.full(v) : isShell(c) && k === 'timeout' ? Number(v) * 1000 : v]);
+  return { ...Object.fromEntries(out), ...(isShell(c) && style === 'cursor' ? { working_directory: at.ws } : {}) };
 }
 function toolArgs(c: ToolCall, input: any, at: Place): any {
   if (c.mcp) return input;
   const back = Object.fromEntries(Object.entries(TOOLS[c.name]?.keys ?? {}).map(([crew, theirs]) => [theirs, crew]));
   const { working_directory: _, ...rest } = input;
   return Object.fromEntries(
-    Object.entries(c.name === 'shell' ? rest : input).map(([theirs, v]) => {
+    Object.entries(isShell(c) ? rest : input).map(([theirs, v]) => {
       const k = back[theirs] ?? theirs;
-      return [k, k === 'path' ? at.short(v) : c.name === 'shell' && k === 'timeout' ? Number(v) / 1000 : v];
+      return [k, k === 'path' ? at.short(v) : isShell(c) && k === 'timeout' ? Number(v) / 1000 : v];
     }),
   );
 }
 
 const shellOutput = (result: string) => {
-  const [, stdout, code] = /^([\s\S]*?)\n?\[exit code: (\d+|none)\]$/.exec(result) ?? [, result];
+  const [, stdout, code] = /^([\s\S]*?)\n?(?:\[exit code: |<shellId: \S+ completed with exit code )(\d+|none)[\]>]$/.exec(result) ?? [, result];
   return { stdout, exitCode: code === undefined || code === 'none' ? null : Number(code) };
 };
 const toolOf = (c: ToolCall, at: Place, style: Style) => ({ tool_name: toolNames(c, style)[0], tool_input: toolInput(c, at, style), tool_use_id: c.id, ...(style === 'cursor' ? { cwd: at.ws } : {}) });
@@ -205,7 +221,7 @@ const EVENTS: { [E in HookEvent]: EventSpec<EventData[E]> } = {
     match: toolNames,
     input: (d, at) => {
       const { stdout, exitCode } = shellOutput(d.result);
-      const shell = d.name === 'shell';
+      const shell = isShell(d);
       return at.style === 'cursor'
         ? { ...toolOf(d, at, 'cursor'), tool_output: JSON.stringify(shell ? { exitCode, stdout } : { output: d.result }), duration: d.ms }
         : { ...toolOf(d, at, 'claude'), tool_response: shell ? { stdout, stderr: '', interrupted: false } : d.result, duration_ms: d.ms };
@@ -260,7 +276,10 @@ const EVENTS: { [E in HookEvent]: EventSpec<EventData[E]> } = {
   },
   afterFileEdit: {
     match: always('Write'),
-    input: ({ args }, at) => ({ file_path: at.full(args.path), edits: args.content === undefined ? editsOf(args).map(({ old_string, new_string }) => ({ old_string, new_string })) : [{ old_string: '', new_string: String(args.content) }] }),
+    input: (d, at) => {
+      const a = toolInput(d, at, 'cursor');
+      return { file_path: a.file_path, edits: a.content === undefined ? editsOf(a).map(({ old_string, new_string }) => ({ old_string, new_string })) : [{ old_string: '', new_string: String(a.content) }] };
+    },
   },
   afterAgentResponse: { match: always('AgentResponse'), input: (d) => d },
   preCompact: {
@@ -626,7 +645,9 @@ export async function afterTool(run: HookRun, call: ToolCall, status: 'done' | '
   try {
     if (status !== 'done') return (await fire(run, 'postToolUseFailure', { ...data, denied: status === 'denied' })).context;
     const event = call.mcp ? 'afterMCPExecution' : TOOLS[call.name]?.after;
-    if (event) await fire(run, event, data);
+    // A patch is an edit of each of its files.
+    const parts = call.name === 'apply_patch' ? patchedFiles(call.args.patch).map((path) => ({ ...data, name: 'edit', args: { path } })) : [data];
+    if (event) for (const part of parts) await fire(run, event, part);
     return (await fire(run, 'postToolUse', data)).context;
   } catch (e) {
     if (run.signal.aborted) return undefined;

@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { version } from '../../package.json';
-import type { Bot, Provider, Routine, RuntimeInfo, Thread } from './types';
+import type { Bot, Provider, Routine, RuntimeInfo, SearchCfg, Thread } from './types';
 import { HOME, db, emit, flush, messages, newId, newToken, publicSource, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
@@ -23,6 +23,7 @@ import { MAX_FILE_BYTES, MAX_FILES, attachmentsDir, findAttachment, fromOutside,
 import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
 import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
+import { isService, webSearch } from './websearch';
 import { mcpClients, syncMcp } from './mcp';
 import { endSignIn, leave, startSignIn, syncServers } from './servers';
 
@@ -65,6 +66,17 @@ function withKey(p: Provider): Provider {
   return { ...rest, apiKey: p.apiKey || old?.apiKey || '' };
 }
 
+/** The web search settings from the UI. A key stays only with the service it is for. */
+function searchFrom(s: any): SearchCfg | undefined {
+  if (!s) return undefined;
+  if (!isService(s.service)) throw new HttpError(400, 'Unknown search service.');
+  const old = db.config.search?.service === s.service ? db.config.search : undefined;
+  if (s.service !== 'searxng') return { service: s.service, apiKey: String(s.apiKey || old?.apiKey || '').trim() };
+  const url = String(s.url ?? '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/[^/]/i.test(url)) throw new HttpError(400, 'Enter the address of your SearXNG server, e.g. http://localhost:8080.');
+  return { service: s.service, url };
+}
+
 function botFrom(body: any, old?: Bot): Bot {
   const name = String(body.name ?? old?.name ?? '').trim();
   if (!name) throw new HttpError(400, 'A bot needs a name.');
@@ -86,6 +98,7 @@ function botFrom(body: any, old?: Bot): Bot {
     guard: typeof body.guard === 'boolean' ? body.guard : old?.guard ?? true,
     isolation: ['host', 'container'].includes(body.isolation) ? body.isolation : old?.isolation || (sandboxInfo().available ? 'container' : 'host'),
     tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false, ...(old?.tools || {}), ...(body.tools || {}) },
+    toolset: (body.toolset ?? old?.toolset) === 'copilot' ? 'copilot' : undefined,
     // A plugin removed while the profile was open is dropped; the rest of the choice stands.
     plugins: Array.isArray(body.plugins) ? [...new Set<string>(body.plugins)].filter((n) => db.plugins.some((p) => p.name === n)) : old?.plugins,
     createdAt: old?.createdAt || Date.now(),
@@ -116,6 +129,7 @@ on('GET', '/api/config', () => ({
   // Keys never leave the runtime; an env: reference is not a secret, so it is shown.
   providers: db.config.providers.map(({ apiKey, ...p }) => ({ ...p, apiKey: isEnvRef(apiKey) ? apiKey : '', hasKey: !!apiKey })),
   mcpServers: db.config.mcpServers,
+  search: db.config.search && { ...db.config.search, apiKey: isEnvRef(db.config.search.apiKey) ? db.config.search.apiKey : '', hasKey: !!db.config.search.apiKey },
   connections: db.config.connections,
   sandbox: db.config.sandbox,
   contextTokens: db.config.contextTokens,
@@ -160,6 +174,7 @@ on('PUT', '/api/config', async ({ body }) => {
   if (typeof body.name === 'string' && body.name.trim()) db.config.name = body.name.trim();
   if (Array.isArray(body.providers))
     db.config.providers = body.providers.map((p: Provider) => ({ ...withKey(p), id: p.id || newId('prov') }));
+  if ('search' in body) db.config.search = searchFrom(body.search);
   if (Array.isArray(body.connections)) db.config.connections = body.connections;
   if (Number(body.contextTokens) >= 100) db.config.contextTokens = Math.round(Number(body.contextTokens));
   if (typeof body.showThinking === 'boolean') db.config.showThinking = body.showThinking;
@@ -199,6 +214,11 @@ on('PUT', '/api/config', async ({ body }) => {
   return { ok: true };
 });
 on('POST', '/api/providers/models', async ({ body }) => ({ models: await listModels(withKey(body.provider)) }));
+on('POST', '/api/search/test', async ({ body }) => {
+  const cfg = searchFrom(body.search);
+  if (!cfg) throw new HttpError(400, 'Choose a search service first.');
+  return { results: await webSearch(cfg, 'weather tomorrow', 3, AbortSignal.timeout(30_000)) };
+});
 on('POST', '/api/providers/test', async ({ body }) => {
   const r = await chat(withKey(body.provider), body.model, [{ role: 'user', content: 'Reply with the single word: ok' }], [], {
     signal: AbortSignal.timeout(45000),

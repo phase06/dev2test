@@ -26,9 +26,9 @@ function load<T>(n: string, def: T): T {
 
 function write(n: string, data: unknown) {
   if (n === 'config.json') {
-    // Provider keys are encrypted on disk when a master key is available (see secrets.ts).
+    // API keys are encrypted on disk when a master key is available (see secrets.ts).
     const c = data as Config;
-    data = { ...c, providers: (c.providers ?? []).map((p) => ({ ...p, apiKey: sealKey(p.apiKey) })) };
+    data = { ...c, providers: (c.providers ?? []).map((p) => ({ ...p, apiKey: sealKey(p.apiKey) })), ...(c.search ? { search: { ...c.search, apiKey: sealKey(c.search.apiKey) } } : {}) };
   }
   // So is a plugin's source when its URL has a password or token.
   if (n === 'plugins.json') data = (data as PluginRecord[]).map((p) => (publicSource(p.source) === p.source ? p : { ...p, source: sealKey(p.source)! }));
@@ -40,7 +40,7 @@ function write(n: string, data: unknown) {
 }
 
 /** Environment for shells and connectors: the runtime's own, minus its secrets. */
-export const childEnv = () => scrubbedEnv(db.config.providers.map((p) => p.apiKey));
+export const childEnv = () => scrubbedEnv([...db.config.providers, db.config.search].map((p) => p?.apiKey));
 
 export const newId = (prefix: string) => prefix + '_' + crypto.randomBytes(6).toString('hex');
 export const newToken = () => crypto.randomBytes(24).toString('base64url');
@@ -65,8 +65,9 @@ if (!db.config.token) {
   write('config.json', db.config);
 }
 for (const p of db.config.providers ?? []) p.apiKey = openKey(p.apiKey, `the API key for ${p.name}`);
+if (db.config.search) db.config.search.apiKey = openKey(db.config.search.apiKey, 'the API key for web search');
 // Encrypt keys that are still stored in plain text, now that a master key is available.
-if (encryptionEnabled() && (db.config.providers ?? []).some((p) => p.apiKey && sealKey(p.apiKey) !== p.apiKey)) write('config.json', db.config);
+if (encryptionEnabled() && [...(db.config.providers ?? []), db.config.search].some((p) => p?.apiKey && sealKey(p.apiKey) !== p.apiKey)) write('config.json', db.config);
 for (const p of db.plugins) p.source = openKey(p.source, `the source of plugin ${p.name}`) ?? '';
 if (encryptionEnabled() && db.plugins.some((p) => publicSource(p.source) !== p.source)) write('plugins.json', db.plugins);
 {

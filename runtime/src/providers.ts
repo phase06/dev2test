@@ -1,5 +1,6 @@
 import type { Effort, Provider, Tokens } from './types';
 import { resolveKey } from './secrets';
+import { copilotChat, copilotModels } from './copilot';
 
 export interface ToolCall {
   id: string;
@@ -32,6 +33,8 @@ export interface ToolDef {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /** A tool that the provider brings and carries out itself, once the run lets it. It works in this folder. */
+  builtIn?: { cwd: string };
 }
 export interface ChatResult {
   content: string;
@@ -89,13 +92,15 @@ export interface Opts {
   onThinking?: (text: string, begins: boolean) => void;
   /** The thinking has ended, although nothing else may show for a while: the input of a tool call can take long to write. */
   onThought?: () => void;
+  /** The run whose next step this is. A provider may keep what it holds of the conversation until `endCopilot`. */
+  run?: string;
   /** False: only the chosen model may answer, whatever the provider's fallback setting says. */
   fallbacks?: false;
   /** The provider began to answer, but the reply was stopped or broke off. What is not reported by then is estimated. */
   onCut?: (used: Used) => void;
 }
 /** Options as `chat` hands them on. */
-type CallOpts = Opts & { open: Open };
+export type CallOpts = Opts & { open: Open };
 
 export class ProviderError extends Error {
   constructor(public status: number, public body: string) {
@@ -836,7 +841,7 @@ export async function chat(p: Provider, model: string, msgs: ChatMsg[], tools: T
   if (!model) throw new Error('No model selected for this bot.');
   const open: Open = { written: 0 };
   try {
-    return await (p.kind === 'anthropic' ? anthropicChat : openaiChat)(p, model, msgs, tools, { ...o, open });
+    return await { anthropic: anthropicChat, openai: openaiChat, copilot: copilotChat }[p.kind](p, model, msgs, tools, { ...o, open });
   } catch (e) {
     const { begun, usage, attempts, model: served, written } = open;
     const sent = () => ({ input: estimateTokens(msgs) + tokensIn(JSON.stringify(tools).length), output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -846,6 +851,7 @@ export async function chat(p: Provider, model: string, msgs: ChatMsg[], tools: T
 }
 
 export async function listModels(p: Provider): Promise<string[]> {
+  if (p.kind === 'copilot') return copilotModels(p);
   const url = p.kind === 'anthropic' ? `${anthropicBase(p)}/v1/models?limit=100` : `${base(p)}/models`;
   const r = await fetch(url, { headers: authHeaders(p), signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error(`${r.status}: ${(await r.text()).slice(0, 300)}`);

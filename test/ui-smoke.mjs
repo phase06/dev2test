@@ -3,6 +3,7 @@
 import { fork } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +45,14 @@ async function addProvider() {
   for (const end = Date.now() + 10_000; !priced() && Date.now() < end; await page.waitForTimeout(50))
     builtIn = await dlg.getByLabel(/ input price$/).evaluateAll((all) => all.map((i) => i.placeholder));
   if (!priced()) throw new Error(`Suggested Claude models without a built-in price: ${builtIn}`);
+  await dlg.locator('select').first().selectOption({ label: 'GitHub Copilot CLI' });
+  const save = dlg.getByRole('button', { name: 'Save', exact: true });
+  if (!(await save.isEnabled())) throw new Error('A Copilot plan needs no address or key');
+  await shot('copilot-plan');
+  await dlg.getByLabel('Models come from').selectOption('azure');
+  if (await save.isEnabled()) throw new Error('Azure needs an address');
+  await dlg.getByLabel('Base URL').fill('https://example.openai.azure.com');
+  await shot('copilot-azure');
   await dlg.locator('select').first().selectOption({ label: 'Custom OpenAI-compatible' });
   await dlg.getByLabel('Name', { exact: true }).fill('Company gateway');
   await dlg.getByLabel('Base URL').fill(mockUrl);
@@ -737,6 +746,52 @@ try {
   if ((await page.getByText('Continued after a restart').count()) !== 1) errors.push('the restart is not shown once');
   if (await page.getByText(/Can't reach/).count()) errors.push('the window still says the runtime is gone');
   await shot('continued-after-restart');
+
+  // A to-do list shows as one, and only the latest stays open.
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  const todo = (...states) => [['todo', { todos: states.map((status, i) => ({ content: ['Read the report', 'Draft the summary', 'Check the numbers'][i], status })) }]];
+  await send('do ' + JSON.stringify([todo('in_progress', 'pending', 'pending'), todo('completed', 'in_progress', 'pending'), 'One down.']));
+  await page.getByText('One down.', { exact: true }).waitFor();
+  await page.getByText('1 of 3 done · Draft the summary').waitFor();
+  const shown = await page.locator('.todos').last().locator('li').evaluateAll((all) => all.map((li) => `${li.querySelector('.todo-box').getAttribute('aria-label')}: ${li.textContent}`));
+  if ((await page.locator('.todos').count()) !== 1 || shown.join('; ') !== 'Done: Read the report; Doing: Draft the summary; To do: Check the numbers') errors.push(`to-do lists shown: ${await page.locator('.todos').count()}, the last with ${shown.join('; ')}`);
+  await shot('todo-list');
+
+  // Web search with one's own server, and a Copilot teammate's choice of tools.
+  const search = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ results: [{ title: 'A found page', url: 'https://example.com/a', content: 'x' }] })));
+  await new Promise((r) => search.listen(0, '127.0.0.1', r));
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Search with').selectOption('tavily');
+  if (!(await page.getByRole('button', { name: 'Save web search' }).isEnabled())) errors.push('Tavily needs no key');
+  await page.getByLabel('Search with').scrollIntoViewIfNeeded();
+  await shot('web-search-tavily');
+  await page.getByLabel('Search with').selectOption('searxng');
+  await page.getByLabel('Server address').fill(`http://127.0.0.1:${search.address().port}`);
+  await page.getByRole('button', { name: 'Test search' }).click();
+  await page.getByText('Works. First result: A found page').waitFor();
+  await page.getByRole('button', { name: 'Save web search' }).click();
+  await page.getByText('Saved. Teammates with “Web” on can search').waitFor();
+  await page.getByLabel('Search with').scrollIntoViewIfNeeded();
+  await shot('web-search');
+  search.close();
+  const ask = (method, p, body) => localApi(method, p, body, homeToken);
+  const { providers } = await ask('GET', '/api/config');
+  await ask('PUT', '/api/config', { providers: [...providers, { id: 'cop', name: 'Copilot', kind: 'copilot', models: ['gpt-5.5'] }] });
+  await ask('POST', '/api/bots', { name: 'Cody', role: 'Coder', providerId: 'cop', model: 'gpt-5.5', isolation: 'host', policy: 'ask' });
+  await page.reload();
+  const toolset = async () => (await ask('GET', '/api/bots')).find((b) => b.name === 'Cody').toolset;
+  await page.getByRole('button', { name: 'Edit Cody' }).click({ force: true });
+  await page.getByText("Copilot's tools", { exact: true }).click();
+  await page.getByText("Copilot's tools", { exact: true }).scrollIntoViewIfNeeded();
+  await shot('copilot-tools');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByText('Saved.').waitFor();
+  if ((await toolset()) !== 'copilot') errors.push("Copilot's tools were not saved");
+  await page.getByText("Crew's tools", { exact: true }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  for (const end = Date.now() + 5000; (await toolset()) && Date.now() < end; ) await page.waitForTimeout(50);
+  if (await toolset()) errors.push("going back to Crew's tools was not saved");
 
   // Phone width must not scroll sideways.
   await page.setViewportSize({ width: 390, height: 800 });

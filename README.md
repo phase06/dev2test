@@ -21,10 +21,12 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Feature | What it does |
 |---|---|
 | Teammates | Named bots with a role, instructions, model, autonomy level and capabilities. Templates included. |
-| Own computer | Terminal, workspace files, web fetch, optional headless browser (Playwright). |
+| Own computer | Terminal, workspace files, web fetch, web search (needs a service, see [Web search](#web-search)), optional headless browser (Playwright). |
 | Work on code | Search by content or file name, reading any part of a long file, several edits of a file in one step (all or none), and commands that run in the background until the reply ends. A project's `AGENTS.md` is added to the first file of it that a teammate opens in a reply. |
+| To-do lists | For longer work a teammate writes a to-do list, which you see in the chat with what is done and what it is on. It stays known when older steps are summarised. Each teammate and subagent has its own in each conversation. |
 | Local or remote | Built-in local runtime; connect remote VMs from Settings; switch in the top-left menu; copy a bot across. |
 | Any model | OpenAI-compatible (xAI/Grok, OpenAI, OpenRouter, Ollama, LM Studio, vLLM, gateways) or Anthropic-compatible. Per-bot provider + model. Keys stay on the runtime. |
+| GitHub Copilot CLI | A provider that runs the installed Copilot CLI, on your Copilot plan or with your own Azure, OpenAI-compatible or Anthropic key. Copilot does the thinking. Each teammate uses either Crew's tools or Copilot's own, and both go through your approvals, limits and history. See [GitHub Copilot CLI](#github-copilot-cli). |
 | Teamwork | Group chats with a lead and `@mention` hand-offs; `ask_teammate` delegation from any chat (visible as its own thread). |
 | Skills and plugins | Installs plugins in the Cursor or Claude Code format from GitHub, a git URL or a folder on the runtime (Settings → Plugins), turned on per teammate. Type `/` in a chat to pick a skill. See [Skills and plugins](#skills-and-plugins). |
 | Threads | Besides the main direct message, you can have more threads with a teammate, each with its own history: press **New thread** in the chat, or ask the teammate to open one and work on something there. All of a teammate's threads share its workspace and memory. Press **Invite** to bring more teammates into a thread or group chat: they can read what was said so far, and answer when you @mention them. |
@@ -43,9 +45,53 @@ starts one locally and can connect to any number of remote ones. A bot lives on 
 | Connectors | Stdio MCP servers configured per runtime, and the MCP servers (stdio or HTTP) of a teammate's plugins. |
 | Controls | Ask first / Ask when unsure / Autonomous / Read-only per bot, inline approvals, Stop. With "Ask when unsure", the teammate's own model checks each command, file change and connector call before it runs. It approves what is clearly safe and part of your request, and the chat shows why. It asks you about the rest, and also when the check fails, takes longer than 60 seconds, is cut off or declined, or gives no clear answer. It never refuses an action by itself. Each check is one more model call, and its cost counts like the others. |
 | Notifications | A system notification when a teammate on any connected runtime waits for your approval, so an overnight routine doesn't wait unseen. It names the teammate, the tool and the conversation, never the command; a click opens that conversation, and an answer from anywhere removes it. On by default in the desktop app, also while it sits in the tray. In a browser, turn it on in Settings → Notifications and keep the tab open. |
-| Prompt-injection defence | Output from web fetch, the browser and MCP connectors reaches the model wrapped as `<untrusted>` data, with a standing rule never to follow instructions in it. So does the output of shell commands that download: `curl`, `wget`, `git clone`/`fetch`/`pull` (also as `git -C repo pull`, or inside a loop), `gh`, `ssh`, `scp`, `rsync`, `nc`, HTTPie, PowerShell's `Invoke-WebRequest`, and inline fetches such as Python `urlopen` or `requests.get` and Node `fetch(` (a container with the network off is exempt). Once a conversation contains such content, commands, file changes, connector calls, memory writes, routines and delegation need approval even for autonomous teammates ("Allow for this conversation" or a per-teammate setting turns it off). A teammate set to "Ask when unsure" lets its AI check decide which of these need you. That check sees what you wrote, the teammate's profile, the earlier calls of the run and the action. It never sees what pages, connectors or other tools returned, because that could carry instructions meant for the check. When such a teammate asks another one for something, or is asked, the other conversation counts as holding outside content too. Conversation summaries keep that content marked as outside data, and the approvals stay on after summarising. Not covered: downloads by other means, such as a script file that fetches when run, and a downloaded file read in a different conversation. |
+| Prompt-injection defence | Output from web search, web fetch, the browser and MCP connectors reaches the model wrapped as `<untrusted>` data, with a standing rule never to follow instructions in it. So does the output of shell commands that download: `curl`, `wget`, `git clone`/`fetch`/`pull` (also as `git -C repo pull`, or inside a loop), `gh`, `ssh`, `scp`, `rsync`, `nc`, HTTPie, PowerShell's `Invoke-WebRequest`, and inline fetches such as Python `urlopen` or `requests.get` and Node `fetch(` (a container with the network off is exempt). Once a conversation contains such content, commands, file changes, connector calls, memory writes, routines and delegation need approval even for autonomous teammates ("Allow for this conversation" or a per-teammate setting turns it off). A teammate set to "Ask when unsure" lets its AI check decide which of these need you. That check sees what you wrote, the teammate's profile, the earlier calls of the run and the action. It never sees what pages, connectors or other tools returned, because that could carry instructions meant for the check. When such a teammate asks another one for something, or is asked, the other conversation counts as holding outside content too. Conversation summaries keep that content marked as outside data, and the approvals stay on after summarising. Not covered: downloads by other means, such as a script file that fetches when run, and a downloaded file read in a different conversation. |
 | History | Every run (who, where, what started it, outcome, each tool call, what the AI check said and what you answered, cost) and every settings change (which fields; old and new values only for autonomy, isolation, limits, model and similar, never API keys or instructions) go to append-only monthly files in `history/`. The History page reads them and exports a month. Tool calls keep their first 300 characters of arguments, which can include sensitive data, so Settings → History can limit how many months are kept (`historyMonths`; 1 keeps only the current month). Older month files are deleted at startup, when the setting changes, and when a new month begins, and each deletion is logged as a `history.prune` change. Unset keeps everything. |
 | Spending limits | Each reply shows its cost. Monthly USD limits for the whole runtime (Settings → Spending), each teammate (profile) and each routine; checked before every model call, so a run stops at most one call past the limit and says why. Claude prices are built in; other models need a price per model on their provider, and are listed as "not counted" until they have one. |
+
+### GitHub Copilot CLI
+
+Install it where the runtime runs (`npm install -g @github/copilot`), then add the provider "GitHub Copilot CLI" in
+Settings and pick where its models come from:
+
+- **Your GitHub Copilot plan.** Run `copilot login` once in a terminal on that computer. On a server without a
+  browser or keyring, enter a fine-grained GitHub token with the "Copilot Requests" permission instead. "Fetch models"
+  lists what your plan offers.
+- **Your own key**, for Azure OpenAI, an OpenAI-compatible service or Anthropic. These settings match
+  `COPILOT_PROVIDER_TYPE`, `COPILOT_PROVIDER_BASE_URL`, `COPILOT_PROVIDER_API_KEY` and `COPILOT_PROVIDER_WIRE_API`.
+  Copilot then runs offline: it contacts your provider and nothing of GitHub.
+
+Each reply starts a Copilot process of its own in an empty folder that is deleted afterwards. From your own Copilot
+setup it takes the sign-in and nothing else: no hooks, plugins, MCP servers or instructions, because those would act
+without Crew's approvals. A teammate in a container still thinks with the Copilot on the host, while its tools run in
+the container. If `copilot` is not on the PATH, set `COPILOT_CLI_PATH`. Behind a proxy, `HTTPS_PROXY` and `NO_PROXY`
+of the runtime apply to Copilot too.
+
+**Crew's tools or Copilot's.** A teammate's profile has this choice under Capabilities.
+
+| | Crew's tools (default) | Copilot's tools |
+|---|---|---|
+| Terminal and files | Crew's `shell`, `read_file`, `write_file`, `edit_file`, `list_dir`, `search` | Copilot's `bash` or `powershell`, `view`, `create`, `edit`, `apply_patch`, `rg`, `glob` |
+| To-do list | Crew's `todo`, shown in the chat and kept with the conversation | Copilot's `sql`, kept until the reply ends |
+| Web, browser, connectors, memory, delegation, skills, subagents | Crew's | Crew's |
+| Where they run | host or container | host only; in a container the teammate gets Crew's |
+
+Copilot asks Crew before each call of its own tools. The call then waits for your approval, a plugin's hooks or the AI
+check like any other, file tools are refused outside the workspace, and Stop ends a running command. Copilot starts the
+calls of one step together, once you have answered all of them. Its remaining tools (its subagents, skills, workflows
+and session store) stay off, because Crew has its own or could not test them.
+
+### Web search
+
+Choose a service in Settings → Web search. Teammates with "Web" on then get a `web_search` tool.
+
+- **Tavily** works at once, without an account, for a few searches at a time. A free key from app.tavily.com, for which
+  you need no credit card, gives 1,000 searches a month.
+- **Brave Search** needs an API key and a credit card. It charges above a free amount.
+- **SearXNG** is a free search server that you run yourself. Enter its address, and turn on the `json` format in its settings.
+
+What a teammate searches for goes to that service. Its fees don't count in Crew's spending. Results count as outside
+content, like web pages.
 
 ### Container isolation
 
@@ -282,6 +328,18 @@ node test/mock-provider.mjs 4999   # a fake provider at http://127.0.0.1:4999/v1
   characters per token. That leaves out thinking that the provider does not show, and it takes no account of cached
   input when the provider reports usage only at the end. A reply is not counted when the provider had not begun to
   answer, or when quitting Crew cut it off.
+- **What a Copilot plan costs is not known to Crew.** GitHub bills plans by its own rules, so Crew counts the tokens
+  but no money unless you enter prices for the models, and spending limits don't stop such a teammate. With your own
+  key they work as for any provider.
+- **Copilot CLI adds a little to each reply:** about 2 seconds to start, about 300 MB of memory while it runs, and its
+  own instructions in front of Crew's. Each check of "Ask when unsure" and each summary starts one more. It tries a failing request up to five more times before Crew hears of it, which
+  took 53 seconds when rate-limited. It is tested with version 1.0.129. Never tried: a real Copilot plan or Azure.
+- **Copilot's own tools depend on Copilot asking first.** Crew has it ask through a hook, and stops the reply if a call
+  was made without. Another version of Copilot CLI could change how that works, and Crew would notice only after that
+  call. As with Crew's own terminal, a command on the host can reach everything your user can. Commands that Copilot
+  leaves running end with the reply. Their Windows form is tested only with a stand-in for Copilot.
+- **Web search was tested against stand-ins** for the three services. Of the real ones only Tavily without a key has answered, and only to say
+  that this address had used up its searches.
 - **A routine's schedule is checked every 15 seconds** while Crew runs. A time that passes while it is off or the
   computer sleeps is skipped. As in standard cron, a schedule that names both a day of the month and a weekday runs
   on either: `0 9 1 * 1` is the 1st and every Monday.
