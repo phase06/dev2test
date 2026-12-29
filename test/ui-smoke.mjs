@@ -487,6 +487,47 @@ try {
   await page.getByRole('button', { name: 'Save routine' }).click();
   await tidy.getByText(/wrote it, not yet saved by you/).waitFor({ state: 'hidden' });
 
+  // Thinking shows folded while the answer is still being written, stays apart from it, and can be turned off.
+  await addBot('Research analyst', 'Autonomous');
+  mock.reasons = () => ({ reasoning: '**Weighing it up**\n\nFirst I read the question.\n<img src=x onerror=alert(1)>' });
+  mock.holdAnswer = true;
+  await send('hello there');
+  const thinking = page.locator('.msg.bot details.thinking');
+  await thinking.getByText('Weighing it up', { exact: true }).waitFor();
+  if (await thinking.getByText('First I read the question.').isVisible()) errors.push('thinking is not folded at first');
+  await thinking.locator('.elapsed', { hasText: /^[2-9]s$/ }).waitFor();
+  await shot('thinking-live');
+  mock.holdAnswer = false;
+  await page.locator('.msg.bot .md').waitFor();
+  if (/read the question/.test(await page.locator('.msg.bot .md').textContent())) errors.push('thinking got into the answer');
+  await thinking.locator('summary').click();
+  await thinking.getByText('First I read the question.').waitFor();
+  if (/\*\*/.test(await thinking.textContent())) errors.push('thinking shows its bold marks');
+  if (await thinking.locator('img').count()) errors.push('thinking is rendered as HTML');
+  await thinking.locator('.elapsed', { hasText: /^[2-9]\.\ds$/ }).waitFor();
+  await shot('thinking-open');
+  await send('sh: sleep 3');
+  const call = page.locator('.tool').last();
+  await call.locator('.elapsed', { hasText: /^[12]s$/ }).waitFor();
+  await shot('step-running');
+  await call.locator('.elapsed', { hasText: /^[3-9]\.\ds$/ }).waitFor();
+  await page.locator('.typing').waitFor({ state: 'hidden' });
+  delete mock.reasons;
+  mock.holdAnswer = true;
+  await send('hello again');
+  await page.locator('.typing .elapsed', { hasText: /^[1-9]s$/ }).waitFor();
+  await shot('waiting');
+  mock.holdAnswer = false;
+  await page.locator('.typing').waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByLabel('Show thinking').click();
+  await page.getByRole('checkbox', { name: 'Show thinking' }).and(page.locator(':not(:checked)')).waitFor();
+  await page.getByRole('heading', { name: 'Thinking' }).scrollIntoViewIfNeeded();
+  await shot('thinking-setting');
+  await page.getByLabel('Show thinking').click();
+  await page.getByRole('checkbox', { name: 'Show thinking' }).and(page.locator(':checked')).waitFor();
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+
   // History retention.
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByLabel('Keep run history for N months').fill('6');

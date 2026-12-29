@@ -83,6 +83,12 @@ export interface Opts {
   effort?: Effort;
   /** Short progress notes the model writes between tool calls (Anthropic thinking "updates"). */
   onNote?: (text: string) => void;
+  /** Ask for the model's thinking. The request must not vary within a run, so set it also on calls without `onThinking`. */
+  showThinking?: boolean;
+  /** The thinking, or a summary of it, as it comes in. `begins`: apart from what came before. */
+  onThinking?: (text: string, begins: boolean) => void;
+  /** The thinking has ended, although nothing else may show for a while: the input of a tool call can take long to write. */
+  onThought?: () => void;
   /** False: only the chosen model may answer, whatever the provider's fallback setting says. */
   fallbacks?: false;
   /** The provider began to answer, but the reply was stopped or broke off. What is not reported by then is estimated. */
@@ -284,7 +290,7 @@ function responsesUsage(u: any): ChatResult['usage'] {
   return { input: Math.max(0, n(u.input_tokens) - cached), output: n(u.output_tokens), cacheRead: cached, cacheWrite: 0 };
 }
 
-function readResponsesOutput(output: any[], o: Opts, notify: boolean) {
+function readResponsesOutput(output: any[], o: Opts, thought: boolean) {
   let content = '';
   let refusal = '';
   const toolCalls: ToolCall[] = [];
@@ -301,9 +307,9 @@ function readResponsesOutput(output: any[], o: Opts, notify: boolean) {
         if (c.type === 'refusal') refusal += c.refusal || '';
         else if (typeof c.text === 'string') content += c.text;
       }
-    } else if (notify && item?.type === 'reasoning') {
-      const note = (item.summary || []).map((s: any) => s.text).filter(Boolean).join('\n').trim();
-      if (note) o.onNote?.(note);
+    } else if (!thought && o.showThinking && item?.type === 'reasoning') {
+      const text = (item.summary || []).map((s: any) => s.text).filter(Boolean).join('\n\n').trim();
+      if (text) o.onThinking?.(text, true);
     }
   }
   return { content, toolCalls, ...(refusal ? { refusal: { explanation: refusal }, stopReason: 'refusal' as const } : {}) };
@@ -346,6 +352,9 @@ function responsesInput(msgs: ChatMsg[]) {
   return { instructions, input };
 }
 
+/** Models (by URL and name) that refused to summarise their reasoning. Some want a verified organization for it. */
+const noSummary = new Set<string>();
+
 async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tools: ToolDef[], o: CallOpts): Promise<ChatResult> {
   const stream = p.stream !== false;
   const { instructions, input } = responsesInput(msgs);
@@ -358,6 +367,8 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
   // Same effort names as chat completions. Unset stays unset, matching a plain chat.completions call.
   if (o.effort) body.reasoning = { effort: o.effort === 'low' || o.effort === 'medium' || o.effort === 'xhigh' ? o.effort : 'high' };
   const url = `${base(p)}/responses`;
+  const summaryScope = `${url} ${model}`;
+  if (o.showThinking && !noSummary.has(summaryScope)) body.reasoning = { ...body.reasoning, summary: 'auto' };
   let r: Response;
   for (;;) {
     try {
@@ -365,12 +376,19 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
       break;
     } catch (e) {
       if (!(e instanceof ProviderError) || e.status < 400 || e.status >= 500 || !body.reasoning || !/reasoning/i.test(e.body)) throw e;
+      if (body.reasoning.summary && (!body.reasoning.effort || /summar/i.test(e.body))) {
+        delete body.reasoning.summary;
+        if (!Object.keys(body.reasoning).length) delete body.reasoning;
+        noSummary.add(summaryScope);
+        console.warn(`${model}: no longer asking for reasoning summaries after: ${e.body.slice(0, 200)}`);
+        continue;
+      }
       delete body.reasoning;
     }
   }
 
-  const finish = (output: any[], usage: ChatResult['usage'], served: string | undefined, stop: string | undefined, notify: boolean): ChatResult => {
-    const parsed = readResponsesOutput(output, o, notify);
+  const finish = (output: any[], usage: ChatResult['usage'], served: string | undefined, stop: string | undefined, thought: boolean): ChatResult => {
+    const parsed = readResponsesOutput(output, o, thought);
     return {
       content: parsed.content,
       toolCalls: parsed.toolCalls,
@@ -386,13 +404,13 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
 
   if (!stream) {
     const j: any = await r.json();
-    const res = finish(j.output || [], responsesUsage(j.usage), j.model, stopOf(j), true);
+    const res = finish(j.output || [], responsesUsage(j.usage), j.model, stopOf(j), false);
     if (res.content) o.onDelta?.(res.content);
     return res;
   }
 
   let streamed = '';
-  let noted = false;
+  let thought = '';
   let usage: ChatResult['usage'];
   let served: string | undefined;
   let stop: string | undefined;
@@ -404,17 +422,21 @@ async function openaiResponses(p: Provider, model: string, msgs: ChatMsg[], tool
       streamed += ev.delta;
       o.onDelta?.(ev.delta);
     } else if (ev.type === 'response.reasoning_summary_text.delta' && ev.delta) {
-      noted = true;
-      o.onNote?.(ev.delta);
-    } else if (ev.type === 'response.output_item.done' && ev.item) output.push(ev.item);
-    else if ((ev.type === 'response.completed' || ev.type === 'response.incomplete') && ev.response) {
+      const part = `${ev.item_id} ${ev.summary_index ?? 0}`;
+      const begins = thought.split(' ')[0] !== part.split(' ')[0];
+      if (o.showThinking) o.onThinking?.(!begins && thought !== part ? `\n\n${ev.delta}` : ev.delta, begins);
+      thought = part;
+    } else if (ev.type === 'response.output_item.done' && ev.item) {
+      output.push(ev.item);
+      if (ev.item.type === 'reasoning') o.onThought?.();
+    } else if ((ev.type === 'response.completed' || ev.type === 'response.incomplete') && ev.response) {
       if (ev.response.output) output = ev.response.output;
       usage = responsesUsage(ev.response.usage);
       served = ev.response.model;
       stop = stopOf(ev.response, ev.type);
     }
   }
-  const res = finish(output, usage, served, stop, !noted);
+  const res = finish(output, usage, served, stop, !!thought);
   if (!streamed && res.content) o.onDelta?.(res.content);
   return res;
 }
@@ -485,6 +507,8 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
     const j: any = await r.json();
     const m = j.choices?.[0]?.message || {};
     const content = typeof m.content === 'string' ? m.content : '';
+    const thinking = thinkingIn(m);
+    if (thinking && o.showThinking) o.onThinking?.(thinking, true);
     if (content) o.onDelta?.(content);
     return {
       content,
@@ -510,11 +534,17 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
     const d = ev.choices?.[0]?.delta;
     if (!d) continue;
     if (typeof d.refusal === 'string') refusalText += d.refusal;
+    const thinking = thinkingIn(d);
+    if (thinking) {
+      o.open.written += thinking.length;
+      if (o.showThinking) o.onThinking?.(thinking, false);
+    }
     if (typeof d.content === 'string' && d.content) {
       content += d.content;
       o.open.written += d.content.length;
       o.onDelta?.(d.content);
     }
+    if (d.tool_calls?.length) o.onThought?.();
     for (const t of d.tool_calls || []) {
       const i = t.index ?? calls.length - (t.id ? 0 : 1);
       const c = (calls[i] ??= { id: '', name: '', args: '' });
@@ -534,6 +564,11 @@ async function openaiChat(p: Provider, model: string, msgs: ChatMsg[], tools: To
     toolCalls: calls.filter(Boolean).map((c) => ({ ...c, id: c.id || tcId(), args: c.args || '{}' })),
   };
 }
+
+/** Thinking in a chat completions message or delta. It is no part of that API, so servers differ, and some send it twice. */
+const thinkingIn = (m: any): string =>
+  [m.reasoning, m.reasoning_content].find((t) => typeof t === 'string' && t) ??
+  (Array.isArray(m.reasoning_details) ? m.reasoning_details.map((d: any) => d?.text ?? d?.summary ?? '').join('') : '');
 
 // ---------- Anthropic Messages ----------
 
@@ -564,15 +599,17 @@ const EPHEMERAL = { type: 'ephemeral' } as const;
  *              earlier context Crew has since edited (memory, clipped outputs, compaction) is dropped
  *              by the API instead of failing the request (enforced on accounts from 2026-08-31).
  *   updates:   thinking display "updates": the short notes Claude writes between tool calls.
+ *   summary:   thinking display "summarized": those notes and a summary of the thinking, which look the same.
  *   fallbacks: server-side fallback to another model when Claude declines a request.
  */
-type Feature = 'binding' | 'updates' | 'fallbacks';
+type Feature = 'binding' | 'updates' | 'summary' | 'fallbacks';
 const FEATURE_ERRORS: Record<Feature, RegExp> = {
   binding: /block_binding|prefix_mismatch|thinking-binding|thinking\.type|adaptive/i,
   updates: /display|thinking-display/i,
+  summary: /display/i,
   fallbacks: /fallback/i,
 };
-const BETAS: Record<Feature, string> = {
+const BETAS: Partial<Record<Feature, string>> = {
   binding: 'thinking-binding-controls-2026-08-01',
   updates: 'thinking-display-updates-2026-08-18',
   fallbacks: 'server-side-fallback-2026-07-01',
@@ -593,7 +630,7 @@ const officialHost = (p: Provider) => {
 
 function anthropicFeatures(p: Provider, model: string, o: Opts): Feature[] {
   const f: Feature[] = [];
-  if (thinksByDefault(model)) f.push('binding', 'updates');
+  if (thinksByDefault(model)) f.push('binding', o.showThinking ? 'summary' : 'updates');
   if ((o.fallbacks ?? p.fallbacks ?? officialHost(p)) && hasFallbacks(model)) f.push('fallbacks');
   return f;
 }
@@ -644,15 +681,16 @@ export function anthropicRequest(model: string, maxTokens: number, msgs: ChatMsg
     body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     if (o.toolChoice === 'none') body.tool_choice = { type: 'none' };
   }
-  if (feats.includes('binding') || feats.includes('updates'))
+  const display = feats.includes('summary') ? 'summarized' : feats.includes('updates') ? 'updates' : undefined;
+  if (feats.includes('binding') || display)
     body.thinking = {
       type: 'adaptive',
-      ...(feats.includes('updates') ? { display: 'updates' } : {}),
+      ...(display ? { display } : {}),
       ...(feats.includes('binding') ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } } : {}),
     };
   if (o.effort) body.output_config = { effort: o.effort };
   if (feats.includes('fallbacks')) body.fallbacks = 'default';
-  return { body, betas: feats.map((f) => BETAS[f]) };
+  return { body, betas: feats.flatMap((f) => BETAS[f] ?? []) };
 }
 
 /**
@@ -683,7 +721,7 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
     const { raw, toolCalls, fellBack } = splitAtFallback(blocks);
     const content = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
     if (content) o.onDelta?.(content);
-    for (const b of blocks) if (b.type === 'thinking' && b.thinking?.trim()) o.onNote?.(b.thinking.trim());
+    for (const b of blocks) if (b.type === 'thinking' && b.thinking?.trim()) o.showThinking ? o.onThinking?.(b.thinking.trim(), true) : o.onNote?.(b.thinking.trim());
     return {
       content,
       toolCalls,
@@ -741,12 +779,15 @@ async function anthropicOnce(p: Provider, model: string, msgs: ChatMsg[], tools:
         content += d.text;
         o.onDelta?.(d.text);
       } else if (d.type === 'input_json_delta') json[ev.index] = (json[ev.index] ?? '') + d.partial_json;
-      else if (d.type === 'thinking_delta') b.thinking = (b.thinking ?? '') + d.thinking;
-      else if (d.type === 'signature_delta') b.signature = (b.signature ?? '') + d.signature;
+      else if (d.type === 'thinking_delta') {
+        if (o.showThinking && d.thinking) o.onThinking?.(d.thinking, !b.thinking);
+        b.thinking = (b.thinking ?? '') + d.thinking;
+      } else if (d.type === 'signature_delta') b.signature = (b.signature ?? '') + d.signature;
     } else if (ev.type === 'content_block_stop') {
       const b = blocks[ev.index];
       if (b?.type === 'tool_use') b.input = parse(json[ev.index] ?? '');
-      if (b?.type === 'thinking' && b.thinking?.trim()) o.onNote?.(b.thinking.trim());
+      if (b?.type === 'thinking') o.onThought?.();
+      if (!o.showThinking && b?.type === 'thinking' && b.thinking?.trim()) o.onNote?.(b.thinking.trim());
     }
   }
   // Normally done at content_block_stop; repeated here in case a stream ended without one.

@@ -300,7 +300,7 @@ ${SUMMARISE_UNTRUSTED}
 Drop pleasantries and details that were superseded. Plain text, under 500 words. Output only the updated summary.`;
 
 /** Characters a message takes up in a request, its images counted as their tokens. */
-const sizeOf = (m: Message) => filesNote(m.files).length + (m.files?.filter((f) => f.mediaType).length ?? 0) * IMAGE_TOKENS * 4 + m.parts.reduce((n, p) => n + (p.type === 'tool' ? p.args.length + (p.result?.length ?? 0) : p.text.length), 0);
+const sizeOf = (m: Message) => filesNote(m.files).length + (m.files?.filter((f) => f.mediaType).length ?? 0) * IMAGE_TOKENS * 4 + m.parts.reduce((n, p) => n + (p.type === 'tool' ? p.args.length + (p.result?.length ?? 0) : p.type === 'text' ? p.text.length : 0), 0);
 
 /**
  * Summarise old history once a thread outgrows the budget. The summary is stored on the thread and
@@ -328,7 +328,7 @@ async function compact(ctx: ToolCtx, provider: Provider, room: number, most: num
   await fire(ctx, 'preCompact', { tokens: Math.ceil(total / 4), limit: room, messages: live.length, folding: chunk.length, first: !thread.summary });
   const lines = chunk.filter((m) => m.blocked === undefined).flatMap((m) => [
     ...(m.files ? [`[${m.author.name}]: ${filesNote(m.files)}`] : []),
-    ...m.parts.map((p) => {
+    ...m.parts.filter((p) => p.type !== 'note' || !p.thinking).map((p) => {
       if (p.type === 'text' && mayQuoteOutside(thread, m)) return `[${m.author.name}]: ${wrapUntrusted('reply', p.text.slice(0, 4000))}`;
       if (p.type !== 'tool') return `[${m.author.name}${p.type === 'note' ? ' (note)' : ''}]: ${p.text.slice(0, 4000)}`;
       const result = (p.result ?? '').slice(0, 400);
@@ -436,6 +436,7 @@ const noVision = new Set<string>();
 /** The most that a request to a model may take, by provider id + model: in tokens as Crew estimates them, learnt from requests that were too long. */
 const mostTokens = new Map<string, number>();
 const SAFE_SHARE = 0.6; // of what a model takes: estimates can be far off, and the reply needs room too
+const MAX_THINKING = 20_000; // characters kept of one stretch of thinking
 const MAX_SHORTENED = 3; // times a request is made shorter before Crew gives up
 
 function touch(thread: Thread) {
@@ -914,6 +915,7 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
       }
     }
     part.status = 'running';
+    part.started = Date.now();
     update();
     save(`messages/${msg.threadId}`);
     if (typeof tool.untrusted === 'function' ? tool.untrusted(args, ctx) : tool.untrusted) {
@@ -947,6 +949,7 @@ async function execTool(part: ToolPart, tools: Tool[], msg: Message, ctx: ToolCt
       delete part.decision; // the user may have approved the call, but the hook has the last word
     }
   }
+  if (part.started) part.ended = Date.now();
   if (call) added.push(await afterTool(ctx, call, part.status, part.result ?? '', Date.now() - start));
   part.result = [part.result, ...added].filter(Boolean).join('\n\n');
   update();
@@ -1048,6 +1051,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
   const msg: Message = cut ?? { id: newId('m'), threadId, ts: Date.now(), author: { type: 'bot', id: bot.id, name: bot.name }, parts: [], status: 'streaming' };
   if (cut) takeUp(cut);
   else messages(threadId).push(msg);
+  msg.stepAt = Date.now();
   save(`messages/${threadId}`);
   if (cut) flush(); // it counts restarts, so it must outlive one that comes at once
   // What started this run, for the history: the last message before it.
@@ -1125,7 +1129,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       checkLimit();
       let res: ChatResult;
       const hasImages = messagesIn.some((m) => m.images?.length);
-      const opts: Opts = { signal: abort.signal, effort: bot.effort, onCut: count, ...more };
+      const opts: Opts = { signal: abort.signal, effort: bot.effort, showThinking: db.config.showThinking, onCut: count, ...more };
       try {
         res = await chat(provider, bot.model, messagesIn, toolDefs, opts);
       } catch (e) {
@@ -1151,7 +1155,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         const request = context();
         const size = estimateTokens(request);
         try {
-          return await call(request, defs, { onDelta, onNote });
+          quietSince = Date.now();
+          return await call(request, defs, { onDelta, onNote, onThinking, onThought }).finally(onThought);
         } catch (e) {
           const refused = tooLong(e);
           if (!refused || abort.signal.aborted) throw e;
@@ -1173,7 +1178,16 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         }
       }
     };
+    let quietSince = Date.now(); // when the model last showed something other than thinking
+    const onThought = () => {
+      const last = msg.parts.at(-1);
+      if (last?.type !== 'note' || !last.thinking || last.ended) return;
+      last.ended = quietSince = Date.now();
+      emit({ type: 'message', message: msg });
+    };
     const onDelta = (text: string) => {
+      onThought();
+      quietSince = Date.now();
       const last = msg.parts[msg.parts.length - 1];
       if (last?.type === 'text') last.text += text;
       else msg.parts.push({ type: 'text', text });
@@ -1182,6 +1196,19 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const onNote = (text: string) => {
       msg.parts.push({ type: 'note', text });
       emit({ type: 'message', message: msg });
+    };
+    const onThinking = (text: string, begins: boolean) => {
+      let last = msg.parts.at(-1);
+      begins ||= last?.type !== 'note' || !last.thinking || !!last.ended;
+      if (begins || last?.type !== 'note') {
+        onThought();
+        msg.parts.push((last = { type: 'note', thinking: true, text: '', started: quietSince }));
+      }
+      const room = MAX_THINKING - last.text.length;
+      if (room <= 0) return;
+      if (text.length > room) text = `${text.slice(0, room)}…`;
+      last.text += text;
+      emit({ type: 'thinking', threadId, messageId: msg.id, text, ...(begins ? { started: last.started } : {}) });
     };
     /** Note which messages the next model call is the first to see. */
     const join = async (step: number) => {
@@ -1199,6 +1226,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     let step = msg.stepStarts.length;
     for (; step < MAX_STEPS; step++) {
       if (abort.signal.aborted) throw new Error('aborted'); // the thread may be deleted already: don't load its messages again
+      msg.stepAt = Date.now();
+      emit({ type: 'message', message: msg });
       if (step > 0 && over()) await foldRun();
       const stepStart = msg.parts.length;
       msg.stepStarts.push(stepStart);

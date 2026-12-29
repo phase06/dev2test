@@ -77,6 +77,7 @@ if (encryptionEnabled() && db.plugins.some((p) => publicSource(p.source) !== p.s
 db.config.connections ??= [];
 db.config.allowedOrigins ??= [];
 db.config.mcpServers ??= [];
+db.config.showThinking ??= true;
 db.config.sandbox ??= { image: 'node:22-bookworm', network: true, asRoot: process.platform !== 'linux' };
 {
   const c = db.config as Config & { compactChars?: number };

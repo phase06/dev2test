@@ -771,9 +771,11 @@ async function claudeBot(name, url, model, extra = {}) {
   return api('POST', '/api/bots', { name, providerId: id, model, policy: 'auto', isolation: 'host', ...extra.bot });
 }
 
+/** A part without its times. */
+const untimed = ({ started, ended, ...part }) => part;
 const lastAssistant = (body) => body.messages.findLast((m) => m.role === 'assistant').content;
 
-test('Claude 5: thinking blocks are replayed verbatim, with drop_block, progress notes and effort', async () => {
+test('Claude 5: thinking blocks are replayed verbatim, with drop_block, thinking summaries and effort', async () => {
   const { srv, seen, url } = await claudeServer((body, n) =>
     n === 0
       ? { stop: 'tool_use', blocks: [
@@ -790,11 +792,11 @@ test('Claude 5: thinking blocks are replayed verbatim, with drop_block, progress
     assert.equal(reply.status, 'done', reply.error);
 
     const first = seen[0];
-    assert.deepEqual(first.body.thinking, { type: 'adaptive', display: 'updates', block_binding: { prefix_mismatch_behavior: 'drop_block' } });
+    assert.deepEqual(first.body.thinking, { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } });
     assert.deepEqual(first.body.output_config, { effort: 'high' });
     assert.equal(first.body.max_tokens, 64000);
     assert.match(first.beta, /thinking-binding-controls-2026-08-01/);
-    assert.match(first.beta, /thinking-display-updates-2026-08-18/);
+    assert.doesNotMatch(first.beta, /thinking-display-updates/);
     assert.equal(first.body.fallbacks, undefined, 'fallbacks are off by default for non-Claude-API hosts');
 
     // The tool-loop request replays the turn exactly: thinking (with signature), text, tool_use.
@@ -803,9 +805,9 @@ test('Claude 5: thinking blocks are replayed verbatim, with drop_block, progress
       { type: 'text', text: 'Let me look.' },
       { type: 'tool_use', id: 'toolu_a', name: 'list_dir', input: { path: '.' } },
     ]);
-    // The note is shown in the chat, in order, but is not part of the reply's text.
+    // The thinking is shown in the chat, in order, but is not part of the reply's text.
     assert.deepEqual(reply.parts.map((p) => p.type), ['note', 'text', 'tool', 'text']);
-    assert.equal(reply.parts[0].text, 'Checking the workspace first.');
+    assert.deepEqual(untimed(reply.parts[0]), { type: 'note', thinking: true, text: 'Checking the workspace first.' });
     assert.equal(text(reply), 'Let me look.Done 1.');
 
     // A later run still replays the earlier run's blocks; the API drops any that no longer match.
@@ -820,6 +822,55 @@ test('Claude 5: thinking blocks are replayed verbatim, with drop_block, progress
     assert.equal(seen.at(-1).body.output_config, undefined);
   } finally {
     srv.close();
+  }
+});
+
+test('Claude 5: with thinking turned off, only the progress notes are asked for', async () => {
+  const { srv, seen, url } = await claudeServer(() => ({ blocks: [{ type: 'thinking', thinking: 'Now the tests.', signature: 's' }, { type: 'text', text: 'ok' }] }));
+  await api('PUT', '/api/config', { showThinking: false });
+  try {
+    assert.equal((await api('GET', '/api/config')).showThinking, false);
+    const bot = await claudeBot('Onyx', url, 'claude-opus-5-5');
+    const t = await api('POST', '/api/threads', { members: [bot.id] });
+    const [reply] = await say(t.id, 'hi');
+    assert.equal(seen[0].body.thinking.display, 'updates');
+    assert.match(seen[0].beta, /thinking-display-updates-2026-08-18/);
+    assert.deepEqual(reply.parts, [{ type: 'note', text: 'Now the tests.' }, { type: 'text', text: 'ok' }]);
+  } finally {
+    await api('PUT', '/api/config', { showThinking: true });
+    srv.close();
+  }
+});
+
+test('thinking that a chat completions server sends is shown, but never sent back', async () => {
+  const bot = await api('POST', '/api/bots', { name: 'Musa', providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host' });
+  const thought = 'The user greets me. '.repeat(3).trim();
+  const shapes = {
+    reasoning: { reasoning: thought, reasoning_details: [{ type: 'reasoning.text', text: thought }] }, // OpenRouter sends it twice
+    reasoning_content: { reasoning_content: thought },
+    reasoning_details: { reasoning_details: [{ type: 'reasoning.summary', summary: thought }, { type: 'reasoning.encrypted', data: 'x' }] },
+  };
+  try {
+    for (const [name, shape] of Object.entries(shapes)) {
+      const t = await api('POST', '/api/threads', { members: [bot.id] });
+      mock.reasons = () => shape;
+      const [reply] = await say(t.id, 'hi');
+      assert.deepEqual(untimed(reply.parts[0]), { type: 'note', thinking: true, text: thought }, name);
+      assert.deepEqual(reply.parts.map((p) => p.type), ['note', 'text'], name);
+      mock.requests.length = 0;
+      await say(t.id, 'and now?');
+      assert.doesNotMatch(JSON.stringify(mock.requests), /greets me/, name);
+    }
+    const t = await api('POST', '/api/threads', { members: [bot.id] });
+    mock.reasons = () => ({ reasoning: 'x'.repeat(50000) });
+    const [long] = await say(t.id, 'hi');
+    assert.ok(long.parts[0].text.length < 21000, 'very long thinking is cut');
+    await api('PUT', '/api/config', { showThinking: false });
+    const [quiet] = await say(t.id, 'hi');
+    assert.deepEqual(quiet.parts.map((p) => p.type), ['text']);
+  } finally {
+    delete mock.reasons;
+    await api('PUT', '/api/config', { showThinking: true });
   }
 });
 
@@ -949,11 +1000,66 @@ test('function tools rejected on chat completions are sent to /v1/responses, and
   assert.ok(mock.requests[0].messages, 'first attempt is chat completions');
   assert.equal(mock.requests[0].reasoning_effort, undefined);
   assert.ok(mock.requests[1].input, 'retry is the responses API');
-  assert.equal(mock.requests[1].reasoning, undefined);
+  assert.deepEqual(mock.requests[1].reasoning, { summary: 'auto' });
   assert.ok(mock.requests.at(-1).input.some((item) => item.type === 'function_call' || item.type === 'function_call_output'));
   mock.requests.length = 0;
   await say(t.id, 'hi again');
   assert.ok(mock.requests.every((r) => r.input), 'later calls skip chat completions');
+});
+
+test('steps are timed: thinking until it ends, a tool call without the wait for approval', async () => {
+  const bot = await api('POST', '/api/bots', { name: 'Tempo', providerId: 'mock', model: 'mock-large', policy: 'ask', isolation: 'host' });
+  const t = await api('POST', '/api/threads', { members: [bot.id] });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const lasted = (p) => p.ended - p.started;
+  try {
+    mock.reasons = () => ({ reasoning: 'Hm.' });
+    mock.holdAnswer = true;
+    const pending = say(t.id, 'hi');
+    await wait(600);
+    const [, live] = await msgs(t.id);
+    assert.ok(live.stepAt >= live.ts && live.parts[0].started && !live.parts[0].ended, 'the start is known while it runs');
+    mock.holdAnswer = false;
+    const [reply] = await pending;
+    assert.ok(lasted(reply.parts[0]) >= 400 && lasted(reply.parts[0]) < 5000, `${lasted(reply.parts[0])} ms`);
+  } finally {
+    delete mock.reasons;
+    mock.holdAnswer = false;
+  }
+  const pending = say(t.id, 'do [[["write_file",{"path":"a.txt","content":"a"}]],"written"]');
+  let approval;
+  for (let i = 0; i < 100 && !(approval = (await api('GET', '/api/status')).approvals[0]); i++) await wait(20);
+  const asked = Date.now();
+  await wait(1500);
+  await api('POST', `/api/approvals/${approval.id}`, { decision: 'approve' });
+  const [reply] = await pending;
+  const call = reply.parts.find((p) => p.type === 'tool');
+  assert.equal(call.status, 'done', call.result);
+  assert.ok(call.started >= asked + 1400 && lasted(call) >= 0 && lasted(call) < 1400);
+});
+
+test('the responses API is asked for reasoning summaries, and not again when it refuses', async () => {
+  const mk = async (name, model) => (await api('POST', '/api/threads', { members: [(await api('POST', '/api/bots', { name, providerId: 'mock', model, policy: 'auto', isolation: 'host', effort: 'low' })).id] })).id;
+  try {
+    mock.thinks = ['**Looking around**\n\nI list the files.', '**Deciding**\n\nOne is enough.'];
+    const t = await mk('Sumi', 'responses-tools');
+    mock.requests.length = 0;
+    const [reply] = await say(t, 'hi');
+    assert.equal(reply.status, 'done', reply.error);
+    assert.deepEqual(mock.requests.at(-1).reasoning, { effort: 'low', summary: 'auto' });
+    assert.deepEqual(reply.parts.map((p) => p.type), ['note', 'tool', 'note', 'text']);
+    assert.deepEqual(untimed(reply.parts[0]), { type: 'note', thinking: true, text: mock.thinks.join('\n\n') });
+
+    mock.requests.length = 0;
+    mock.refusal = (body) => body.reasoning?.summary && [400, 'Your organization must be verified to generate reasoning summaries.'];
+    const [other] = await say(t, 'hi');
+    assert.equal(other.status, 'done', other.error);
+    assert.equal(mock.requests.filter((r) => r.reasoning?.summary).length, 1);
+    assert.deepEqual(mock.requests.at(-1).reasoning, { effort: 'low' }, 'the effort stays');
+  } finally {
+    delete mock.thinks;
+    delete mock.refusal;
+  }
 });
 
 test('a model that rejects reasoning_effort with tools is retried without it, and remembered', async () => {

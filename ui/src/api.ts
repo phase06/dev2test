@@ -207,4 +207,11 @@ export const PRESETS: { label: string; kind: 'openai' | 'anthropic'; baseUrl: st
 // Shared with the eval suite (eval/solo), so evaluated teammates match what users get.
 export const TEMPLATES: { name: string; role: string; instructions: string; tools?: Partial<Bot['tools']> }[] = templates;
 
+/** A length of time; a step that still runs is counted in whole seconds. */
+export const took = (ms: number, running = false) => {
+  const s = Math.floor(ms / 1000);
+  if (s < 10 && !running) return ms < 100 ? '<0.1s' : `${(Math.floor(ms / 100) / 10).toFixed(1)}s`;
+  const two = (n: number) => String(n).padStart(2, '0');
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${two(s % 60)}s` : `${Math.floor(s / 3600)}h ${two(Math.floor(s / 60) % 60)}m`;
+};
 export const usd = (n: number) => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : n < 100 ? `$${n.toFixed(2)}` : `$${Math.round(n).toLocaleString()}`);

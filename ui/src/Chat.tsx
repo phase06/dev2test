@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { usd, type AutoSource, type Bot, type Message, type Part, type Runtime, type ServerEvent, type SkillInfo, type Thread } from './api';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { took, usd, type AutoSource, type Bot, type Message, type Part, type Runtime, type ServerEvent, type SkillInfo, type Thread } from './api';
 import { DraftFiles, MessageFiles, droppedFiles, pastedFiles, refusal, type DraftFile } from './attach';
 import { Markdown } from './md';
 import { Avatar, Icon } from './ui';
@@ -35,13 +35,25 @@ const STATUS_TEXT: Record<ToolPart['status'], string> = {
   pending: 'queued', approval: 'needs approval', running: 'running…', done: '', error: 'failed', denied: 'denied',
 };
 
-function CardTop({ open, onToggle, label, detail, status, sub, onOpenThread }: { open: boolean; onToggle: () => void; label: string; detail: string; status: string; sub?: Thread; onOpenThread: (id: string) => void }) {
+/** How long a step took or, until it has ended, has been running. */
+function Elapsed({ from, to }: { from: number; to?: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (to) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [to]);
+  return <span className="elapsed">{took(Math.max(0, (to ?? now) - from), !to)}</span>; // a remote runtime's clock may be ahead
+}
+
+function CardTop({ open, onToggle, label, detail, time, status, sub, onOpenThread }: { open: boolean; onToggle: () => void; label: string; detail: string; time?: ReactNode; status: string; sub?: Thread; onOpenThread: (id: string) => void }) {
   return (
     <div className="tool-top">
       <button className="tool-head" onClick={onToggle} aria-expanded={open}>
         <span className={`chev ${open ? 'open' : ''}`}><Icon name="chevron" size={12} /></span>
         <span className="tool-label">{label}</span>
         <span className="tool-detail">{detail}</span>
+        {time}
         {status && <span className="tool-status">{status}</span>}
       </button>
       {sub && <button className="btn sm" onClick={() => onOpenThread(sub.id)} title={`Open “${sub.title}”`}>Open</button>}
@@ -64,7 +76,7 @@ function ToolCard({ part, rt, botId, onOpenThread }: { part: ToolPart; rt: Runti
   const decide = (decision: string) => rt.client.post(`/api/approvals/${part.approvalId}`, { decision }).catch(() => {});
   return (
     <div className={`tool ${subMayAsk ? 'approval' : part.status}`}>
-      <CardTop open={open || asking} onToggle={() => setOpen(!open)} label={label} detail={detail || sub?.title || ''} status={status} sub={sub} onOpenThread={onOpenThread} />
+      <CardTop open={open || asking} onToggle={() => setOpen(!open)} label={label} detail={detail || sub?.title || ''} time={part.started && !inBackground && (part.ended || part.status === 'running') ? <Elapsed from={part.started} to={part.ended} /> : null} status={status} sub={sub} onOpenThread={onOpenThread} />
       {(open || asking) && (
         <div className="tool-body">
           <pre>{part.name === 'shell' ? `$ ${detail}` : part.args}</pre>
@@ -132,6 +144,10 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
   const working = m.status === 'streaming';
   const foldAt = m.runSummary?.upTo ?? m.clearedUpTo;
   const restart = <div className="divider small"><span>Continued after a restart</span></div>;
+  // Since when the model has shown nothing. A running tool, thinking and an answer being written show that themselves.
+  const last = m.parts.at(-1);
+  const steps = m.parts.some((p) => p.type === 'tool' && ['pending', 'running'].includes(p.status));
+  const quiet = steps || last?.type === 'text' || (last?.type === 'note' && last.thinking && !last.ended) ? undefined : Math.max(m.stepAt ?? 0, (last?.type === 'note' && last.ended) || 0);
   return (
     <div className={`msg ${m.author.type}`}>
       {m.author.type === 'bot' ? <Avatar bot={bot} name={m.author.name} /> : <Avatar name={m.author.type === 'user' ? 'You' : '↻'} />}
@@ -152,12 +168,12 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
               </div>
             )}
             {m.restarts?.includes(i) && restart}
-            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
+            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' && p.thinking ? <Thinking note={p} live={working && i === m.parts.length - 1} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
           </Fragment>
         ))}
         {m.restarts?.includes(m.parts.length) && restart}
         {m.blocked !== undefined && <div className="note error"><strong>Not sent to teammates.</strong> A plugin blocked this message{m.blocked ? `: ${m.blocked}` : '.'}</div>}
-        {working && !m.parts.some((p) => p.type === 'tool' && p.status === 'approval') && <div className="typing"><i /><i /><i /></div>}
+        {working && !m.parts.some((p) => p.type === 'tool' && p.status === 'approval') && <div className="typing"><i /><i /><i />{quiet && <Elapsed from={quiet} />}</div>}
         {m.status === 'stopped' && <div className="note">{m.cut ? 'Interrupted by a restart.' : 'Stopped.'}</div>}
         {m.status === 'error' && <div className={`note ${m.limited ? 'limited' : 'error'}`}>{m.refusal ? <strong>Declined. </strong> : null}{m.error}</div>}
       </div>
@@ -218,14 +234,28 @@ function useSkills(rt: Runtime, thread: Thread, members: Bot[]): SkillInfo[] {
   return skills;
 }
 
+/** What the model thought, as far as its provider shows it. Plain text, so nothing in it can load or link to anything. */
+function Thinking({ note, live }: { note: Extract<Part, { type: 'note' }>; live: boolean }) {
+  const plain = note.text.replace(/\*\*(.+?)\*\*/g, '$1').trim(); // OpenAI's summaries have bold titles
+  return (
+    <details className="thinking">
+      <summary><b>Thinking</b>{note.started && (note.ended || live) ? <Elapsed from={note.started} to={note.ended} /> : null}<span>{plain.split('\n', 1)}</span></summary>
+      <div>{plain}</div>
+    </details>
+  );
+}
+
 function applyEvent(list: Message[], e: ServerEvent): Message[] {
   if (e.type === 'message') return list.some((x) => x.id === e.message.id) ? list.map((x) => (x.id === e.message.id ? e.message : x)) : [...list, e.message];
-  if (e.type !== 'delta') return list;
+  if (e.type !== 'delta' && e.type !== 'thinking') return list;
   return list.map((x) => {
     if (x.id !== e.messageId) return x;
     const parts = [...x.parts];
     const last = parts[parts.length - 1];
-    if (last?.type === 'text') parts[parts.length - 1] = { ...last, text: last.text + e.text };
+    if (e.type === 'thinking') {
+      if (!e.started && last?.type === 'note') parts[parts.length - 1] = { ...last, text: last.text + e.text };
+      else parts.push({ type: 'note', thinking: true, text: e.text, started: e.started });
+    } else if (last?.type === 'text') parts[parts.length - 1] = { ...last, text: last.text + e.text };
     else parts.push({ type: 'text', text: e.text });
     return { ...x, parts };
   });
@@ -236,7 +266,7 @@ function catchUp(list: Message[], events: ServerEvent[]): Message[] {
   const whole = new Set<string>(); // messages that came in full: only to those can text be added without doubling it
   return events.reduce((l, e) => {
     if (e.type === 'message') whole.add(e.message.id);
-    return e.type === 'delta' && !whole.has(e.messageId) ? l : applyEvent(l, e);
+    return (e.type === 'delta' || e.type === 'thinking') && !whole.has(e.messageId) ? l : applyEvent(l, e);
   }, list);
 }
 
@@ -271,7 +301,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
     setErr('');
     stick.current = true;
     const off = rt.subscribe((e) => {
-      if ((e.type === 'message' ? e.message.threadId : e.type === 'delta' ? e.threadId : '') !== thread.id) return;
+      if ((e.type === 'message' ? e.message.threadId : e.type === 'delta' || e.type === 'thinking' ? e.threadId : '') !== thread.id) return;
       meanwhile.current?.push(e);
       setMsgs((cur) => cur && applyEvent(cur, e));
     });
