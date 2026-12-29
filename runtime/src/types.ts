@@ -58,6 +58,8 @@ export interface Config {
   contextTokens: number;
   /** Monthly spending limit for the whole runtime, USD. Unset: no limit. */
   monthlyLimit?: number;
+  /** Ask models for their thinking, and keep it in the conversations. */
+  showThinking: boolean;
   /** Months of run history to keep, the current one included (1 keeps only this month). Unset: keep all. */
   historyMonths?: number;
   /**
@@ -166,8 +168,8 @@ export interface Review {
 
 export type Part =
   | { type: 'text'; text: string }
-  /** A progress note the model wrote between tool calls (shown to the user, not replayed as text). */
-  | { type: 'note'; text: string }
+  /** What the model wrote between tool calls: a progress note, or its thinking as far as the provider shows it. For the user, not replayed as text. */
+  | { type: 'note'; text: string; thinking?: true }
   | {
       type: 'tool';
       id: string;
@@ -315,6 +317,8 @@ export interface RuntimeInfo {
 export type ServerEvent =
   | { type: 'message'; message: Message }
   | { type: 'delta'; threadId: string; messageId: string; text: string }
+  /** As `delta`, for thinking. `begins`: it starts a new note. */
+  | { type: 'thinking'; threadId: string; messageId: string; text: string; begins: boolean }
   | { type: 'changed'; what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins' }
   | { type: 'status'; status: StatusSnapshot };
 

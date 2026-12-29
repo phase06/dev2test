@@ -152,7 +152,7 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
               </div>
             )}
             {m.restarts?.includes(i) && restart}
-            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
+            {p.type === 'text' ? <Markdown text={p.text} /> : p.type === 'note' && p.thinking ? <Thinking text={p.text} /> : p.type === 'note' ? <div className="progress-note">{p.text}</div> : <ToolCard part={p} rt={rt} botId={m.author.id} onOpenThread={onOpenThread} />}
           </Fragment>
         ))}
         {m.restarts?.includes(m.parts.length) && restart}
@@ -218,14 +218,28 @@ function useSkills(rt: Runtime, thread: Thread, members: Bot[]): SkillInfo[] {
   return skills;
 }
 
+/** What the model thought, as far as its provider shows it. Plain text, so nothing in it can load or link to anything. */
+function Thinking({ text }: { text: string }) {
+  const plain = text.replace(/\*\*(.+?)\*\*/g, '$1').trim(); // OpenAI's summaries have bold titles
+  return (
+    <details className="thinking">
+      <summary><b>Thinking</b><span>{plain.split('\n', 1)}</span></summary>
+      <div>{plain}</div>
+    </details>
+  );
+}
+
 function applyEvent(list: Message[], e: ServerEvent): Message[] {
   if (e.type === 'message') return list.some((x) => x.id === e.message.id) ? list.map((x) => (x.id === e.message.id ? e.message : x)) : [...list, e.message];
-  if (e.type !== 'delta') return list;
+  if (e.type !== 'delta' && e.type !== 'thinking') return list;
   return list.map((x) => {
     if (x.id !== e.messageId) return x;
     const parts = [...x.parts];
     const last = parts[parts.length - 1];
-    if (last?.type === 'text') parts[parts.length - 1] = { ...last, text: last.text + e.text };
+    if (e.type === 'thinking') {
+      if (!e.begins && last?.type === 'note') parts[parts.length - 1] = { ...last, text: last.text + e.text };
+      else parts.push({ type: 'note', thinking: true, text: e.text });
+    } else if (last?.type === 'text') parts[parts.length - 1] = { ...last, text: last.text + e.text };
     else parts.push({ type: 'text', text: e.text });
     return { ...x, parts };
   });
@@ -236,7 +250,7 @@ function catchUp(list: Message[], events: ServerEvent[]): Message[] {
   const whole = new Set<string>(); // messages that came in full: only to those can text be added without doubling it
   return events.reduce((l, e) => {
     if (e.type === 'message') whole.add(e.message.id);
-    return e.type === 'delta' && !whole.has(e.messageId) ? l : applyEvent(l, e);
+    return (e.type === 'delta' || e.type === 'thinking') && !whole.has(e.messageId) ? l : applyEvent(l, e);
   }, list);
 }
 
@@ -271,7 +285,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
     setErr('');
     stick.current = true;
     const off = rt.subscribe((e) => {
-      if ((e.type === 'message' ? e.message.threadId : e.type === 'delta' ? e.threadId : '') !== thread.id) return;
+      if ((e.type === 'message' ? e.message.threadId : e.type === 'delta' || e.type === 'thinking' ? e.threadId : '') !== thread.id) return;
       meanwhile.current?.push(e);
       setMsgs((cur) => cur && applyEvent(cur, e));
     });

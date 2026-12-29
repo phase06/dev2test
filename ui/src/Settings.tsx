@@ -250,6 +250,7 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
   const [budgetNote, setBudgetNote] = useState('');
   const [limit, setLimit] = useState(String(rt.config?.monthlyLimit ?? ''));
   const [limitNote, setLimitNote] = useState('');
+  const [thinkingNote, setThinkingNote] = useState('');
   const [keep, setKeep] = useState(String(rt.config?.historyMonths ?? ''));
   const [keepNote, setKeepNote] = useState('');
   useEffect(() => {
@@ -367,6 +368,13 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
           <button className="btn sm primary" disabled={Number(budget) < 1000} onClick={() => rt.client.put('/api/config', { contextTokens: Number(budget) }).then(() => (setBudgetNote('Saved.'), rt.reload()), (e) => setBudgetNote(e.message))}>Save context budget</button>
           <small>{budgetNote}</small>
         </div>
+      </section>
+
+      <section>
+        <h3>Thinking</h3>
+        <p className="lede">Teammates' thinking appears folded in the conversation, as far as the model's provider shows it: often a summary, sometimes nothing. It is kept with the conversation and can repeat parts of your files. It is not proof of what a teammate did; its tool calls are.</p>
+        <label className="check"><input type="checkbox" checked={rt.config?.showThinking !== false} onChange={(e) => rt.client.put('/api/config', { showThinking: e.target.checked }).then(() => (setThinkingNote(''), rt.reload()), (x) => setThinkingNote(x.message))} /> Show thinking <small>(from the next reply on)</small></label>
+        {thinkingNote && <small>{thinkingNote}</small>}
       </section>
 
       <section>

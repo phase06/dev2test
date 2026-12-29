@@ -119,6 +119,7 @@ on('GET', '/api/config', () => ({
   connections: db.config.connections,
   sandbox: db.config.sandbox,
   contextTokens: db.config.contextTokens,
+  showThinking: db.config.showThinking,
   monthlyLimit: db.config.monthlyLimit,
   historyMonths: db.config.historyMonths,
   allowedOrigins: db.config.allowedOrigins,
@@ -161,6 +162,7 @@ on('PUT', '/api/config', async ({ body }) => {
     db.config.providers = body.providers.map((p: Provider) => ({ ...withKey(p), id: p.id || newId('prov') }));
   if (Array.isArray(body.connections)) db.config.connections = body.connections;
   if (Number(body.contextTokens) >= 100) db.config.contextTokens = Math.round(Number(body.contextTokens));
+  if (typeof body.showThinking === 'boolean') db.config.showThinking = body.showThinking;
   if ('monthlyLimit' in body) db.config.monthlyLimit = limitFrom(body.monthlyLimit);
   if (Number.isInteger(body.historyMonths) && body.historyMonths >= 0) db.config.historyMonths = body.historyMonths || undefined;
   if (Array.isArray(body.allowedOrigins))

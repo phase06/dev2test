@@ -106,17 +106,27 @@ export function startMock(port = 0) {
       server.requests.push(body);
       server.headers.push(req.headers);
       if (req.url.includes('/responses')) {
+        const [status, message] = server.refusal?.(body) || [];
+        if (status) {
+          res.writeHead(status, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message } }));
+        }
         const blob = JSON.stringify(body.input || []);
         const output = blob.includes('function_call_output')
           ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'All done.' }] }]
           : [{ type: 'function_call', call_id: 'call_resp', name: 'shell', arguments: '{"command":"echo hello-from-responses"}' }];
+        const summary = body.reasoning?.summary && server.thinks?.map((text) => ({ type: 'summary_text', text }));
+        if (summary) output.unshift({ type: 'reasoning', id: `rs_${server.requests.length}`, summary });
         const response = { model: body.model, output, usage: { input_tokens: 10, output_tokens: 4, input_tokens_details: { cached_tokens: 0 } } };
         if (!body.stream) {
           res.writeHead(200, { 'content-type': 'application/json' });
           return res.end(JSON.stringify(response));
         }
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        const text = output[0].content?.[0]?.text;
+        summary?.forEach(({ text }, summary_index) => {
+          for (const delta of text.match(/[^]{1,12}/g)) res.write(`data: ${JSON.stringify({ type: 'response.reasoning_summary_text.delta', item_id: output[0].id, summary_index, delta })}\n\n`);
+        });
+        const text = output.at(-1).content?.[0]?.text;
         if (text) res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\n`);
         res.write(`data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`);
         return res.end('data: [DONE]\n\n');
@@ -158,12 +168,14 @@ export function startMock(port = 0) {
       if (!body.stream) {
         res.writeHead(200, { 'content-type': 'application/json' });
         const message = calls.length
-          ? { role: 'assistant', content: null, tool_calls: calls.map((c, i) => ({ id: `call_${i + 1}`, type: 'function', function: { name: c.name, arguments: c.args } })) }
-          : { role: 'assistant', content: d.text };
+          ? { role: 'assistant', content: null, ...server.reasons?.(), tool_calls: calls.map((c, i) => ({ id: `call_${i + 1}`, type: 'function', function: { name: c.name, arguments: c.args } })) }
+          : { role: 'assistant', content: d.text, ...server.reasons?.() };
         return res.end(JSON.stringify({ choices: [{ message, finish_reason: stop }] }));
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (delta) => res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+      if (server.reasons) send(server.reasons());
+      while (server.reasons && server.holdAnswer) await new Promise((r) => setTimeout(r, 10));
       if (calls.length)
         calls.forEach(({ name, args }, index) => {
           const id = 'call_' + Math.random().toString(36).slice(2, 10);
