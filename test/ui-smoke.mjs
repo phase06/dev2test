@@ -500,6 +500,27 @@ try {
   await page.getByRole('button', { name: 'Settings changes' }).click();
   await page.locator('.fields code', { hasText: 'historyMonths' }).first().waitFor();
   await shot('history-retention-log');
+  // Switching filters never draws the entries of one as the other, also when a reply comes late.
+  const runsShown = () => page.getByRole('columnheader', { name: 'Outcome' }).waitFor({ timeout: 5000 });
+  const seg = (name) => page.locator('.seg').getByRole('button', { name }).click();
+  await seg('Runs');
+  await runsShown();
+  let release;
+  const held = new Promise((r) => (release = r));
+  await page.route(/\/api\/history\?type=change/, async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  const late = page.waitForResponse(/\/api\/history\?type=change/);
+  await seg('Settings changes');
+  await seg('Runs');
+  await runsShown();
+  release();
+  await (await late).finished();
+  await page.waitForTimeout(100);
+  await runsShown();
+  await page.unroute(/\/api\/history\?type=change/);
   await page.getByRole('button', { name: 'Team', exact: true }).click();
 
   // "Ask when unsure": the AI check says why the user has to look, and leaves a trace when it approves.
