@@ -84,7 +84,8 @@ interface Ended {
 }
 interface EventData {
   sessionStart: object;
-  beforeSubmitPrompt: { prompt: string };
+  /** `files`: full paths of what is attached. */
+  beforeSubmitPrompt: { prompt: string; files: string[] };
   preToolUse: ToolCall;
   postToolUse: ToolCall & { result: string; ms: number };
   postToolUseFailure: ToolCall & { result: string; ms: number; denied: boolean };
@@ -193,7 +194,7 @@ const EVENTS: { [E in HookEvent]: EventSpec<EventData[E]> } = {
     claude: 'UserPromptSubmit',
     match: always('UserPromptSubmit'),
     blocks: 'prompt',
-    input: (d, { style }) => ({ prompt: d.prompt, ...(style === 'cursor' ? { attachments: [] } : {}) }),
+    input: (d, { style }) => ({ prompt: d.prompt, ...(style === 'cursor' ? { attachments: d.files.map((file_path) => ({ type: 'file', file_path })) } : {}) }),
   },
   preToolUse: { claude: 'PreToolUse', match: toolNames, blocks: 'call', input: (d, at) => toolOf(d, at, at.style) },
   postToolUse: {

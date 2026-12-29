@@ -78,7 +78,7 @@ export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: 
                 <tr key={r.id} className={open ? 'link' : ''} onClick={() => open && onOpenThread(r.threadId)} title={r.error ?? ''}>
                   <td>{when(r.ts)}</td>
                   <td><span className="who"><Avatar bot={b} name={r.botName} size={20} />{r.botName}</span></td>
-                  <td>{r.routineName ? `Routine · ${r.routineName}` : r.threadTitle}{r.untrusted && <span className="badge">web content</span>}</td>
+                  <td>{r.routineName ? `Routine · ${r.routineName}` : r.threadTitle}{r.untrusted && <span className="badge">outside content</span>}</td>
                   <td>{TRIGGER[r.trigger]}</td>
                   <td className={`st ${r.status}`}>{STATUS[r.status]}</td>
                   <td>

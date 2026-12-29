@@ -122,7 +122,7 @@ export interface Bot {
 export interface Thread {
   id: string;
   title: string;
-  /** 'dm' is the one main conversation with a teammate; 'chat' is a further one, on its own topic. */
+  /** 'dm' is the one main conversation with a teammate; 'chat' is a further one, on its own topic, and becomes a 'group' when it gets another teammate. */
   kind: 'dm' | 'chat' | 'group' | 'routine' | 'internal';
   members: string[];
   /** Set on a subagent's thread (kind 'internal', one member): the conversation that started it. */
@@ -191,6 +191,16 @@ export type Part =
       decision?: 'approve' | 'deny' | 'always' | 'conversation';
     };
 
+/** A file that the user added to a message. */
+export interface Attachment {
+  /** Also its file name, in Crew's store and in the workspaces; see attachments.ts. */
+  id: string;
+  name: string;
+  size: number;
+  /** Set for an image, which the models get with the message. */
+  mediaType?: string;
+}
+
 export interface Message {
   id: string;
   threadId: string;
@@ -203,6 +213,7 @@ export interface Message {
   /** A plugin's hook kept this message from the models, for this reason. */
   blocked?: string;
   parts: Part[];
+  files?: Attachment[];
   status: 'streaming' | 'done' | 'error' | 'stopped';
   /** A restart of the runtime cut this run off, and it has not gone on. `status` is then 'stopped'. */
   cut?: boolean;

@@ -20,7 +20,7 @@ export interface ChatMsg {
   content: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
-  /** Images returned by a tool (role "tool" only). */
+  /** Images returned by a tool or sent by the user (roles "tool" and "user"). */
   images?: ImageInput[];
   /**
    * Anthropic only: the assistant turn's original content blocks (thinking, text, tool_use, ...),
@@ -213,6 +213,8 @@ function openaiUsage(u: any): ChatResult['usage'] {
   return { input: Math.max(0, n(u.prompt_tokens) - cached), output: n(u.completion_tokens), cacheRead: cached, cacheWrite: 0 };
 }
 
+const dataUrl = (img: ImageInput) => `data:${img.mediaType};base64,${img.data}`;
+
 function openaiMessages(msgs: ChatMsg[]) {
   // One system message: some local chat templates only honour the first. Stable text stays first,
   // which is what automatic prefix caching (OpenAI, xAI, DeepSeek, …) keys on.
@@ -225,7 +227,7 @@ function openaiMessages(msgs: ChatMsg[]) {
     const content: any[] = [];
     for (const p of pendingImages) {
       content.push({ type: 'text', text: `Image output of tool call ${p.id}:` });
-      for (const img of p.images) content.push({ type: 'image_url', image_url: { url: `data:${img.mediaType};base64,${img.data}` } });
+      for (const img of p.images) content.push({ type: 'image_url', image_url: { url: dataUrl(img) } });
     }
     out.push({ role: 'user', content });
     pendingImages = [];
@@ -244,7 +246,9 @@ function openaiMessages(msgs: ChatMsg[]) {
     else if (m.role === 'tool') {
       out.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content });
       if (m.images?.length) pendingImages.push({ id: m.toolCallId!, images: m.images });
-    } else out.push({ role: m.role, content: m.content });
+    } else if (m.images?.length)
+      out.push({ role: m.role, content: [{ type: 'text', text: m.content }, ...m.images.map((img) => ({ type: 'image_url', image_url: { url: dataUrl(img) } }))] });
+    else out.push({ role: m.role, content: m.content });
   }
   flushImages();
   return out;
@@ -291,7 +295,7 @@ function responsesInput(msgs: ChatMsg[]) {
     const content: any[] = [];
     for (const p of pendingImages) {
       content.push({ type: 'input_text', text: `Image output of tool call ${p.id}:` });
-      for (const img of p.images) content.push({ type: 'input_image', image_url: `data:${img.mediaType};base64,${img.data}` });
+      for (const img of p.images) content.push({ type: 'input_image', image_url: dataUrl(img) });
     }
     input.push({ role: 'user', content });
     pendingImages = [];
@@ -309,7 +313,9 @@ function responsesInput(msgs: ChatMsg[]) {
     } else if (m.role === 'tool') {
       input.push({ type: 'function_call_output', call_id: m.toolCallId, output: m.content ?? '' });
       if (m.images?.length) pendingImages.push({ id: m.toolCallId!, images: m.images });
-    } else input.push({ role: 'user', content: m.content });
+    } else if (m.images?.length)
+      input.push({ role: 'user', content: [{ type: 'input_text', text: m.content }, ...m.images.map((img) => ({ type: 'input_image', image_url: dataUrl(img) }))] });
+    else input.push({ role: 'user', content: m.content });
   }
   flushImages();
   if (!input.length) input.push({ role: 'user', content: '(conversation start)' });
@@ -568,6 +574,8 @@ function anthropicFeatures(p: Provider, model: string, o: Opts): Feature[] {
   return f;
 }
 
+const imageBlock = (img: ImageInput) => ({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
+
 export function anthropicRequest(model: string, maxTokens: number, msgs: ChatMsg[], tools: ToolDef[], o: Opts, stream: boolean, feats: Feature[] = []) {
   // Prompt caching, with explicit breakpoints only (gateways may not support the automatic form):
   //   1. end of the first system block — tools + the stable part of the system prompt
@@ -585,10 +593,12 @@ export function anthropicRequest(model: string, maxTokens: number, msgs: ChatMsg
     else out.push({ role, content: [block] });
   };
   for (const m of msgs) {
-    if (m.role === 'user') push('user', { type: 'text', text: m.content });
-    else if (m.role === 'tool') {
+    if (m.role === 'user') {
+      push('user', { type: 'text', text: m.content });
+      for (const img of m.images || []) push('user', imageBlock(img));
+    } else if (m.role === 'tool') {
       const content: any[] = [{ type: 'text', text: m.content || '(empty)' }];
-      for (const img of m.images || []) content.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } });
+      for (const img of m.images || []) content.push(imageBlock(img));
       push('user', { type: 'tool_result', tool_use_id: m.toolCallId, content });
     } else if (m.role === 'assistant') {
       if (m.raw?.length) {

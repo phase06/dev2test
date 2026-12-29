@@ -96,7 +96,7 @@ export function reviewRequest({ user, requests, teammate, runsIn, outside, earli
   const parts = [
     ...(user.length ? newest('user', user, USER_WORDS, 'messages of the user are') : ['The user wrote nothing here. An AI teammate asked for this work.']),
     section('teammate', `Name: ${teammate.name}\nRole: ${teammate.role || 'none given'}\nInstructions:\n${clip(teammate.instructions, INSTRUCTIONS) || 'none given'}`),
-    section('setting', `${where(runsIn)}\n${outside ? 'This conversation holds content from outside: a web page, the browser or a connector.' : 'No content from outside is known to be in this conversation.'}`),
+    section('setting', `${where(runsIn)}\n${outside ? 'This conversation holds content from outside: a web page, the browser, a connector or an attached file.' : 'No content from outside is known to be in this conversation.'}`),
     ...newest('request', requests, REQUESTS, 'requests are'),
     ...newest('call', calls, EARLIER_CALLS, 'calls of this run are'),
     section('tool', clip(def.description ?? '', DESCRIPTION)),

@@ -241,6 +241,15 @@ textarea { resize: vertical; line-height: 1.45; }
 .composer-box { position: relative; display: flex; align-items: flex-end; gap: 8px; border: 1px solid var(--line-strong); border-radius: calc(12px * var(--round)); background: var(--panel); padding: 8px; }
 .composer-box:focus-within { border-color: var(--accent); }
 .composer-box textarea { border: 0 !important; background: none !important; resize: none; outline: none; padding: 4px 6px !important; min-height: 28px; max-height: 200px; field-sizing: content; }
+.composer-box .attach { position: relative; padding: 6px; color: var(--muted); } .composer-box .attach:hover, .composer-box .attach:focus-within { color: var(--text); }
+.composer-box .attach input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 0; }
+.composer .attached { margin-bottom: 8px; }
+.attached { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 4px 0; font-size: 13px; }
+.attached li { display: flex; align-items: center; gap: 8px; max-width: 260px; padding: 5px 8px; border: 1px solid var(--line); border-radius: calc(8px * var(--round)); background: var(--panel); }
+.attached :is(span, a) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .attached small { color: var(--muted); white-space: nowrap; }
+.attached img { width: 36px; height: 36px; object-fit: cover; border-radius: calc(4px * var(--round)); flex: none; }
+.picture { display: inline-block; margin: 4px 8px 4px 0; } .picture img { display: block; max-width: min(420px, 100%); max-height: 320px; border: 1px solid var(--line); border-radius: calc(8px * var(--round)); }
+.chat.dropping .composer-box { border-color: var(--accent); background: var(--accent-soft); }
 .composer-box .btn.primary { padding: 6px 9px; }
 .mention-menu { position: absolute; left: 0; min-width: 200px; max-width: min(360px, 100%); bottom: calc(100% + 6px); z-index: 20; max-height: 240px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: calc(10px * var(--round)); box-shadow: var(--shadow); padding: 4px; }
 .mention-menu.skill { max-width: min(560px, 100%); } .mention-menu.skill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mention-menu.skill small { flex: 1 1 0; }

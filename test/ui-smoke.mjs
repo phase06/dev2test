@@ -220,6 +220,70 @@ try {
   await page.getByText('Added travel costs.', { exact: true }).waitFor();
   await shot('teammate-threads');
 
+  // Another teammate joins that thread, reads what was said, and answers when mentioned.
+  await page.getByRole('button', { name: 'Invite' }).click();
+  const inviting = page.getByRole('dialog', { name: 'Invite to “Draft the budget”' });
+  if (await inviting.getByText('Rex', { exact: true }).count()) errors.push('Invite lists a teammate who is in the thread');
+  await inviting.getByText('Ada', { exact: true }).click();
+  await shot('invite');
+  await inviting.getByRole('button', { name: 'Invite', exact: true }).click();
+  await inviting.waitFor({ state: 'hidden' });
+  await page.getByText('Budget drafted.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: /^Draft the budget 2 teammates/ }).waitFor();
+  await send('@Ada do ["Checked the budget."]');
+  await page.locator('.msg.bot').filter({ hasText: 'Checked the budget.' }).getByText('Ada', { exact: true }).waitFor();
+  await shot('invited');
+
+  // Files: a pasted screenshot, a dropped picture and a picked document, all sent with one message.
+  await page.getByRole('button', { name: /^Ada Software engineer/ }).click();
+  await page.getByRole('button', { name: 'New thread', exact: true }).click();
+  await page.getByRole('heading', { name: 'New thread' }).waitFor();
+  const attached = page.getByRole('list', { name: 'Attached files' }).getByRole('listitem');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(async () => {
+    const c = Object.assign(document.createElement('canvas'), { width: 320, height: 180 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#0ea5e9';
+    g.fillRect(0, 0, 320, 180);
+    window.__png = await new Promise((r) => c.toBlob(r, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': window.__png })]);
+  });
+  await page.getByPlaceholder('Message Ada').click();
+  await page.keyboard.press('Control+V');
+  await attached.filter({ hasText: 'Pasted picture' }).waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByText('I can see 1 image(s).').waitFor();
+  if (await page.getByText('Contains outside content').count()) errors.push('a pasted screenshot counts as outside content');
+  const dropped = await page.evaluateHandle(() => {
+    const d = new DataTransfer();
+    d.items.add(new File([window.__png], 'chart.png', { type: 'image/png' }));
+    return d;
+  });
+  await page.locator('.messages').dispatchEvent('dragover', { dataTransfer: dropped });
+  await page.locator('.chat.dropping').waitFor();
+  await page.locator('.messages').dispatchEvent('drop', { dataTransfer: dropped });
+  await attached.filter({ hasText: 'chart.png' }).waitFor();
+  const pick = (name, buffer) => page.getByLabel('Attach files').setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
+  await pick('notes.txt', Buffer.from('some notes'));
+  await pick('wrong.txt', Buffer.from('x'));
+  await page.getByRole('button', { name: 'Remove wrong.txt' }).click();
+  await pick('huge.zip', Buffer.alloc(26 * 1024 * 1024));
+  await page.getByText('huge.zip is too large. A file can have up to 25 MB.').waitFor();
+  if ((await attached.count()) !== 2) errors.push(`${await attached.count()} files are attached, not 2`);
+  await shot('attached');
+  await send('Compare these');
+  await page.getByText('I can see 2 image(s).').waitFor();
+  await attached.first().waitFor({ state: 'detached' });
+  await page.getByRole('link', { name: 'notes.txt' }).waitFor();
+  await page.getByText('Contains outside content').waitFor();
+  if (!(await page.getByRole('img', { name: 'chart.png' }).evaluate((i) => i.decode().then(() => i.naturalWidth === 320)))) errors.push('the sent picture does not show');
+  await page.evaluate(() => navigator.clipboard.writeText('plain words'));
+  await page.getByPlaceholder('Message Ada').click();
+  await page.keyboard.press('Control+V');
+  if ((await page.getByPlaceholder('Message Ada').inputValue()) !== 'plain words') errors.push('text can no longer be pasted');
+  await page.getByPlaceholder('Message Ada').fill('');
+  await shot('sent-files');
+
   // Appearance is per device: Agent Desktop theme in light and dark, kept across a reload.
   const expectTheme = async (theme, bg, when) => {
     const got = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor, document.querySelector('.side-nav svg')?.getAttribute('viewBox')]);

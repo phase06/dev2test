@@ -239,6 +239,7 @@ const fileTools: Tool[] = [
       description: 'Read a file from your workspace. Text files return their content; images (PNG, JPEG, GIF, WebP) are shown to you so you can look at charts, screenshots and designs.',
       parameters: obj({ path: str('Path relative to the workspace, or the full path of a file in one of your plugins.') }, ['path']),
     },
+    untrusted: (a) => /(^|[\\/])attachments[\\/]+file_/.test(String(a.path)), // see fromOutside
     run: async (a, ctx): Promise<string | ToolOutput> => {
       const plugin = pluginFile(ctx.bot, String(a.path));
       const file = plugin ?? inWs(ctx.ws, a.path);

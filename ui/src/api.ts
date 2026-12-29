@@ -1,6 +1,6 @@
 import templates from './templates.json';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Bot, Config, Connection, Ledger, PluginInfo, Routine, RuntimeInfo, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
+import type { Attachment, Bot, Config, Connection, Ledger, PluginInfo, Routine, RuntimeInfo, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
 
 export type Spend = Ledger & { monthlyLimit?: number; unpricedBots: string[] };
 
@@ -13,13 +13,16 @@ export class Client {
   private get base() {
     return this.conn.url.replace(/\/+$/, '');
   }
-  async req<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  req<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+    return this.fetch(method, path, 'application/json', body === undefined ? undefined : JSON.stringify(body));
+  }
+  private async fetch(method: string, path: string, type: string, body?: BodyInit) {
     let r: Response;
     try {
       r = await fetch(this.base + path, {
         method,
-        headers: { Authorization: `Bearer ${this.conn.token}`, 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: { Authorization: `Bearer ${this.conn.token}`, 'Content-Type': type },
+        body,
       });
     } catch {
       throw new Error(`Cannot reach ${this.conn.url}`);
@@ -32,6 +35,8 @@ export class Client {
   post = <T = any>(p: string, b: unknown = {}) => this.req<T>('POST', p, b);
   put = <T = any>(p: string, b: unknown) => this.req<T>('PUT', p, b);
   del = <T = any>(p: string) => this.req<T>('DELETE', p);
+  attach = (threadId: string, file: File, pasted: boolean): Promise<Attachment> =>
+    this.fetch('POST', `/api/threads/${threadId}/files?name=${encodeURIComponent(file.name)}${pasted ? '&pasted' : ''}`, 'application/octet-stream', file);
   /** A file's text, fetched with the token in a header. */
   async text(path: string): Promise<string | null> {
     const r = await fetch(this.base + path, { headers: { Authorization: `Bearer ${this.conn.token}` } }).catch(() => null);
@@ -84,10 +89,10 @@ export class Client {
     };
   }
 
-  fileUrl(botId: string, path: string) {
-    const t = this.ticket ? `&ticket=${encodeURIComponent(this.ticket.value)}` : '';
-    return `${this.base}/api/bots/${botId}/file?path=${encodeURIComponent(path)}${t}`;
-  }
+  private withTicket = (path: string, query: Record<string, string> = {}) =>
+    `${this.base}${path}?${new URLSearchParams({ ...query, ...(this.ticket ? { ticket: this.ticket.value } : {}) })}`;
+  fileUrl = (botId: string, path: string) => this.withTicket(`/api/bots/${botId}/file`, { path });
+  attachmentUrl = (threadId: string, id: string) => this.withTicket(`/api/threads/${threadId}/files/${encodeURIComponent(id)}`);
 }
 
 export interface Runtime {

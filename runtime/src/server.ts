@@ -19,7 +19,8 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
-import { deleteThread, MAX_TITLE, openChat, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
+import { MAX_FILE_BYTES, MAX_FILES, attachmentsDir, findAttachment, fromOutside, saveAttachment } from './attachments';
+import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
 import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { mcpClients, syncMcp } from './mcp';
@@ -52,9 +53,10 @@ interface Ctx {
   body: any;
 }
 type Handler = (c: Ctx) => unknown | Promise<unknown>;
-const routes: [string, RegExp, Handler][] = [];
-const on = (method: string, pattern: string, h: Handler) =>
-  routes.push([method, new RegExp('^' + pattern.replace(/:\w+/g, '([^/]+)') + '$'), h]);
+/** `readsBody`: the handler reads the request itself, because it is not JSON. */
+const routes: [string, RegExp, Handler, boolean][] = [];
+const on = (method: string, pattern: string, h: Handler, readsBody = false) =>
+  routes.push([method, new RegExp('^' + pattern.replace(/:\w+/g, '([^/]+)') + '$'), h, readsBody]);
 
 /** Merge a provider coming from the UI with the stored key (the UI never receives keys back). */
 function withKey(p: Provider): Provider {
@@ -364,13 +366,53 @@ const thread = (id: string) => need(db.threads.find((t) => t.id === id), 'Thread
 on('GET', '/api/threads/:id/messages', ({ params }) => messages(thread(params[0]).id));
 on('POST', '/api/threads/:id/messages', ({ params, body }) => {
   const text = String(body.text || '').trim();
-  if (!text) throw new HttpError(400, 'Empty message');
   const t = thread(params[0]);
-  if (t.kind === 'chat' && t.title === UNNAMED) {
-    t.title = text.split('\n')[0].slice(0, MAX_TITLE).trim();
+  const ids: unknown[] = Array.isArray(body.files) ? body.files : [];
+  if (!text && !ids.length) throw new HttpError(400, 'Empty message');
+  if (ids.length > MAX_FILES) throw new HttpError(400, `A message can have up to ${MAX_FILES} files.`);
+  const files = ids.map((id) => need(findAttachment(t.id, String(id)), 'Attached file'));
+  if (t.kind !== 'dm' && t.title === UNNAMED) {
+    t.title = (text || (fromOutside(files[0]) ? files[0].name : 'Pasted picture')).split('\n')[0].slice(0, MAX_TITLE).trim();
     changed('threads');
   }
-  return postMessage(t, { type: 'user', name: 'You' }, text);
+  if (files.some(fromOutside)) markUntrusted(t);
+  return postMessage(t, { type: 'user', name: 'You' }, text, true, undefined, files);
+});
+on('POST', '/api/threads/:id/files', async ({ params, url, req }) => {
+  const t = thread(params[0]);
+  if (t.kind === 'internal') throw new HttpError(400, 'This thread is read-only.');
+  const name = url.searchParams.get('name') || 'file';
+  const data = await readFile(req, name);
+  if (!db.threads.includes(t)) throw new HttpError(404, 'Thread not found'); // deleted during the upload
+  try {
+    return saveAttachment(t.id, name, data, url.searchParams.has('pasted'));
+  } catch (e: any) {
+    throw e.code ? e : new HttpError(413, e.message);
+  }
+}, true);
+on('GET', '/api/threads/:id/files/:file', ({ params, res }) => {
+  const f = need(findAttachment(thread(params[0]).id, params[1]), 'File');
+  res.writeHead(200, {
+    'content-type': f.mediaType ?? 'application/octet-stream',
+    'content-security-policy': 'sandbox',
+    ...(f.mediaType ? {} : { 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` }),
+  });
+  fs.createReadStream(path.join(attachmentsDir(params[0]), f.id)).pipe(res);
+  return undefined;
+});
+on('POST', '/api/threads/:id/members', ({ params, body }) => {
+  const t = thread(params[0]);
+  if (t.kind !== 'chat' && t.kind !== 'group') throw new HttpError(400, 'Teammates can be added to threads and group chats, not to a direct message, a routine or a delegation.');
+  const known = db.bots.filter((b) => body.members?.includes(b.id)).map((b) => b.id);
+  if (!known.length) throw new HttpError(400, 'Pick at least one teammate.');
+  const added = known.filter((id) => !t.members.includes(id));
+  if (!added.length) return t;
+  t.members.push(...added);
+  t.kind = 'group';
+  delete t.guardOff; // the user allowed it for those who were here
+  save('threads');
+  changed('threads');
+  return t;
 });
 on('POST', '/api/threads/:id/stop', ({ params }) => (stopThread(params[0]), { ok: true }));
 on('POST', '/api/approvals/:id', ({ params, body }) => {
@@ -445,7 +487,7 @@ function rotateCredentials() {
 }
 
 const TICKET_TTL = 15 * 60 * 1000;
-const TICKET_PATHS = /^\/api\/(events|bots\/[^/]+\/file)$/;
+const TICKET_PATHS = /^\/api\/(events|bots\/[^/]+\/file|threads\/[^/]+\/files\/[^/]+)$/;
 const sign = (exp: string) => crypto.createHmac('sha256', ticketSecret).update(exp).digest('base64url');
 export function issueTicket() {
   const expires = Date.now() + TICKET_TTL;
@@ -474,6 +516,16 @@ function originAllowed(origin: string, host: string | undefined) {
   }
   const extra = [...db.config.allowedOrigins, ...(process.env.CREW_ALLOWED_ORIGINS ?? '').split(',')].map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean);
   return extra.includes(origin);
+}
+
+async function readFile(req: http.IncomingMessage, name: string): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const d of req) {
+    if ((size += d.length) > MAX_FILE_BYTES) throw new HttpError(413, `${name} is too large. A file can have up to ${MAX_FILE_BYTES / 1048576} MB.`);
+    chunks.push(d);
+  }
+  return Buffer.concat(chunks);
 }
 
 function readBody(req: http.IncomingMessage): Promise<any> {
@@ -568,10 +620,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     }
 
     try {
-      for (const [method, re, handler] of routes) {
+      for (const [method, re, handler, readsBody] of routes) {
         const m = req.method === method && re.exec(url.pathname);
         if (!m) continue;
-        const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
+        const body = method === 'GET' || method === 'DELETE' || readsBody ? {} : await readBody(req);
         const out = await handler({ req, res, url, params: m.slice(1).map(decodeURIComponent), body });
         if (out !== undefined) json(200, out);
         return;
