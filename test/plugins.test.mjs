@@ -1334,6 +1334,19 @@ test('a teammate added to a thread does not make the hooks check its messages ag
   assert.deepEqual(p.ran().map((r) => r.i.prompt), ['first', `@${added.name} second`]);
 });
 
+test('hooks get the paths of attached files, and a blocked message leaves none in the workspace', async () => {
+  const p = await hooked({ beforeSubmitPrompt: [[`if (i.attachments.some((a) => fs.readFileSync(a.file_path, 'utf8').includes('PASSWORD'))) say({ continue: false });`]] });
+  const bot = await newBot({ plugins: [p.name] });
+  const t = await dm(bot);
+  const attach = async (text) => (await (await fetch(`${base}/api/threads/${t}/files?name=a.txt`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: text })).json()).id;
+  const sendFile = async (id) => (await api('POST', `/api/threads/${t}/messages`, { text: 'see this', files: [id] }), await finished(t, 'the reply'), await idle());
+  const [bad, good] = [await attach('my PASSWORD'), await attach('fine')];
+  await sendFile(bad);
+  assert.notEqual((await msgs(t))[0].blocked, undefined);
+  await sendFile(good);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'workspaces', bot.id, 'attachments')), [good]);
+});
+
 test('sessionStart runs once per teammate and conversation; its context and environment stay', async () => {
   const p = await hooked({ sessionStart: [[`say({ additional_context: 'CONTEXT-ONE', env: { FROM_SESSION: 'yes', CURSOR_PROJECT_DIR: 'nope', 'bad name': 'x' } })`]], beforeSubmitPrompt: [['']], preToolUse: [['']] });
   const plain = await hooked({ SessionStart: [[`say('PLAIN-CONTEXT')`]] });
