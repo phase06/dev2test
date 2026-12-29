@@ -14,27 +14,10 @@ const fmt = (v: unknown) => (v === null || v === undefined ? '—' : typeof v ==
 export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: string) => void }) {
   const [type, setType] = useState<'run' | 'change'>('run');
   const [bot, setBot] = useState('');
-  const [rows, setRows] = useState<HistoryRecord[] | null>(null);
-  const [more, setMore] = useState(false);
   const [err, setErr] = useState('');
 
-  const load = async (before?: number) => {
-    setErr('');
-    try {
-      const q = new URLSearchParams({ type, limit: '100', ...(bot && type === 'run' ? { bot } : {}), ...(before ? { before: String(before) } : {}) });
-      const page = await rt.client.get<HistoryRecord[]>(`/api/history?${q}`);
-      setRows((cur) => (before && cur ? [...cur, ...page] : page));
-      setMore(page.length === 100);
-    } catch (e: any) {
-      setErr(e.message);
-    }
-  };
-  useEffect(() => {
-    setRows(null);
-    void load();
-  }, [rt.client, type, bot, rt.status.threads.length]);
-
   const exportMonth = async () => {
+    setErr('');
     const month = new Date().toISOString().slice(0, 7);
     const text = await rt.client.text(`/api/history/${month}`);
     if (text === null) return setErr('Nothing recorded this month yet.');
@@ -64,6 +47,36 @@ export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: 
           </select>
         )}
       </div>
+      {err && <div className="note error">{err}</div>}
+      <Records key={`${type} ${bot}`} rt={rt} type={type} bot={bot} onOpenThread={onOpenThread} />
+    </div>
+  );
+}
+
+/** The entries of one filter. Give each filter its own `key`: entries of one kind cannot be drawn as the other. */
+function Records({ rt, type, bot, onOpenThread }: { rt: Runtime; type: HistoryRecord['type']; bot: string; onOpenThread: (id: string) => void }) {
+  const [rows, setRows] = useState<HistoryRecord[] | null>(null);
+  const [more, setMore] = useState(false);
+  const [err, setErr] = useState('');
+
+  const load = async (before?: number) => {
+    setErr('');
+    try {
+      const q = new URLSearchParams({ type, limit: '100', ...(bot && type === 'run' ? { bot } : {}), ...(before ? { before: String(before) } : {}) });
+      const page = await rt.client.get<HistoryRecord[]>(`/api/history?${q}`);
+      setRows((cur) => (before && cur ? [...cur, ...page] : page));
+      setMore(page.length === 100);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+  useEffect(() => {
+    setRows(null);
+    void load();
+  }, [rt.client, rt.status.threads.length]);
+
+  return (
+    <>
       {err && <div className="note error">{err}</div>}
       {rows === null ? <p className="note">Loading…</p> : !rows.length ? <p className="note">Nothing recorded yet.</p> : type === 'run' ? (
         <table className="history">
@@ -115,6 +128,6 @@ export function History({ rt, onOpenThread }: { rt: Runtime; onOpenThread: (id: 
         </table>
       )}
       {more && rows && <div className="page-foot"><button className="btn sm" onClick={() => load(rows.at(-1)!.ts)}>Older</button></div>}
-    </div>
+    </>
   );
 }
