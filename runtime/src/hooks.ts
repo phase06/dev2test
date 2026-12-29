@@ -125,6 +125,7 @@ const TOOLS: Record<string, ToolNames | undefined> = {
   write_file: { cursor: 'Write', claude: ['Write'], keys: { path: 'file_path' }, after: 'afterFileEdit' },
   edit_file: { cursor: 'Write', claude: ['Edit'], keys: { path: 'file_path' }, after: 'afterFileEdit' },
   web_fetch: { cursor: 'WebFetch', claude: ['WebFetch'] },
+  web_search: { cursor: 'WebSearch', claude: ['WebSearch'] },
   skill: { cursor: 'Skill', claude: ['Skill'], keys: { name: 'skill' } },
   task: { cursor: 'Task', claude: ['Agent', 'Task'] },
 };

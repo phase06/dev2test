@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Client, PRESETS, usd, type Conn, type McpServerCfg, type Price, type Provider, type Runtime } from './api';
+import { Client, PRESETS, usd, type Conn, type McpServerCfg, type Price, type Provider, type Runtime, type SearchCfg } from './api';
 import { alertState, setAlerts } from './alerts';
 import { ask, Field, Icon, Modal } from './ui';
 import { Plugins } from './Plugins';
@@ -272,6 +272,59 @@ function Notifications() {
   );
 }
 
+type Service = SearchCfg['service'] | '';
+const KEY_FROM = { tavily: 'From app.tavily.com.', brave: 'From api-dashboard.search.brave.com.' };
+
+function WebSearch({ rt }: { rt: Runtime }) {
+  const saved = rt.config?.search;
+  const [s, setS] = useState<{ service: Service; url: string; apiKey: string }>({ service: '', url: '', apiKey: '' });
+  const [note, setNote] = useState('');
+  useEffect(() => setS({ service: saved?.service ?? '', url: saved?.url ?? '', apiKey: saved?.apiKey ?? '' }), [rt.conn.id, saved?.service, saved?.url, saved?.apiKey]);
+  const hasKey = !!saved?.hasKey && saved.service === s.service;
+  const ready = !s.service || (s.service === 'searxng' ? !!s.url.trim() : hasKey || !!s.apiKey.trim());
+  const run = (work: Promise<string>, doing: string) => (setNote(doing), work.then(setNote, (e) => setNote(e.message)));
+  const save = async () => {
+    await rt.client.put('/api/config', { search: s.service ? s : null });
+    await rt.reload();
+    return s.service ? 'Saved. Teammates with “Web” on can search from their next reply.' : 'Saved. Teammates can no longer search.';
+  };
+  const test = async () => {
+    const { results } = await rt.client.post<{ results: { title: string }[] }>('/api/search/test', { search: s });
+    return results.length ? `Works. First result: ${results[0].title}` : 'It answered, but found nothing.';
+  };
+  return (
+    <section>
+      <h3>Web search</h3>
+      <p className="lede">Lets teammates with “Web” on look things up. What they search for goes to the service you choose. It bills you directly, so its costs are not part of Crew's spending.</p>
+      <div className="grid2">
+        <Field label="Search with">
+          <select value={s.service} onChange={(e) => (setNote(''), setS({ ...s, service: e.target.value as Service, apiKey: '' }))}>
+            <option value="">Off</option>
+            <option value="tavily">Tavily</option>
+            <option value="brave">Brave Search</option>
+            <option value="searxng">SearXNG (your own server)</option>
+          </select>
+        </Field>
+        {s.service === 'searxng' && (
+          <Field label="Server address" hint="Its settings.yml must list json under search.formats.">
+            <input value={s.url} onChange={(e) => setS({ ...s, url: e.target.value })} placeholder="http://localhost:8080" />
+          </Field>
+        )}
+        {(s.service === 'tavily' || s.service === 'brave') && (
+          <Field label="Search API key" hint={`${KEY_FROM[s.service]} Or env:NAME to read it from the runtime's environment.`}>
+            <input type="password" autoComplete="off" value={s.apiKey} onChange={(e) => setS({ ...s, apiKey: e.target.value })} placeholder={hasKey ? 'Saved — leave blank to keep' : 'required'} />
+          </Field>
+        )}
+      </div>
+      <div className="page-foot">
+        <button className="btn sm primary" disabled={!ready} onClick={() => run(save(), 'Saving…')}>Save web search</button>
+        {s.service && <button className="btn sm" disabled={!ready} onClick={() => run(test(), 'Searching…')}>Test search</button>}
+        <small>{note}</small>
+      </div>
+    </section>
+  );
+}
+
 export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { rt: Runtime; remotes: Conn[]; saveRemotes: (l: Conn[]) => Promise<void>; homeId: string; onRotateToken: () => void }) {
   const [editing, setEditing] = useState<Provider | null | 'new'>(null);
   const [adding, setAdding] = useState(false);
@@ -389,6 +442,8 @@ export function Settings({ rt, remotes, saveRemotes, homeId, onRotateToken }: { 
           <small>{limitNote}</small>
         </div>
       </section>
+
+      <WebSearch rt={rt} />
 
       <section>
         <h3>Context</h3>

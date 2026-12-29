@@ -53,6 +53,8 @@ export interface Config {
   name: string;
   providers: Provider[];
   mcpServers: McpServerCfg[];
+  /** Where teammates search the web. Unset: they can't. */
+  search?: SearchCfg;
   /** Other runtimes this one's UI knows about (remote VMs). */
   connections: Connection[];
   sandbox: SandboxCfg;
@@ -69,6 +71,14 @@ export interface Config {
    * (e.g. "https://crew-vm1.example.com" when another runtime's web UI manages this one).
    */
   allowedOrigins: string[];
+}
+
+export interface SearchCfg {
+  service: 'tavily' | 'brave' | 'searxng';
+  /** SearXNG only: the address of the user's own server. */
+  url?: string;
+  apiKey?: string;
+  hasKey?: boolean;
 }
 
 export interface SandboxCfg {

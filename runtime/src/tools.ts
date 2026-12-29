@@ -15,6 +15,7 @@ import { cleanName, mcpClients, toolName, type McpClient } from './mcp';
 import { agentsFor, hasPlugins, loadSkill, pluginFile } from './plugins';
 import { pluginServers } from './servers';
 import { bareModel } from './pricing';
+import { webSearch } from './websearch';
 import { Blocked, checkDestination, dispatcherFor, privateRefusal, publicOnly, startPublicProxy, webUrl } from './reach';
 
 export interface ToolCtx {
@@ -637,6 +638,25 @@ const webFetch: Tool = {
   },
 };
 
+const MAX_HITS = 10;
+const searchWeb: Tool = {
+  beside: 'read',
+  untrusted: true,
+  def: {
+    name: 'web_search',
+    description: 'Search the web. Returns titles, addresses and short extracts; read a page in full with web_fetch. For what may have changed since you were trained, search instead of answering from memory, and name the pages your answer rests on.',
+    parameters: obj({ query: str('What to look for, as you would type it into a search engine.'), count: { type: 'number', description: `How many results, at most ${MAX_HITS}. Default 5.` } }, ['query']),
+  },
+  run: async (a, ctx) => {
+    const query = String(a.query ?? '').trim();
+    if (!query) throw new Error('The query is empty.');
+    const { search: cfg } = db.config;
+    if (!cfg) throw new Error('The user has turned web search off.');
+    const hits = await webSearch(cfg, query, Math.min(Math.max(Math.round(Number(a.count)) || 5, 1), MAX_HITS), ctx.signal);
+    return hits.length ? hits.map((h, i) => `${i + 1}. ${h.title || h.url}\n${h.url}${h.text ? `\n${h.text}` : ''}`).join('\n\n') : 'Nothing found.';
+  },
+};
+
 const browser: Tool = {
   untrusted: true,
   def: {
@@ -821,7 +841,7 @@ export function toolsFor(bot: Bot, depth: number): Tool[] {
   add('teamMemory', () => [rememberForTeam]);
   add('shell', () => (bot.policy === 'readonly' ? [] : [shell, shellOutput]));
   add('files', () => fileTools);
-  add('web', () => [webFetch]);
+  add('web', () => (db.config.search ? [webFetch, searchWeb] : [webFetch]));
   add('browser', () => [browser]);
   if (depth === 0) t.push(startThread);
   // Only top-level runs may delegate, which rules out delegation cycles.

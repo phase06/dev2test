@@ -1,6 +1,6 @@
 import templates from './templates.json';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Attachment, Bot, Config, Connection, Ledger, PluginInfo, Provider, Routine, RuntimeInfo, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
+import type { Attachment, Bot, Config, Connection, Ledger, PluginInfo, Provider, Routine, RuntimeInfo, SearchCfg, ServerEvent, StatusSnapshot, Thread } from '../../runtime/src/types';
 
 export type Spend = Ledger & { monthlyLimit?: number; unpricedBots: string[] };
 

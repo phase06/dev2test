@@ -21,6 +21,7 @@ function describe(p: ToolPart): { label: string; detail: string } {
     case 'write_file': return { label: 'Write file', detail: a.path || '' };
     case 'edit_file': return { label: 'Edit file', detail: a.path || '' };
     case 'list_dir': return { label: 'List files', detail: a.path || '.' };
+    case 'web_search': return { label: 'Search the web', detail: a.query || '' };
     case 'web_fetch': return { label: 'Fetch page', detail: a.url || '' };
     case 'browser': return { label: `Browser · ${a.action}`, detail: a.url || a.selector || '' };
     case 'ask_teammate': return { label: `Ask ${a.teammate}`, detail: a.message || '' };
