@@ -8,6 +8,7 @@ import { openTodos } from './todos';
 import { usesCopilotTools } from './copilot-tools';
 import { chat, estimateTokens, IMAGE_TOKENS, ProviderError, tooLong, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef, type Used } from './providers';
 import { HOME, closeStore, current, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
+import { foldersOf, locate, missingFolders } from './folders';
 import { attachmentsDir, dropAttachments, filesNote, placeAttachments } from './attachments';
 import { GUIDE_LINE, IMAGE_TYPES, MAX_IMAGE_BYTES, clip, closeTab, endJobs, resolveModel, toolsFor, turnedOff, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
@@ -132,15 +133,25 @@ function systemPrompt(bot: Bot, thread: Thread, agent?: Agent): [string, string]
               ? `This is a thread with the user about "${thread.title}". You see only what is said here, not your other conversations with them. A message prefixed with [${bot.name}] is the task you wrote when they asked you to open this thread.`
               : 'This is a direct conversation with the user.';
   const own = usesCopilotTools(bot);
+  const folders = foldersOf(bot);
+  const gone = missingFolders(bot);
   const stable = [
     `You are ${bot.name}${bot.role ? `, ${bot.role}` : ''} — an AI teammate in Crew. You are a colleague who finishes work, not a chatbot that describes it.`,
     bot.instructions.trim(),
     `## Your computer
 ${
   bot.isolation === 'container'
-    ? `You have your own Linux container (image ${db.config.sandbox.image}${db.config.sandbox.network ? '' : ', no network access'}) on "${db.config.name}". Shell commands run inside it, starting in /workspace, which is your persistent workspace; everything outside /workspace is reset when the container is rebuilt. File tools take paths relative to the workspace.`
-    : `You run directly on "${db.config.name}" (${os.platform()} ${os.arch()}). Your workspace directory is ${ws}; file tools are confined to it and shell commands start there${own ? ', whatever other folder is given as the current one. A command you leave running is stopped when you finish your reply' : ''}.`
-} Use your tools to actually do the task, verify the result, then report briefly: what you did, where the output is, and anything the user must decide. If something is ambiguous but low-risk, make a sensible choice and say so. To look at an image (a chart you made, a screenshot, a design), open it with ${own ? 'view' : 'read_file'}. For the exact time, run \`date\`.`,
+    ? `You have your own Linux container (image ${db.config.sandbox.image}${db.config.sandbox.network ? '' : ', no network access'}) on "${db.config.name}". Shell commands run inside it, starting in /workspace, which is your persistent workspace; everything outside /workspace${folders.length ? ' and the folders below' : ''} is reset when the container is rebuilt. File tools take paths relative to the workspace.`
+    : `You run directly on "${db.config.name}" (${os.platform()} ${os.arch()}). Your workspace directory is ${ws}; file tools are confined to it${folders.length ? ' and the folders below' : ''} and shell commands start ${folders.length ? 'in the workspace' : 'there'}${own ? ', whatever other folder is given as the current one. A command you leave running is stopped when you finish your reply' : ''}.`
+} Use your tools to actually do the task, verify the result, then report briefly: what you did, where the output is, and anything the user must decide. If something is ambiguous but low-risk, make a sensible choice and say so. To look at an image (a chart you made, a screenshot, a design), open it with ${own ? 'view' : 'read_file'}. For the exact time, run \`date\`.${
+  folders.length
+    ? `
+
+The user gave you these folders to work in:
+${folders.map((f) => `- ${f.as}${f.as === f.dir ? '' : ` (on "${db.config.name}" it is ${f.dir})`}`).join('\n')}
+They are what the user means by the project, the code or the files: the first one, unless they say otherwise. Work on them in place: give file tools the full path, and \`cd\` there in the shell. Keep your own notes and drafts in your workspace.`
+    : ''
+}${gone.length ? `\n\nThe user also gave you folders that are not there now, so you cannot use them: ${gone.join(', ')}. Say so if the work needs them.` : ''}`,
     bot.tools.files
       ? `## Working on code
 Find your way with ${own ? 'rg and glob' : 'search'}, and read only the parts of long files that you need. Keep to the style of the code around your change, and run the project's own tests or build before you say that it works.
@@ -184,9 +195,9 @@ const segmentsOf = (m: Message): Part[][] => {
   return segs;
 };
 
-function loadImage(dir: string, rel: string): ImageInput | null {
+function loadImage(find: () => string): ImageInput | null {
   try {
-    const f = safePath(dir, rel);
+    const f = find();
     const mediaType = IMAGE_TYPES[path.extname(f).toLowerCase()];
     if (!mediaType || fs.statSync(f).size > MAX_IMAGE_BYTES) return null;
     return { mediaType, data: fs.readFileSync(f).toString('base64') };
@@ -225,7 +236,6 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
     { role: 'system', content: o.sys[0] },
     { role: 'system', content: o.sys[1] },
   ];
-  const ws = wsDir(bot.id);
   const live = liveMessages(thread);
   const mine = (m: Message) => m.author.type === 'bot' && m.author.id === bot.id;
   // Replayed where one of my runs first saw them, so that every later request has them in the same place.
@@ -235,7 +245,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
     const unseen = o.noImages && pictures.length ? '[images not shown: this model does not accept images]' : '';
     const said = [filesNote(m.files), unseen, textOf(m) + (o.skills.get(m.id) ?? '')].filter(Boolean).join('\n\n');
     if (!said) return;
-    const images = o.noImages ? [] : pictures.map((f) => loadImage(attachmentsDir(thread.id), f.id)).filter((x): x is ImageInput => !!x);
+    const images = o.noImages ? [] : pictures.map((f) => loadImage(() => safePath(attachmentsDir(thread.id), f.id))).filter((x): x is ImageInput => !!x);
     const text = outsideReport(m) ? wrapUntrusted('subagent', said) : said;
     const plain = (thread.kind === 'dm' || thread.kind === 'chat') && m.author.type === 'user';
     out.push({ role: 'user', content: plain ? text : `[${m.author.name}]: ${text}`, ...(images.length ? { images } : {}) });
@@ -278,7 +288,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
           let images: ImageInput[] | undefined;
           if (c.images?.length) {
             // Images are sent only while the run that produced them is in progress.
-            if (current && !cleared && !o.noImages) images = c.images.map((p) => loadImage(ws, p)).filter((x): x is ImageInput => !!x);
+            if (current && !cleared && !o.noImages) images = c.images.map((p) => loadImage(() => locate(bot, p).file)).filter((x): x is ImageInput => !!x);
             else content += `\n[image${c.images.length > 1 ? 's' : ''} not shown: ${c.images.join(', ')} — open with ${usesCopilotTools(bot) ? 'view' : 'read_file'} to look again]`;
           }
           out.push({ role: 'tool', toolCallId: c.id, content, ...(images?.length ? { images } : {}) });
@@ -839,7 +849,7 @@ async function review(part: ToolPart, tool: Tool, args: object, msg: Message, { 
       user: chain.flatMap((t) => wordsIn(t).map((m) => textOf(m) || '(files, without words)')),
       requests: chain.flatMap((t) => requestsIn(t, bot).map(textOf)),
       teammate: bot,
-      runsIn: { container: bot.isolation === 'container', network: db.config.sandbox.network, os: os.platform(), workspace: ws, crewData: HOME },
+      runsIn: { container: bot.isolation === 'container', network: db.config.sandbox.network, os: os.platform(), workspace: ws, folders: foldersOf(bot).map((f) => f.as), crewData: HOME },
       outside: outsideIn(thread),
       earlier: msg.parts.slice(0, msg.parts.indexOf(part)).filter((p): p is ToolPart => p.type === 'tool'),
       action: { def: tool.def, mcp: tool.mcp, args },

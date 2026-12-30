@@ -7,7 +7,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { version } from '../../package.json';
 import type { Bot, Provider, Routine, RuntimeInfo, SearchCfg, Thread } from './types';
-import { HOME, db, emit, flush, messages, newId, newToken, publicSource, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
+import { HOME, db, emit, flush, messages, newId, newToken, publicSource, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
+import { locate, within } from './folders';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
 import { isEnvRef } from './secrets';
@@ -77,6 +78,28 @@ function searchFrom(s: any): SearchCfg | undefined {
   return { service: s.service, url };
 }
 
+/** The folders the user chose for a teammate. foldersOf trusts them, apart from whether they are still there. */
+function foldersFrom(entered: unknown): string[] | undefined {
+  if (!Array.isArray(entered) || entered.some((p) => typeof p !== 'string')) throw new HttpError(400, 'Folders must be a list of paths.');
+  const home = fs.realpathSync.native(HOME);
+  const dirs = entered.map((p: string) => p.trim()).filter(Boolean).map((p) => {
+    if (!path.isAbsolute(p)) throw new HttpError(400, `"${p}" is not a full path. Enter all of it, e.g. ${process.platform === 'win32' ? 'C:\\code\\my-app' : '/home/me/my-app'}.`);
+    let dir = '';
+    try {
+      dir = fs.realpathSync(p);
+    } catch {
+      /* not there */
+    }
+    if (!dir) throw new HttpError(400, `"${p}" was not found on ${db.config.name}, or Crew may not open it.`);
+    if (!fs.statSync(dir).isDirectory()) throw new HttpError(400, `"${p}" is a file, not a folder.`);
+    const real = fs.realpathSync.native(dir);
+    if (within(home, real) || within(real, home))
+      throw new HttpError(400, `"${p}" can't be used: Crew keeps its own data, with its access token and API keys, in ${HOME}. Choose a folder that is not in there and does not contain it.`);
+    return dir;
+  });
+  return dirs.length ? [...new Set(dirs)] : undefined;
+}
+
 function botFrom(body: any, old?: Bot): Bot {
   const name = String(body.name ?? old?.name ?? '').trim();
   if (!name) throw new HttpError(400, 'A bot needs a name.');
@@ -97,6 +120,7 @@ function botFrom(body: any, old?: Bot): Bot {
     monthlyLimit: limitFrom(body.monthlyLimit, old?.monthlyLimit),
     guard: typeof body.guard === 'boolean' ? body.guard : old?.guard ?? true,
     isolation: ['host', 'container'].includes(body.isolation) ? body.isolation : old?.isolation || (sandboxInfo().available ? 'container' : 'host'),
+    folders: body.folders === undefined ? old?.folders : foldersFrom(body.folders),
     tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false, ...(old?.tools || {}), ...(body.tools || {}) },
     toolset: (body.toolset ?? old?.toolset) === 'copilot' ? 'copilot' : undefined,
     // A plugin removed while the profile was open is dropped; the rest of the choice stands.
@@ -268,9 +292,9 @@ on('DELETE', '/api/bots/:id', async ({ params }) => {
 });
 
 function wsPath(botId: string, rel: string) {
-  need(db.bots.find((b) => b.id === botId), 'Bot');
+  const bot = need(db.bots.find((b) => b.id === botId), 'Bot');
   try {
-    return safePath(wsDir(botId), rel);
+    return locate(bot, rel).file;
   } catch {
     throw new HttpError(400, 'Path outside workspace');
   }

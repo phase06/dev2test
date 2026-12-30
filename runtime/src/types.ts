@@ -127,6 +127,8 @@ export interface Bot {
   guard?: boolean;
   /** Where shell commands run: on the runtime host, or in this bot's own container. */
   isolation: 'host' | 'container';
+  /** Folders of the runtime's computer it works in besides its workspace: full paths without links. See folders.ts. */
+  folders?: string[];
   tools: BotTools;
   /** Whose tools for the terminal and files. 'copilot' needs a Copilot provider and no container; unset: Crew's. */
   toolset?: 'crew' | 'copilot';

@@ -385,6 +385,30 @@ test('its file tools stay in the workspace, and a project there can\'t bring hoo
   assert.ok(!fs.existsSync(path.join(home, 'out.txt')) && !fs.existsSync(path.join(home, 'moved.txt')) && fs.existsSync(path.join(ws, 'in.txt')) && !fs.existsSync(mark));
 });
 
+test('its file tools work in the teammate\'s folders too, and nowhere else', async () => {
+  const app = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-copilot-app-')));
+  try {
+    fs.writeFileSync(path.join(app, 'AGENTS.md'), 'Tabs, not spaces.');
+    fs.writeFileSync(path.join(app, 'chart.png'), Buffer.from(PNG, 'base64'));
+    const { thread } = await own({ folders: [app], guard: false });
+    const { m, requests } = await play(thread, 'Go.',
+      [patch(path.join(app, 'made.txt'), 'MADE')],
+      [['rg', { pattern: 'MADE', paths: [app] }]],
+      [['view', { path: path.join(app, 'chart.png') }]],
+      [patch(`${app}/../out.txt`, 'x')],
+      'ok');
+    assert.equal(m.status, 'done', m.error);
+    assert.deepEqual(toolParts(m).map((p) => p.status), ['done', 'done', 'done', 'error'], JSON.stringify(toolParts(m)));
+    assert.equal(fs.readFileSync(path.join(app, 'made.txt'), 'utf8'), 'MADE\n');
+    const [made, found] = results(requests.at(-1));
+    assert.ok(made.includes(`[Project instructions: ${app}/AGENTS.md]\nTabs, not spaces.`));
+    assert.match(found, /made\.txt/);
+    assert.deepEqual(toolParts(m)[2].images, [`${app}/chart.png`]);
+  } finally {
+    fs.rmSync(app, { recursive: true, force: true });
+  }
+});
+
 test('the teammate\'s switches, Read-only and a container apply to them', async () => {
   const seen = async (more) => names((await play((await own(more)).thread, 'Hi.', 'ok')).requests[0]);
   assert.ok(!(await seen({})).includes('crew-todo') && (await seen({ toolset: 'crew' })).includes('crew-todo'), 'one to-do list, not two');

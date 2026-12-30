@@ -1133,6 +1133,20 @@ test('Cursor and Claude Code hooks each get their own names, and paths and secre
   }
 });
 
+test("hooks get a teammate's folders as roots, and the text of files there", async () => {
+  const app = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'crew-app-'));
+  try {
+    write(app, { 'a.txt': 'in the project' });
+    const p = await hooked({ beforeReadFile: [['']] });
+    const bot = await newBot({ plugins: [p.name], folders: [app] });
+    await settle(await dm(bot), play(one('read_file', { path: path.join(app, 'a.txt') }), 'ok'));
+    const [{ i }] = p.ran();
+    assert.deepEqual([i.workspace_roots, i.file_path, i.content], [[slashed(wsOf(bot)), slashed(app)], `${slashed(app)}/a.txt`, 'in the project']);
+  } finally {
+    fs.rmSync(app, { recursive: true, force: true });
+  }
+});
+
 test('a hook can deny a call or ask about it, and the strictest of several wins', async () => {
   const p = await hooked({
     preToolUse: [
