@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { version } from '../../package.json';
-import type { Bot, Provider, Routine, RuntimeInfo, SearchCfg, Thread } from './types';
+import type { Bot, Project, ProjectList, Provider, Routine, RuntimeInfo, SearchCfg, Thread } from './types';
 import { HOME, db, emit, flush, messages, newId, newToken, publicSource, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
 import { locate, within } from './folders';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
@@ -78,26 +78,37 @@ function searchFrom(s: any): SearchCfg | undefined {
   return { service: s.service, url };
 }
 
-/** The folders the user chose for a teammate. foldersOf trusts them, apart from whether they are still there. */
-function foldersFrom(entered: unknown): string[] | undefined {
-  if (!Array.isArray(entered) || entered.some((p) => typeof p !== 'string')) throw new HttpError(400, 'Folders must be a list of paths.');
+/** The folder the user chose for a project. Later nothing is asked of it but that it is still there. */
+function folderFrom(entered: unknown): string {
+  const p = String(entered ?? '').trim();
+  if (!path.isAbsolute(p)) throw new HttpError(400, `"${p}" is not a full path. Enter all of it, e.g. ${process.platform === 'win32' ? 'C:\\code\\my-app' : '/home/me/my-app'}.`);
+  let dir = '';
+  try {
+    dir = fs.realpathSync(p);
+  } catch {
+    /* not there */
+  }
+  if (!dir) throw new HttpError(400, `"${p}" was not found on ${db.config.name}, or Crew may not open it.`);
+  if (!fs.statSync(dir).isDirectory()) throw new HttpError(400, `"${p}" is a file, not a folder.`);
   const home = fs.realpathSync.native(HOME);
-  const dirs = entered.map((p: string) => p.trim()).filter(Boolean).map((p) => {
-    if (!path.isAbsolute(p)) throw new HttpError(400, `"${p}" is not a full path. Enter all of it, e.g. ${process.platform === 'win32' ? 'C:\\code\\my-app' : '/home/me/my-app'}.`);
-    let dir = '';
-    try {
-      dir = fs.realpathSync(p);
-    } catch {
-      /* not there */
-    }
-    if (!dir) throw new HttpError(400, `"${p}" was not found on ${db.config.name}, or Crew may not open it.`);
-    if (!fs.statSync(dir).isDirectory()) throw new HttpError(400, `"${p}" is a file, not a folder.`);
-    const real = fs.realpathSync.native(dir);
-    if (within(home, real) || within(real, home))
-      throw new HttpError(400, `"${p}" can't be used: Crew keeps its own data, with its access token and API keys, in ${HOME}. Choose a folder that is not in there and does not contain it.`);
-    return dir;
-  });
-  return dirs.length ? [...new Set(dirs)] : undefined;
+  const real = fs.realpathSync.native(dir);
+  if (within(home, real) || within(real, home))
+    throw new HttpError(400, `"${p}" can't be used: Crew keeps its own data, with its access token and API keys, in ${HOME}. Choose a folder that is not in there and does not contain it.`);
+  return dir;
+}
+
+/** A project from the UI. A folder that has not changed is not checked, so that the rest can be changed while its drive is away. */
+function projectFrom(body: any, old?: Project): Project {
+  const dir = old && (body.dir === undefined || body.dir === old.dir) ? old.dir : folderFrom(body.dir);
+  const twin = db.projects.find((p) => p.id !== old?.id && p.dir === dir);
+  if (twin) throw new HttpError(400, `${twin.name} is already the project for ${dir}.`);
+  return {
+    id: old?.id ?? newId('proj'),
+    name: String(body.name ?? old?.name ?? '').trim() || path.basename(dir) || dir,
+    dir,
+    everyone: (typeof body.everyone === 'boolean' ? body.everyone : old?.everyone) || undefined,
+    createdAt: old?.createdAt ?? Date.now(),
+  };
 }
 
 function botFrom(body: any, old?: Bot): Bot {
@@ -120,16 +131,16 @@ function botFrom(body: any, old?: Bot): Bot {
     monthlyLimit: limitFrom(body.monthlyLimit, old?.monthlyLimit),
     guard: typeof body.guard === 'boolean' ? body.guard : old?.guard ?? true,
     isolation: ['host', 'container'].includes(body.isolation) ? body.isolation : old?.isolation || (sandboxInfo().available ? 'container' : 'host'),
-    folders: body.folders === undefined ? old?.folders : foldersFrom(body.folders),
     tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false, ...(old?.tools || {}), ...(body.tools || {}) },
     toolset: (body.toolset ?? old?.toolset) === 'copilot' ? 'copilot' : undefined,
-    // A plugin removed while the profile was open is dropped; the rest of the choice stands.
+    // A project or plugin removed while the profile was open is dropped; the rest of the choice stands.
+    projects: Array.isArray(body.projects) ? db.projects.filter((p) => body.projects.includes(p.id)).map((p) => p.id) : old?.projects,
     plugins: Array.isArray(body.plugins) ? [...new Set<string>(body.plugins)].filter((n) => db.plugins.some((p) => p.name === n)) : old?.plugins,
     createdAt: old?.createdAt || Date.now(),
   };
 }
 
-const changed = (what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins') => emit({ type: 'changed', what });
+const changed = (what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins' | 'projects') => emit({ type: 'changed', what });
 
 // ---- Runtime ----
 // Short-lived, read-only tickets for the two URLs a browser can't attach a header to: the event
@@ -324,6 +335,49 @@ on('GET', '/api/bots/:id/file', ({ params, url, res }) => {
 });
 on('PUT', '/api/bots/:id/memory', ({ params, body }) => {
   fs.writeFileSync(wsPath(params[0], 'MEMORY.md'), String(body.text ?? ''));
+  return { ok: true };
+});
+
+// ---- Projects ----
+on('GET', '/api/projects', (): ProjectList => ({ projects: db.projects }));
+/** Store who works on a project, besides everyone. */
+function setMembers(project: Project, ids: unknown) {
+  if (!Array.isArray(ids)) return;
+  for (const [i, b] of db.bots.entries()) {
+    const has = !!b.projects?.includes(project.id);
+    if (has === ids.includes(b.id)) continue;
+    const projects = db.projects.filter((p) => (p === project ? !has : b.projects?.includes(p.id))).map((p) => p.id);
+    db.bots[i] = { ...b, projects };
+    logChange('bot.update', b.name, botFields(b, db.bots[i]));
+  }
+  save('bots'), changed('bots');
+}
+const projectFields = (before: Project | undefined, after: Project) => diff(before, after, ['name', 'dir', 'everyone']);
+on('POST', '/api/projects', ({ body }) => {
+  const project = projectFrom(body);
+  db.projects.push(project);
+  logChange('project.create', project.name, projectFields(undefined, project));
+  setMembers(project, body.bots);
+  save('projects'), changed('projects');
+  return project;
+});
+on('PUT', '/api/projects/:id', ({ params, body }) => {
+  const project = need(db.projects.find((p) => p.id === params[0]), 'Project');
+  const now = projectFrom(body, project);
+  const was = { ...project };
+  Object.assign(project, now);
+  logChange('project.update', project.name, projectFields(was, project));
+  setMembers(project, body.bots);
+  save('projects'), changed('projects');
+  return project;
+});
+on('DELETE', '/api/projects/:id', ({ params }) => {
+  const project = need(db.projects.find((p) => p.id === params[0]), 'Project');
+  db.projects = db.projects.filter((p) => p !== project);
+  for (const b of db.bots) if (b.projects?.includes(project.id)) b.projects = b.projects.filter((id) => id !== project.id);
+  logChange('project.remove', project.name, { dir: project.dir });
+  save('projects'), save('bots');
+  changed('projects'), changed('bots');
   return { ok: true };
 });
 

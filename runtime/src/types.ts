@@ -127,14 +127,30 @@ export interface Bot {
   guard?: boolean;
   /** Where shell commands run: on the runtime host, or in this bot's own container. */
   isolation: 'host' | 'container';
-  /** Folders of the runtime's computer it works in besides its workspace: full paths without links. See folders.ts. */
-  folders?: string[];
+  /** Ids of the projects it works on, besides those of every teammate. */
+  projects?: string[];
   tools: BotTools;
   /** Whose tools for the terminal and files. 'copilot' needs a Copilot provider and no container; unset: Crew's. */
   toolset?: 'crew' | 'copilot';
   /** Names of installed plugins whose skills, rules and subagents this teammate can use. */
   plugins?: string[];
   createdAt: number;
+}
+
+/** A folder of the runtime's computer that teammates work in, besides their own workspaces. */
+export interface Project {
+  id: string;
+  name: string;
+  /** Its full path, without links. */
+  dir: string;
+  /** Every teammate works on it, also one that is added later. */
+  everyone?: true;
+  createdAt: number;
+}
+
+/** Reply to GET /api/projects. */
+export interface ProjectList {
+  projects: Project[];
 }
 
 export interface Thread {
@@ -344,7 +360,7 @@ export type ServerEvent =
   | { type: 'delta'; threadId: string; messageId: string; text: string }
   /** As `delta`, for thinking. With `started` it begins a new note. */
   | { type: 'thinking'; threadId: string; messageId: string; text: string; started?: number }
-  | { type: 'changed'; what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins' }
+  | { type: 'changed'; what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins' | 'projects' }
   | { type: 'status'; status: StatusSnapshot };
 
 /** Spending this calendar month, USD (runtime/src/pricing.ts). */

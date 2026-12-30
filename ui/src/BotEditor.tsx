@@ -6,7 +6,7 @@ import { ask, Avatar, Field, Icon } from './ui';
 const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6'];
 const TOOL_INFO: [keyof Bot['tools'], string, string][] = [
   ['shell', 'Terminal', 'Run shell commands on its computer'],
-  ['files', 'Files', 'Read and write files in its workspace and folders'],
+  ['files', 'Files', 'Read and write files in its workspace and projects'],
   ['web', 'Web', 'Read web pages, and search once a service is set up in Settings'],
   ['browser', 'Browser', 'Drive a headless browser (needs Playwright on the host)'],
   ['mcp', 'Connectors', 'Use the MCP servers in Settings and those of its plugins'],
@@ -27,11 +27,12 @@ const blank = (rt: Runtime): Draft => ({
   policy: 'ask', isolation: rt.info?.sandbox.available ? 'container' : 'host',
   tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false },
   plugins: [],
+  projects: [],
 });
 
 export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; botId: string | null; others: Conn[]; onDone: () => void; onChat: (bot: Bot) => void }) {
   const existing = rt.bots.find((b) => b.id === botId);
-  const withDefaults = (b: Bot): Draft => ({ ...b, isolation: b.isolation ?? 'host', tools: { ...blank(rt).tools, ...b.tools }, plugins: b.plugins ?? [] });
+  const withDefaults = (b: Bot): Draft => ({ ...b, isolation: b.isolation ?? 'host', tools: { ...blank(rt).tools, ...b.tools }, plugins: b.plugins ?? [], projects: b.projects ?? [] });
   const [d, setD] = useState<Draft>(existing ? withDefaults(existing) : blank(rt));
   const [otherModel, setOtherModel] = useState(false);
   const [err, setErr] = useState('');
@@ -52,23 +53,16 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
   const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }));
   const provider = rt.config?.providers.find((p) => p.id === d.providerId);
   const models = provider?.models ?? [];
-  const folders = d.folders ?? [];
   const typeModel = otherModel || !models.includes(d.model);
 
   const saveBot = async () => {
     setErr('');
     setNote('');
     try {
-      const sameFolders = existing && JSON.stringify(existing.folders ?? []) === JSON.stringify(folders);
-      const body = {
-        ...d,
-        effort: d.effort ?? '', monthlyLimit: d.monthlyLimit ?? '', // '' tells the server to clear it
-        folders: sameFolders ? undefined : folders, // left out, they stay, also one on a drive that is not connected now
-      };
+      const body = { ...d, effort: d.effort ?? '', monthlyLimit: d.monthlyLimit ?? '' }; // '' tells the server to clear it
       const saved = existing ? await rt.client.put<Bot>(`/api/bots/${existing.id}`, body) : await rt.client.post<Bot>('/api/bots', body);
       if (existing && memory !== null) await rt.client.put(`/api/bots/${existing.id}/memory`, { text: memory });
       await rt.reload();
-      setD((x) => (x.folders === d.folders ? { ...x, folders: saved.folders } : x)); // unless they were edited meanwhile
       if (existing) setNote('Saved.');
       else onChat(saved);
     } catch (e: any) {
@@ -90,8 +84,8 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
       const there = await target.get<PluginInfo[]>('/api/plugins').catch(() => []);
       const plugins = (d.plugins ?? []).filter((n) => there.some((p) => p.name === n));
       const missing = (d.plugins ?? []).filter((n) => !plugins.includes(n));
-      await target.post('/api/bots', { ...d, folders: undefined, plugins, avatar: d.avatar || existing?.id, providerId: match?.id ?? cfg.providers[0]?.id ?? '', policy: 'auto' });
-      setNote(`Copied to ${conn.name}${match ? '' : ' — pick a model provider for it there'}. It starts with a fresh workspace and memory${folders.length ? ', and without the folders, which are on this runtime' : ''}.${missing.length ? ` Not installed there: ${missing.join(', ')}. Add them in Settings there, then turn them on in its profile.` : ''}`);
+      await target.post('/api/bots', { ...d, projects: undefined, plugins, avatar: d.avatar || existing?.id, providerId: match?.id ?? cfg.providers[0]?.id ?? '', policy: 'auto' });
+      setNote(`Copied to ${conn.name}${match ? '' : ' — pick a model provider for it there'}. It starts with a fresh workspace and memory${d.projects?.length ? ', and without its projects, which are on this runtime' : ''}.${missing.length ? ` Not installed there: ${missing.join(', ')}. Add them in Settings there, then turn them on in its profile.` : ''}`);
     } catch (e: any) {
       setErr(`Copy failed: ${e.message}`);
     }
@@ -210,7 +204,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
           <label className={d.isolation === 'container' ? 'on' : ''}>
             <input type="radio" name="isolation" checked={d.isolation === 'container'} onChange={() => set({ isolation: 'container' })} />
             <strong>Own container</strong>
-            <span>Commands run in a private container that sees only this teammate's workspace and the folders you add below, not your other files or other teammates.</span>
+            <span>Commands run in a private container that sees only this teammate's workspace and its projects below, not your other files or other teammates.</span>
           </label>
           <label className={d.isolation === 'host' ? 'on' : ''}>
             <input type="radio" name="isolation" checked={d.isolation === 'host'} onChange={() => set({ isolation: 'host' })} />
@@ -220,20 +214,6 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
         </div>
         {d.isolation === 'container' && !rt.info?.sandbox.available && <div className="note error">No container engine is running on {rt.info?.name}. Until Docker or Podman is started there, this teammate's commands will fail rather than run on the host.</div>}
         {d.isolation === 'host' && d.policy === 'auto' && <div className="note">Autonomous on the host: this teammate can run any command as your user without asking. Prefer a container, or a dedicated VM.</div>}
-      </section>
-
-      <section>
-        <div className="row-head"><h3>Folders</h3><button className="btn sm" onClick={() => set({ folders: [...folders, ''] })}><Icon name="plus" size={12} /> Add folder</button></div>
-        <p className="lede">
-          Your projects on {rt.info?.name ?? rt.conn.name}, as full paths. This teammate reads and changes the files there directly. Without any, it works in its own private workspace.
-          {d.isolation === 'container' && ' The folders become visible in its container. When you change this list, the container is rebuilt: what it holds outside /workspace and the folders is reset, such as programs installed there.'}
-        </p>
-        {folders.map((f, i) => (
-          <div className="folder-row" key={i}>
-            <input value={f} onChange={(e) => set({ folders: folders.map((x, j) => (j === i ? e.target.value : x)) })} placeholder={/^win/.test(rt.info?.platform ?? '') ? 'C:\\code\\my-app' : '/home/me/my-app'} aria-label={`Folder ${i + 1}`} spellCheck={false} />
-            <button className="icon-btn" onClick={() => set({ folders: folders.filter((_, j) => j !== i) })} aria-label={`Remove folder ${i + 1}`}><Icon name="x" size={14} /></button>
-          </div>
-        ))}
       </section>
 
       <section>

@@ -1218,7 +1218,8 @@ test("hooks get a teammate's folders as roots, and the text of files there", asy
   try {
     write(app, { 'a.txt': 'in the project' });
     const p = await hooked({ beforeReadFile: [['']] });
-    const bot = await newBot({ plugins: [p.name], folders: [app] });
+    const project = await api('POST', '/api/projects', { dir: app });
+    const bot = await newBot({ plugins: [p.name], projects: [project.id] });
     await settle(await dm(bot), play(one('read_file', { path: path.join(app, 'a.txt') }), 'ok'));
     const [{ i }] = p.ran();
     assert.deepEqual([i.workspace_roots, i.file_path, i.content], [[slashed(wsOf(bot)), slashed(app)], `${slashed(app)}/a.txt`, 'in the project']);

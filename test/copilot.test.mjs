@@ -409,7 +409,8 @@ test('its file tools work in the teammate\'s folders too, and nowhere else', asy
   try {
     fs.writeFileSync(path.join(app, 'AGENTS.md'), 'Tabs, not spaces.');
     fs.writeFileSync(path.join(app, 'chart.png'), Buffer.from(PNG, 'base64'));
-    const { thread } = await own({ folders: [app], guard: false });
+    const project = await api('POST', '/api/projects', { dir: app });
+    const { thread } = await own({ projects: [project.id], guard: false });
     const { m, requests } = await play(thread, 'Go.',
       [patch(path.join(app, 'made.txt'), 'MADE')],
       [['rg', { pattern: 'MADE', paths: [app] }]],

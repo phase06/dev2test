@@ -1,11 +1,12 @@
 // The folders of the user's computer that a teammate works in, besides its own workspace: which there are, and the paths it knows them by.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Bot } from './types';
-import { current, safePath, wsDir } from './store';
+import type { Bot, Project } from './types';
+import { current, db, safePath, wsDir } from './store';
 
 export interface Folder {
-  /** On the runtime's computer, without links. */
+  project: Project;
+  /** On the runtime's computer, without links: the project's folder. */
   dir: string;
   /** As the teammate's shell and tools see it. */
   as: string;
@@ -25,7 +26,7 @@ export const within = (dir: string, p: string, lib: path.PlatformPath = path) =>
 };
 
 /** A link put in a folder's place later would lead a teammate somewhere the user did not choose. */
-const isThere = (dir: string) => {
+export const isThere = (dir: string) => {
   try {
     return fs.realpathSync(dir) === dir && fs.statSync(dir).isDirectory();
   } catch {
@@ -33,22 +34,25 @@ const isThere = (dir: string) => {
   }
 };
 
-const all = (bot: Bot): Folder[] => {
-  const dirs = current(bot).folders ?? [];
-  if (bot.isolation !== 'container') return dirs.map((dir) => ({ dir, as: dir }));
+/** The projects a teammate works on, as the user has them now. */
+export const projectsOf = (bot: Bot) => db.projects.filter((p) => p.everyone || current(bot).projects?.includes(p.id));
+
+const all = (bot: Bot) => {
   const taken = new Set<string>();
-  return dirs.map((dir) => {
-    const name = path.basename(dir).replace(/[^\w.-]/g, '-') || 'folder';
-    let as = `/folders/${name}`;
+  return projectsOf(bot).map((project) => {
+    const { dir } = project;
+    const name = path.basename(project.dir).replace(/[^\w.-]/g, '-') || 'folder';
+    let as = bot.isolation === 'container' ? `/folders/${name}` : dir;
     for (let n = 2; taken.has(as); n++) as = `/folders/${name}-${n}`;
     taken.add(as);
-    return { dir, as };
+    return { project, dir, as, why: isThere(dir) ? undefined : 'The folder is not there now.' };
   });
 };
 
-/** A teammate's folders as the user has them now, without those that are gone. */
-export const foldersOf = (bot: Bot) => all(bot).filter((f) => isThere(f.dir));
-export const missingFolders = (bot: Bot) => all(bot).filter((f) => !isThere(f.dir)).map((f) => f.dir);
+/** The folders of a teammate's projects, without those it cannot use now. */
+export const foldersOf = (bot: Bot) => all(bot).filter((f) => !f.why);
+/** The projects it cannot use now, and why. */
+export const missingProjects = (bot: Bot) => all(bot).filter((f) => f.why);
 
 /** Find the file that a teammate means by a path. Throws when it is in neither its workspace nor its folders, also when a link leads there. */
 export function locate(bot: Bot, p: unknown): Located {

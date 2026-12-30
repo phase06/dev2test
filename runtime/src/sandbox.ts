@@ -1,5 +1,5 @@
 // Per-bot container isolation. Each isolated bot gets one long-lived container (Docker or Podman)
-// with only its own workspace, the folders the user gave it and (read-only) the installed plugins mounted, and its shell commands run there via `exec`.
+// with only its own workspace, the folders of its projects and (read-only) the installed plugins mounted, and its shell commands run there via `exec`.
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import type { Bot } from './types';

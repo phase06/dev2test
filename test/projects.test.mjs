@@ -1,4 +1,4 @@
-// The folders of the user's computer that a teammate works in, end to end against a scripted provider. Run `npm run build:runtime` first.
+// Projects: folders of the user's computer that teammates work in. End to end against a scripted provider. Run `npm run build:runtime` first.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -7,8 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { isReview, startMock } from './mock-provider.mjs';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-folders-'));
-const code = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-code-')));
+const temp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name)));
+const home = temp('crew-projects-');
+const code = temp('crew-code-');
 const WIN = process.platform === 'win32';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 let mock, child, base, token;
@@ -38,6 +39,12 @@ function folder(files = {}, name = `project${++n}`) {
   }
   return dir;
 }
+/** Make projects of folders, and give their ids. */
+async function inPlace(...dirs) {
+  const ids = [];
+  for (const dir of dirs) ids.push((await api('POST', '/api/projects', { dir })).id);
+  return ids;
+}
 async function teammate(more = {}) {
   const bot = await api('POST', '/api/bots', { name: `T${Math.random().toString(36).slice(2, 8)}`, providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host', ...more });
   const thread = await api('POST', '/api/threads', { members: [bot.id] });
@@ -56,6 +63,7 @@ async function calls(t, ...list) {
   return toolParts(await finished(t, 120000));
 }
 const prompt = () => mock.requests.at(-1).messages[0].content;
+const projects = async () => (await api('GET', '/api/projects')).projects;
 
 before(async () => {
   mock = await startMock();
@@ -76,8 +84,7 @@ after(async () => {
 
 test('the file tools work in several folders by full path, and in the private workspace by relative path', async () => {
   const [app, lib] = [folder({ 'src/a.js': 'let total = 1;\n', 'attachments/plan.txt': 'total plan' }), folder({ 'b.js': 'total(2);\n' })];
-  const { bot, thread, ws } = await teammate({ folders: [app, lib] });
-  assert.deepEqual(bot.folders, [app, lib]);
+  const { thread, ws } = await teammate({ projects: await inPlace(app, lib) });
   const [read, list, found, one, edited, wrote, own, shell] = await calls(
     thread,
     ['read_file', { path: path.join(app, 'src', 'a.js') }],
@@ -108,7 +115,7 @@ test('paths outside the workspace and the folders are refused, also through a li
   const app = folder({ 'a.txt': 'a' }, 'app');
   const beside = folder({ 'secret.txt': 'SECRET' }, 'app-2');
   if (!WIN) fs.symlinkSync(beside, path.join(app, 'link'));
-  const { bot, thread } = await teammate({ folders: [app] });
+  const { bot, thread } = await teammate({ projects: await inPlace(app) });
   const parts = await calls(
     thread,
     ['read_file', { path: path.join(beside, 'secret.txt') }],
@@ -127,7 +134,7 @@ test('paths outside the workspace and the folders are refused, also through a li
 test("a folder's AGENTS.md comes with its first file, from the top of that folder, under a path that can be read", async () => {
   folder({ 'AGENTS.md': 'Not for you.' }, '.');
   const [app, lib] = [folder({ 'AGENTS.md': 'Use tabs.', 'src/a.c': 'int a;', 'src/AGENTS.md': 'No globals.' }), folder({ 'AGENTS.md': 'Use spaces.', 'b.c': 'int b;' })];
-  const { thread, ws } = await teammate({ folders: [app, lib] });
+  const { thread, ws } = await teammate({ projects: await inPlace(app, lib) });
   fs.writeFileSync(path.join(ws, 'AGENTS.md'), 'My own.');
   const [own, a, b, again] = await calls(thread, ['list_dir', {}], ['read_file', { path: path.join(app, 'src', 'a.c') }], ['read_file', { path: path.join(lib, 'b.c') }], ['read_file', { path: path.join(app, 'src', 'a.c') }]);
   assert.equal(own.result, 'AGENTS.md\n\n[Project instructions: AGENTS.md]\nMy own.');
@@ -141,7 +148,7 @@ test("a folder's AGENTS.md comes with its first file, from the top of that folde
 test('an image in a folder reaches the model and the chat', async () => {
   const app = folder();
   fs.writeFileSync(path.join(app, 'chart.png'), Buffer.from(PNG, 'base64'));
-  const { bot, thread } = await teammate({ folders: [app] });
+  const { bot, thread } = await teammate({ projects: await inPlace(app) });
   const [part] = await calls(thread, ['read_file', { path: path.join(app, 'chart.png') }]);
   assert.deepEqual(part.images, [path.join(app, 'chart.png')]);
   assert.ok(JSON.stringify(mock.requests.at(-1).messages).includes(PNG));
@@ -151,46 +158,49 @@ test('an image in a folder reaches the model and the chat', async () => {
   assert.deepEqual((await api('GET', `/api/bots/${bot.id}/files?${new URLSearchParams({ path: app })}`)).map((f) => f.name), ['chart.png']);
 });
 
-test('a folder that is removed during a run is refused from the next call on', async () => {
+test('a project that is taken from a teammate during a run is refused from the next call on', async () => {
   const [app, lib] = [folder({ 'a.txt': 'a' }), folder({ 'b.txt': 'b' })];
-  const { bot, thread } = await teammate({ folders: [app, lib] });
+  const [first, second] = await inPlace(app, lib);
+  const { bot, thread } = await teammate({ projects: [first, second] });
   const read = ['read_file', { path: path.join(app, 'a.txt') }];
   await send(thread, [read], { gate: 'removed', tools: [read, ['read_file', { path: path.join(lib, 'b.txt') }]] });
   await until(async () => toolParts(await last(thread))[0]?.status === 'done', 'the first call');
-  await api('PUT', `/api/bots/${bot.id}`, { folders: [lib] });
+  await api('PUT', `/api/bots/${bot.id}`, { projects: [second] });
   mock.gates.add('removed');
   assert.deepEqual(toolParts(await finished(thread)).map((p) => p.result), ['a', 'Error: Path is outside the workspace.', 'b']);
 });
 
 test('a folder that is gone, or replaced by a link, is not used, and the prompt says so', { skip: WIN && 'needs links' }, async () => {
   const [app, other] = [folder({ 'a.txt': 'a' }), folder({ 'a.txt': 'OTHER' })];
-  const { bot, thread } = await teammate({ folders: [app] });
+  const { bot, thread } = await teammate({ projects: await inPlace(app) });
   fs.rmSync(app, { recursive: true });
   fs.symlinkSync(other, app);
   const [part] = await calls(thread, ['read_file', { path: path.join(app, 'a.txt') }]);
   assert.equal(part.result, 'Error: Path is outside the workspace.');
-  assert.ok(prompt().includes(`not there now, so you cannot use them: ${app}.`));
-  assert.deepEqual((await api('PUT', `/api/bots/${bot.id}`, { role: 'Coder' })).folders, [app], 'other settings can still be saved');
+  assert.ok(prompt().includes(`(${app}): The folder is not there now.`), prompt());
+  const [id] = bot.projects;
+  assert.equal((await api('PUT', `/api/projects/${id}`, { dir: app, name: 'Away' })).name, 'Away', 'other settings can still be saved');
 });
 
 test('the prompt and the AI check know the folders, and nothing changes for a teammate without', async () => {
   const [app, lib] = [folder(), folder()];
-  const { thread } = await teammate({ folders: [app, lib], policy: 'review' });
+  const { thread } = await teammate({ projects: await inPlace(app, lib), policy: 'review' });
   await calls(thread, ['write_file', { path: path.join(app, 'x.txt'), content: 'x' }]);
-  assert.ok(prompt().includes(`\n- ${app}\n- ${lib}\n`));
+  assert.ok(prompt().includes(`\n- ${path.basename(app)}: ${app}\n- ${path.basename(lib)}: ${lib}\n`));
   const check = mock.requests.findLast(isReview).messages[1].content;
   assert.ok(check.includes(`They count as part of the workspace, for file tools too: ${app}, ${lib}.`));
   await calls((await teammate({ policy: 'review' })).thread, ['write_file', { path: 'x.txt', content: 'x' }]);
   assert.match(prompt(), /; file tools are confined to it and shell commands start there\./);
-  assert.doesNotMatch(prompt() + mock.requests.findLast(isReview).messages[1].content, /these folders/);
+  assert.doesNotMatch(prompt() + mock.requests.findLast(isReview).messages[1].content, /these folders|these projects/);
 });
 
-test('a folder must be a full path to a folder that is there, away from the data of Crew', async () => {
-  const app = folder({ 'a.txt': 'a' });
-  const { bot } = await teammate({ folders: [app] });
+test('the folder of a project must be a full path to a folder that is there, away from the data of Crew', async () => {
+  const app = folder({ 'a.txt': 'a' }, 'My app');
+  const project = await api('POST', '/api/projects', { dir: ` ${app}${path.sep} ` });
+  assert.deepEqual([project.name, project.dir, project.everyone], ['My app', app, undefined]);
   const refused = async (p, why) => {
-    for (const [method, at] of [['PUT', `/api/bots/${bot.id}`], ['POST', '/api/bots']])
-      await assert.rejects(api(method, at, { name: `N${n}`, folders: [app, p] }), (e) => e.message.startsWith('400 ') && e.message.includes(`"${p}"`) && why.test(e.message), `${method} ${p}`);
+    for (const [method, at] of [['PUT', `/api/projects/${project.id}`], ['POST', '/api/projects']])
+      await assert.rejects(api(method, at, { dir: p }), (e) => e.message.startsWith('400 ') && e.message.includes(p) && why.test(e.message), `${method} ${p}`);
   };
   await refused('code/app', /not a full path/);
   await refused(path.join(code, 'nowhere'), /was not found/);
@@ -200,18 +210,11 @@ test('a folder must be a full path to a folder that is there, away from the data
     fs.symlinkSync(home, path.join(code, 'to-home'));
     await refused(path.join(code, 'to-home'), /Crew keeps its own data/);
   }
-  await assert.rejects(api('PUT', `/api/bots/${bot.id}`, { folders: app }), /^Error: 400 /);
-  const now = async () => (await api('GET', '/api/bots')).find((b) => b.id === bot.id).folders;
-  assert.deepEqual(await now(), [app], 'nothing of that was saved');
-
-  const lib = folder();
-  assert.deepEqual((await api('PUT', `/api/bots/${bot.id}`, { folders: [` ${lib} `, '', app + path.sep, lib] })).folders, [lib, app]);
-  const change = (await api('GET', '/api/history?type=change')).find((r) => r.fields.folders && r.target === bot.name);
-  assert.deepEqual(change.fields, { folders: [[app], [lib, app]] }, 'the history has the old and the new list');
-  assert.equal((await api('PUT', `/api/bots/${bot.id}`, { folders: [] })).folders, undefined);
+  await assert.rejects(api('POST', '/api/projects', { dir: app }), /^Error: 400 My app is already the project for/);
+  assert.deepEqual((await projects()).find((p) => p.id === project.id).dir, app, 'nothing of that was saved');
 });
 
-test('a container teammate gets its folders mounted, and its shell and file tools agree on the paths', async (t) => {
+test('a container teammate gets the folders of its projects mounted, and its shell and file tools agree on the paths', async (t) => {
   if (!(await api('GET', '/api/info')).sandbox.available) return t.skip('no container engine on this machine');
   await api('PUT', '/api/config', { sandbox: { image: 'debian:bookworm-slim', network: false, asRoot: true } });
   const [one, two, odd] = [folder({ 'a.txt': 'one\n', 'AGENTS.md': 'Use tabs.' }, 'one/app'), folder({ 'a.txt': 'two\n' }, 'two/app'), folder({ 'a.txt': 'odd\n' }, WIN ? 'My, app' : 'My, "app": 1')];
@@ -221,7 +224,8 @@ test('a container teammate gets its folders mounted, and its shell and file tool
     const before = await box();
     assert.match(before, /cannot access '\/folders\/\*'/);
     assert.equal(await box(), before);
-    await api('PUT', `/api/bots/${bot.id}`, { folders: [one, two, odd] });
+    const ids = await inPlace(one, two, odd);
+    await api('PUT', `/api/bots/${bot.id}`, { projects: ids });
     const [shell, first, second, wrote, edited, host] = await calls(
       thread,
       ['shell', { command: 'cat /folders/app/a.txt /folders/app-2/a.txt /folders/My*/a.txt; echo from-shell > /folders/app-2/made.txt; pwd' }],
@@ -237,9 +241,9 @@ test('a container teammate gets its folders mounted, and its shell and file tool
     assert.deepEqual([wrote.status, edited.status, host.status], ['done', 'done', 'error']);
     assert.equal(fs.readFileSync(path.join(one, 'new.txt'), 'utf8'), 'new');
     assert.equal(fs.readFileSync(path.join(two, 'a.txt'), 'utf8'), 'TWO\n');
-    assert.ok(prompt().includes(`- /folders/app (on `) && prompt().includes(`it is ${two})`));
+    assert.ok(prompt().includes(`- app: /folders/app (on `) && prompt().includes(`it is ${two})`));
 
-    await api('PUT', `/api/bots/${bot.id}`, { folders: [one] });
+    await api('PUT', `/api/bots/${bot.id}`, { projects: ids.slice(0, 1) });
     const [listed, refused] = await calls(thread, ['shell', { command: 'ls /folders; cat /folders/app/new.txt' }], ['read_file', { path: '/folders/app-2/a.txt' }]);
     assert.match(listed.result, /^app\nnew\n/);
     assert.equal(refused.status, 'error');
