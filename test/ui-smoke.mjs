@@ -816,7 +816,14 @@ try {
   const project = path.join(fs.realpathSync(tmp), 'project');
   fs.mkdirSync(project);
   const save = () => page.getByRole('button', { name: 'Save changes' }).click();
-  await page.getByRole('button', { name: 'Add folder' }).click();
+  await page.getByText('Saved.').waitFor(); // the save above
+  let finish;
+  const mayFinish = new Promise((r) => (finish = r));
+  await page.route('**/api/bots/*', async (route) => { await mayFinish; await route.continue(); }, { times: 1 });
+  await save();
+  await page.getByRole('button', { name: 'Add folder' }).click(); // while that save is under way
+  finish();
+  await page.getByText('Saved.').waitFor();
   await page.getByLabel('Folder 1', { exact: true }).fill(project);
   await save();
   await page.getByText('Saved.').waitFor();

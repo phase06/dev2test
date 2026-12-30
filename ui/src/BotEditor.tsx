@@ -68,7 +68,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
       const saved = existing ? await rt.client.put<Bot>(`/api/bots/${existing.id}`, body) : await rt.client.post<Bot>('/api/bots', body);
       if (existing && memory !== null) await rt.client.put(`/api/bots/${existing.id}/memory`, { text: memory });
       await rt.reload();
-      set({ folders: saved.folders });
+      setD((x) => (x.folders === d.folders ? { ...x, folders: saved.folders } : x)); // unless they were edited meanwhile
       if (existing) setNote('Saved.');
       else onChat(saved);
     } catch (e: any) {
