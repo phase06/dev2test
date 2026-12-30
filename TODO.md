@@ -168,6 +168,9 @@ teammate, and it was the only option that blocked every cross-teammate and host-
 - [ ] "Network off" doesn't cover web_fetch and the browser (they run on the host); public sites stay
       reachable. URL-check gaps: DNS rebinding through an env proxy, NAT64/6to4 and documentation
       ranges, WebRTC from a page; the redirect test skips on machines without a public-range address.
+- [ ] A container teammate with a worktree can alter or delete the loose objects of the user's repository, so commits that
+      git has not packed yet. Git checks their hashes only in `git fsck`. Option: give the container an object store of
+      its own, and have the host take over only objects whose hash is right.
 - [ ] Podman: the per-teammate network uses `isolate=true`, untested (no Podman here).
 
 ## Skills, plugins and subagents (branches `agent-skills`, `plugin-hooks`, `plugin-servers`, `mcp-sign-in`)
@@ -302,6 +305,7 @@ Left as they are (2026-12-25), with the reason:
       (2026-12-03), but the container tests use `debian:bookworm-slim` as root.
 - [ ] Non-root container mode: no test covers it, and the cloud session runs as root, so `--user`
       maps to root there.
+- [ ] Worktrees of projects on Windows, with Git LFS, and in containers on Docker Desktop or Podman.
 - [ ] Podman, `deploy/Dockerfile`, `deploy/crew-runtime.service`.
 - [x] The scheduler starting a routine on its own (`test/schedule.test.mjs`, branch `todo-batch`). The test found that a
       restart started a routine twice in one minute.
