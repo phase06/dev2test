@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { version } from '../../package.json';
 import type { Bot, Project, ProjectList, Provider, Routine, RuntimeInfo, SearchCfg, Thread } from './types';
 import { HOME, db, emit, flush, messages, newId, newToken, publicSource, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
-import { locate, within } from './folders';
+import { locate, projectsOf, within } from './folders';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
 import { isEnvRef } from './secrets';
@@ -21,7 +21,8 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
 import { MAX_FILE_BYTES, MAX_FILES, attachmentsDir, findAttachment, fromOutside, saveAttachment } from './attachments';
-import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, readNow, runRoutine, snapshot, stopThread } from './agent';
+import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, readNow, runRoutine, snapshot, stopThread, tidyProjects } from './agent';
+import { keptWorktrees, noWorktrees, projectInfo } from './worktrees';
 import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { isService, webSearch } from './websearch';
@@ -98,8 +99,12 @@ function folderFrom(entered: unknown): string {
 }
 
 /** A project from the UI. A folder that has not changed is not checked, so that the rest can be changed while its drive is away. */
-function projectFrom(body: any, old?: Project): Project {
+async function projectFrom(body: any, old?: Project): Promise<Project> {
   const dir = old && (body.dir === undefined || body.dir === old.dir) ? old.dir : folderFrom(body.dir);
+  const asked: boolean | undefined = typeof body.worktrees === 'boolean' ? body.worktrees : old ? !!old.worktrees : undefined;
+  const isNew = dir !== old?.dir || !old.worktrees;
+  const why = asked !== false && isNew ? await noWorktrees(dir) : undefined;
+  if (asked && why) throw new HttpError(400, `Teammates can't get their own copies of ${dir}. ${why}`);
   const twin = db.projects.find((p) => p.id !== old?.id && p.dir === dir);
   if (twin) throw new HttpError(400, `${twin.name} is already the project for ${dir}.`);
   return {
@@ -107,6 +112,7 @@ function projectFrom(body: any, old?: Project): Project {
     name: String(body.name ?? old?.name ?? '').trim() || path.basename(dir) || dir,
     dir,
     everyone: (typeof body.everyone === 'boolean' ? body.everyone : old?.everyone) || undefined,
+    worktrees: (asked ?? !why) || undefined,
     createdAt: old?.createdAt ?? Date.now(),
   };
 }
@@ -282,6 +288,7 @@ on('PUT', '/api/bots/:id', async ({ params, body }) => {
   changed('bots');
   await syncServers();
   if (bot.isolation !== 'container') void removeContainer(bot.id);
+  void tidyProjects();
   return bot;
 });
 on('DELETE', '/api/bots/:id', async ({ params }) => {
@@ -299,6 +306,7 @@ on('DELETE', '/api/bots/:id', async ({ params }) => {
   save('bots'), save('threads'), save('routines');
   changed('bots'), changed('threads'), changed('routines');
   await syncServers();
+  void tidyProjects();
   return { ok: true }; // the workspace directory is kept on disk on purpose
 });
 
@@ -339,7 +347,12 @@ on('PUT', '/api/bots/:id/memory', ({ params, body }) => {
 });
 
 // ---- Projects ----
-on('GET', '/api/projects', (): ProjectList => ({ projects: db.projects }));
+let looking: Promise<void> | undefined;
+on('GET', '/api/projects', async (): Promise<ProjectList> => {
+  // The user may have dealt with what was kept. One look at a time, or they would pile up behind a drive that hangs.
+  if (keptWorktrees().length) looking ??= tidyProjects().finally(() => (looking = undefined));
+  return { projects: await Promise.all(db.projects.map(projectInfo)), kept: keptWorktrees() };
+});
 /** Store who works on a project, besides everyone. */
 function setMembers(project: Project, ids: unknown) {
   if (!Array.isArray(ids)) return;
@@ -352,23 +365,24 @@ function setMembers(project: Project, ids: unknown) {
   }
   save('bots'), changed('bots');
 }
-const projectFields = (before: Project | undefined, after: Project) => diff(before, after, ['name', 'dir', 'everyone']);
-on('POST', '/api/projects', ({ body }) => {
-  const project = projectFrom(body);
+const projectFields = (before: Project | undefined, after: Project) => diff(before, after, ['name', 'dir', 'everyone', 'worktrees']);
+on('POST', '/api/projects', async ({ body }) => {
+  const project = await projectFrom(body);
   db.projects.push(project);
   logChange('project.create', project.name, projectFields(undefined, project));
   setMembers(project, body.bots);
   save('projects'), changed('projects');
   return project;
 });
-on('PUT', '/api/projects/:id', ({ params, body }) => {
+on('PUT', '/api/projects/:id', async ({ params, body }) => {
   const project = need(db.projects.find((p) => p.id === params[0]), 'Project');
-  const now = projectFrom(body, project);
+  const now = await projectFrom(body, project);
   const was = { ...project };
   Object.assign(project, now);
   logChange('project.update', project.name, projectFields(was, project));
   setMembers(project, body.bots);
   save('projects'), changed('projects');
+  void tidyProjects();
   return project;
 });
 on('DELETE', '/api/projects/:id', ({ params }) => {
@@ -378,6 +392,7 @@ on('DELETE', '/api/projects/:id', ({ params }) => {
   logChange('project.remove', project.name, { dir: project.dir });
   save('projects'), save('bots');
   changed('projects'), changed('bots');
+  void tidyProjects();
   return { ok: true };
 });
 

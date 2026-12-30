@@ -9,6 +9,7 @@ import { usesCopilotTools } from './copilot-tools';
 import { chat, estimateTokens, IMAGE_TOKENS, ProviderError, tooLong, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef, type Used } from './providers';
 import { HOME, closeStore, current, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
 import { foldersOf, locate, missingProjects } from './folders';
+import { readyProjects, tidyWorktrees } from './worktrees';
 import { attachmentsDir, dropAttachments, filesNote, placeAttachments } from './attachments';
 import { GUIDE_LINE, IMAGE_TYPES, MAX_IMAGE_BYTES, clip, closeTab, endJobs, resolveModel, toolsFor, turnedOff, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
@@ -54,6 +55,13 @@ interface Run {
 const running = new Map<string, Run>();
 const approvals = new Map<string, Approval>();
 const queues = new Map<string, Promise<unknown>>();
+
+/** Remove the worktrees that nobody needs, except where a teammate is at work. */
+export const tidyProjects = () =>
+  tidyWorktrees((botId) => [...running.values()].some((r) => r.bot.id === botId)).catch((e) => console.error(`Could not tidy up worktrees: ${e?.message || e}`));
+
+const untilStopped = (work: Promise<unknown>, signal: AbortSignal) =>
+  Promise.race([work, new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('Stopped by the user.')), { once: true }))]);
 
 export function snapshot(): StatusSnapshot {
   const bots: Record<string, BotStatus> = {};
@@ -128,12 +136,15 @@ const textOf = (m: Message) =>
 /** What the system prompt says of a teammate's projects, '' without any, and whether there is one it can use. */
 function projectsPrompt(bot: Bot) {
   const folders = foldersOf(bot);
+  const own = folders.filter((f) => f.project.worktrees);
   const gone = missingProjects(bot);
   const text = [
     folders.length &&
       `The user gave you these projects to work on:
-${folders.map((f) => `- ${f.project.name}: ${f.as}${f.as === f.dir ? '' : ` (on "${db.config.name}" it is ${f.dir})`}`).join('\n')}
+${folders.map((f) => `- ${f.project.name}: ${f.as}${f.project.worktrees ? `, your own git worktree of the user's checkout ${f.project.dir}, ${f.branch ? `on branch ${f.branch}` : 'on no branch'}` : f.as === f.dir ? '' : ` (on "${db.config.name}" it is ${f.dir})`}`).join('\n')}
 They are what the user means by the project, the code or the files: the first one, unless they say otherwise. Work on them in place: give file tools the full path, and \`cd\` there in the shell. Keep your own notes and drafts in your workspace.`,
+    own.length &&
+      `Teammates on a project with git worktrees each have their own, so nobody overwrites anybody. To read a teammate's work, look at its branch, which begins with crew/. The user does not see your changes until they are committed on your branch and merged: commit work that is done, and name the branch in your reply. If the user has gone on since (the first line of \`git worktree list\` has their commit), merge that commit into your branch before you begin something new. Do not change the user's checkout or branches that are not yours. Do not use git stash, whose list is shared with the user: commit unfinished work instead. Files that git ignores, such as .env and node_modules, are not in a new worktree, so install what you need.`,
     gone.length &&
       `The user also gave you projects that you cannot use now. Say so if the work needs them, and do not work in another copy instead:\n${gone.map((f) => `- ${f.project.name} (${f.project.dir}): ${f.why}`).join('\n')}`,
   ]
@@ -1131,6 +1142,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       if (why) throw new LimitReached(why);
     };
     checkLimit();
+    await untilStopped(readyProjects(bot, () => [...running.values()].every((r) => r === run || r.bot.id !== bot.id)), abort.signal);
     const projects = projectsPrompt(bot);
     if (!thread.parentId && !thread.sessions?.[bot.id] && hooksFor(bot, 'sessionStart').length) {
       const { session = [] } = await fire(ctx, 'sessionStart', {});
@@ -1382,6 +1394,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     });
     running.delete(msg.id);
     emitStatus();
+    void tidyProjects();
   }
   if (msg.status === 'done') route(thread, msg);
   if (msg.status === 'stopped') return { status: 'stopped', text: `${sub ? '[The user stopped this subagent before it finished.]\n' : ''}${textOf(msg)}`.trim() };

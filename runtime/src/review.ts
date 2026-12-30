@@ -86,7 +86,7 @@ const where = ({ container, network, os, workspace, folders, crewData }: ReviewI
   (container
     ? `Shell commands run in the teammate's own Linux container, with ${network ? '' : 'no '}network access. Its workspace is /workspace there. File tools cannot leave the workspace.`
     : `Shell commands run directly on the user's computer (${os}), as the user, with network access. The workspace is ${workspace}, and commands start there. File tools cannot leave it. Everything else in ${crewData} is Crew's own data.`) +
-  (folders.length ? ` The user also gave the teammate these folders to work in. They count as part of the workspace, for file tools too: ${folders.join(', ')}.` : '');
+  (folders.length ? ` The user also gave the teammate these folders to work in. They count as part of the workspace, for file tools too: ${folders.join(', ')}.${folders.some((f) => f.startsWith(crewData)) ? ' Those that are in there are git worktrees that Crew made for this teammate alone.' : ''}` : '');
 
 /** The request to the model. Throws when the action is too long to show it whole. */
 export function reviewRequest({ user, requests, teammate, runsIn, outside, earlier, action }: ReviewInput): ChatMsg[] {

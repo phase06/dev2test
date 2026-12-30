@@ -145,12 +145,41 @@ export interface Project {
   dir: string;
   /** Every teammate works on it, also one that is added later. */
   everyone?: true;
+  /** Each teammate works in a git worktree of its own, see worktrees.ts. Unset: all work in the folder itself. */
+  worktrees?: true;
   createdAt: number;
+}
+
+/** A teammate's git worktree of a project. */
+export interface Worktree {
+  botId: string;
+  /** Unset: it is on none. */
+  branch?: string;
+  /** Commits that are not in what the user has checked out. */
+  ahead: number;
+  /** Files with changes that are not committed. */
+  uncommitted: number;
+}
+
+/** A project with what git says about it now. */
+export interface ProjectInfo extends Project {
+  /** Why its teammates cannot have worktrees. Unset when they can. */
+  noWorktrees?: string;
+  copies: Worktree[];
+}
+
+/** A worktree that nobody needs any more, with work in it that is nowhere else. */
+export interface KeptWorktree {
+  dir: string;
+  branch?: string;
+  /** Why Crew did not remove it. */
+  why: string;
 }
 
 /** Reply to GET /api/projects. */
 export interface ProjectList {
-  projects: Project[];
+  projects: ProjectInfo[];
+  kept: KeptWorktree[];
 }
 
 export interface Thread {

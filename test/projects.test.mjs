@@ -1,7 +1,8 @@
-// Projects: folders of the user's computer that teammates work in. End to end against a scripted provider. Run `npm run build:runtime` first.
+// Projects: folders of the user's computer that teammates work in, each in a git worktree of its own or all in the
+// folder itself. End to end against a scripted provider. Run `npm run build:runtime` first.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,8 +11,18 @@ import { isReview, startMock } from './mock-provider.mjs';
 const temp = (name) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name)));
 const home = temp('crew-projects-');
 const code = temp('crew-code-');
+/** The user's home folder, with the only git config that counts here. */
+const user = temp('crew-user-');
+fs.writeFileSync(path.join(user, '.gitconfig'), '[user]\n\tname = Uma \\"U\\" User\n\temail = uma@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = input\n');
+const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), HOME: user, DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? path.join(os.homedir(), '.docker'), GIT_CONFIG_NOSYSTEM: '1' };
 const WIN = process.platform === 'win32';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+/** A git that hangs in the folder that the file `stuck` names. */
+const bin = temp('crew-bin-');
+if (!WIN) {
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\n[ -f "${bin}/stuck" ] && [ "$1 $2" = "-C $(cat "${bin}/stuck")" ] && exec sleep 30\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  env.PATH = `${bin}:${env.PATH}`;
+}
 let mock, child, base, token;
 const get = (p) => fetch(base + p, { headers: { authorization: `Bearer ${token}` } });
 const api = async (method, p, body) => {
@@ -39,10 +50,10 @@ function folder(files = {}, name = `project${++n}`) {
   }
   return dir;
 }
-/** Make projects of folders, and give their ids. */
+/** Make projects of folders that teammates work in themselves, and give their ids. */
 async function inPlace(...dirs) {
   const ids = [];
-  for (const dir of dirs) ids.push((await api('POST', '/api/projects', { dir })).id);
+  for (const dir of dirs) ids.push((await api('POST', '/api/projects', { dir, worktrees: false })).id);
   return ids;
 }
 async function teammate(more = {}) {
@@ -67,7 +78,7 @@ const projects = async () => (await api('GET', '/api/projects')).projects;
 
 before(async () => {
   mock = await startMock();
-  child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...process.env, CREW_HOME: home }, silent: true });
+  child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...env, CREW_HOME: home }, silent: true });
   const ready = await new Promise((resolve) => child.on('message', (m) => m.ready && resolve(m)));
   base = `http://127.0.0.1:${ready.port}`;
   token = ready.token;
@@ -79,7 +90,7 @@ after(async () => {
   child.kill();
   await exited;
   mock?.close();
-  for (const d of [home, code]) fs.rmSync(d, { recursive: true, force: true });
+  for (const d of [home, code, user, bin]) fs.rmSync(d, { recursive: true, force: true });
 });
 
 test('the file tools work in several folders by full path, and in the private workspace by relative path', async () => {
@@ -187,6 +198,7 @@ test('the prompt and the AI check know the folders, and nothing changes for a te
   const { thread } = await teammate({ projects: await inPlace(app, lib), policy: 'review' });
   await calls(thread, ['write_file', { path: path.join(app, 'x.txt'), content: 'x' }]);
   assert.ok(prompt().includes(`\n- ${path.basename(app)}: ${app}\n- ${path.basename(lib)}: ${lib}\n`));
+  assert.doesNotMatch(prompt(), /worktree/);
   const check = mock.requests.findLast(isReview).messages[1].content;
   assert.ok(check.includes(`They count as part of the workspace, for file tools too: ${app}, ${lib}.`));
   await calls((await teammate({ policy: 'review' })).thread, ['write_file', { path: 'x.txt', content: 'x' }]);
@@ -197,7 +209,7 @@ test('the prompt and the AI check know the folders, and nothing changes for a te
 test('the folder of a project must be a full path to a folder that is there, away from the data of Crew', async () => {
   const app = folder({ 'a.txt': 'a' }, 'My app');
   const project = await api('POST', '/api/projects', { dir: ` ${app}${path.sep} ` });
-  assert.deepEqual([project.name, project.dir, project.everyone], ['My app', app, undefined]);
+  assert.deepEqual([project.name, project.dir, project.everyone, project.worktrees], ['My app', app, undefined, undefined], 'it is no git repository');
   const refused = async (p, why) => {
     for (const [method, at] of [['PUT', `/api/projects/${project.id}`], ['POST', '/api/projects']])
       await assert.rejects(api(method, at, { dir: p }), (e) => e.message.startsWith('400 ') && e.message.includes(p) && why.test(e.message), `${method} ${p}`);
@@ -249,5 +261,372 @@ test('a container teammate gets the folders of its projects mounted, and its she
     assert.equal(refused.status, 'error');
   } finally {
     await api('DELETE', `/api/bots/${bot.id}`);
+  }
+});
+
+// ---------- a git worktree for each teammate ----------
+
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+/** A new repository with one commit, on branch main. */
+function repo(files = { 'a.txt': 'one\n' }, name) {
+  const dir = folder(files, name);
+  git(dir, 'init', '-q');
+  git(dir, 'add', '-A'), git(dir, 'commit', '-qm', 'one');
+  return dir;
+}
+const share = async (dir, more = {}) => (await api('POST', '/api/projects', { dir, ...more })).id;
+const treeOf = (id, bot) => path.join(home, 'worktrees', id, bot.id);
+/** A teammate with a name of its own on a project, and its worktree. */
+async function worker(id, name, more = {}) {
+  const t = await teammate({ name, projects: [id], ...more });
+  return { ...t, tree: treeOf(id, t.bot) };
+}
+const write = (w, file, content) => ['write_file', { path: path.join(w.tree, file), content }];
+const inShell = (w, ...commands) => ['shell', { command: commands.map((c) => `git -C "${w.tree}" ${c}`).join('; ') }];
+const commit = (w, file, text) => [write(w, file, text), inShell(w, 'add -A', `commit -qm "${file}"`)];
+const branches = (dir) => git(dir, 'branch', '--format', '%(refname:short)').split('\n').sort();
+const list = () => api('GET', '/api/projects');
+const copy = async (id, bot) => (await projects()).find((p) => p.id === id).copies.find((c) => c.botId === bot.id);
+const keptOf = async (tree) => (await list()).kept.find((k) => k.dir === tree);
+const done = (parts) => parts.forEach((p) => assert.equal(p.status, 'done', `${p.args}: ${p.result}`)) ?? parts;
+
+test('teammates that start at once on one project each get a worktree, and none sees or overwrites the work of another', async () => {
+  const app = repo({ 'src/a.txt': 'one\n' }, 'shop');
+  const id = await share(app, { everyone: true });
+  const both = [await teammate({ name: 'Ada_L' }), await teammate({ name: 'ada-L' })].map((t) => ({ ...t, tree: treeOf(id, t.bot) }));
+  for (const w of both) await send(w.thread, [write(w, 'src/a.txt', w.bot.name)], { gate: 'both-wrote', tools: [['read_file', { path: path.join(w.tree, 'src', 'a.txt') }], inShell(w, 'branch --show-current')] });
+  for (const w of both) await until(async () => toolParts(await last(w.thread))[0]?.status === 'done', 'both to write');
+  mock.gates.add('both-wrote');
+  const taken = [];
+  for (const { bot, thread, tree } of both) {
+    const [, read, on] = done(toolParts(await finished(thread)));
+    assert.equal(read.result, bot.name);
+    const branch = on.result.split(/\r?\n/)[0];
+    assert.deepEqual(await copy(id, bot), { botId: bot.id, branch, ahead: 0, uncommitted: 1 });
+    const { content } = mock.requests.findLast((r) => r.messages[0].content.startsWith(`You are ${bot.name} `)).messages[0];
+    assert.ok(content.includes(`- shop: ${tree}, your own git worktree of the user's checkout ${app}, on branch ${branch}\n`), content);
+    taken.push(branch);
+  }
+  assert.deepEqual(taken.sort(), ['crew/ada-l', 'crew/ada-l-2']);
+  assert.equal(fs.readFileSync(path.join(app, 'src/a.txt'), 'utf8'), 'one\n');
+  assert.equal(git(app, 'status', '--porcelain') + git(app, 'branch', '--show-current'), 'main');
+
+  const later = await teammate({ name: 'Later' });
+  done(await calls(later.thread, ['read_file', { path: path.join(treeOf(id, later.bot), 'src', 'a.txt') }]));
+  await api('DELETE', `/api/projects/${id}`);
+});
+
+test("a worktree follows the user's checkout after a merge, but not with work in it, nor under another run", async () => {
+  const app = repo();
+  const id = await share(app);
+  const w = await worker(id, 'Fay');
+  const other = (await api('POST', '/api/threads', { members: [w.bot.id], title: 'Other' })).id;
+  const look = ['read_file', { path: path.join(w.tree, 'a.txt') }];
+  const advance = (text) => (fs.writeFileSync(path.join(app, 'a.txt'), text), git(app, 'commit', '-qam', text));
+  done(await calls(w.thread, ...commit(w, 'b.txt', 'b')));
+  assert.equal((await copy(id, w.bot)).ahead, 1);
+
+  advance('two');
+  assert.equal((await calls(w.thread, look))[0].result, 'one\n', 'they have diverged');
+  git(app, 'merge', '-q', '--no-edit', 'crew/fay');
+  assert.deepEqual([fs.readFileSync(path.join(app, 'b.txt'), 'utf8'), (await copy(id, w.bot)).ahead], ['b', 0]);
+  assert.equal((await calls(w.thread, look))[0].result, 'two');
+  assert.equal(git(w.tree, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'HEAD'));
+
+  advance('three');
+  done(await calls(w.thread, write(w, 'c.txt', 'not committed')));
+  assert.equal(git(w.tree, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'HEAD'), 'it was clean when that run began');
+  advance('four');
+  assert.equal((await calls(w.thread, look))[0].result, 'three', 'a file is not committed');
+  assert.equal(fs.readFileSync(path.join(w.tree, 'c.txt'), 'utf8'), 'not committed');
+  fs.rmSync(path.join(w.tree, 'c.txt'));
+
+  await send(w.thread, [look], { gate: 'busy', tools: [look] });
+  await until(async () => toolParts(await last(w.thread))[0]?.status === 'done', 'the first run');
+  advance('five');
+  assert.equal((await calls(other, look))[0].result, 'four', 'another run is at work in it');
+  mock.gates.add('busy');
+  assert.equal(toolParts(await finished(w.thread))[1].result, 'four');
+
+  // What git ignores is nobody's to overwrite either.
+  fs.writeFileSync(path.join(w.tree, '.env'), 'SECRET');
+  fs.writeFileSync(path.join(app, '.git', 'info', 'exclude'), '.env\n');
+  fs.writeFileSync(path.join(app, '.env'), 'of the user'), git(app, 'add', '-f', '.env'), git(app, 'commit', '-qm', 'env');
+  assert.equal((await calls(w.thread, ['read_file', { path: path.join(w.tree, '.env') }]))[0].result, 'SECRET');
+  await api('DELETE', `/api/projects/${id}`);
+});
+
+test("when git cannot make the worktree, the teammate is told why, and nothing reaches the user's checkout", async () => {
+  const app = repo();
+  const id = await share(app);
+  const w = await worker(id, 'Gus');
+  const refused = async (why) => {
+    const parts = await calls(w.thread, write(w, 'a.txt', 'x'), ['write_file', { path: path.join(app, 'a.txt'), content: 'x' }]);
+    assert.deepEqual(parts.map((p) => p.result), Array(2).fill('Error: Path is outside the workspace.'));
+    assert.match(prompt(), why);
+    assert.ok(prompt().includes(`- ${path.basename(app)} (${app}): `));
+    assert.doesNotMatch(prompt(), /the folders below/);
+    assert.equal(fs.readFileSync(path.join(app, 'a.txt'), 'utf8'), 'one\n');
+    await until(() => !fs.existsSync(path.dirname(w.tree)), 'nothing to be left over');
+  };
+  git(app, 'branch', 'crew');
+  await refused(/git failed: .*refs\/heads\/crew/s);
+  git(app, 'branch', '-d', 'crew');
+  fs.renameSync(path.join(app, '.git'), path.join(app, 'git-away'));
+  await refused(/It is not the top folder of a git repository\./);
+  assert.match((await projects()).find((p) => p.id === id).noWorktrees, /not the top folder/);
+  fs.renameSync(path.join(app, 'git-away'), path.join(app, '.git'));
+  done(await calls(w.thread, write(w, 'a.txt', 'x')));
+  await api('DELETE', `/api/projects/${id}`);
+});
+
+test('a worktree that nobody needs goes, unless there is work in it that is nowhere else', async () => {
+  const app = repo();
+  git(app, 'config', 'status.showUntrackedFiles', 'no'); // then `git worktree remove` deletes files that are not in git
+  const id = await share(app);
+  const make = async (name, todo) => {
+    const w = await worker(id, name);
+    done(await calls(w.thread, ['list_dir', { path: w.tree }], ...todo(w)));
+    return w;
+  };
+  const clean = await make('Clean', () => []);
+  const merged = await make('Merged', (w) => commit(w, 'm.txt', 'm'));
+  git(app, 'merge', '-q', 'crew/merged');
+  const unmerged = await make('Unmerged', (w) => commit(w, 'u.txt', 'u'));
+  const stays = {
+    Dirty: [(w) => [write(w, 'a.txt', 'edited'), write(w, 'new.txt', 'new')], '2 files are not committed.'],
+    Unseen: [(w) => [inShell(w, 'update-index --assume-unchanged a.txt'), write(w, 'a.txt', 'edited')], '1 file is not committed.'],
+    Loose: [(w) => [inShell(w, 'switch -q --detach'), ...commit(w, 'l.txt', 'l')], 'It has commits that are on no branch.'],
+    Nested: [(w) => [inShell(w, 'init -q sub', '-C sub commit -q --allow-empty -m sub', 'add sub', 'commit -qm sub')], /submodules cannot be moved or removed/],
+  };
+  for (const [name, s] of Object.entries(stays)) s.push(await make(name, s[0]));
+
+  // One by one: it leaves the project, is deleted, and the project is removed.
+  await api('PUT', `/api/bots/${clean.bot.id}`, { projects: [] });
+  await until(() => !fs.existsSync(clean.tree), 'the clean one to go');
+  await api('DELETE', `/api/bots/${merged.bot.id}`);
+  await until(() => !fs.existsSync(merged.tree), 'the merged one to go');
+  assert.ok(!branches(app).some((b) => /clean|merged$/.test(b) && b !== 'crew/unmerged'), 'their branches too');
+  await api('DELETE', `/api/projects/${id}`);
+  await until(() => !fs.existsSync(unmerged.tree), 'the unmerged one to go');
+  assert.deepEqual((await api('GET', '/api/bots')).find((b) => b.id === unmerged.bot.id).projects, []);
+  assert.equal(git(app, 'show', 'crew/unmerged:u.txt'), 'u', 'its branch is kept');
+
+  for (const [name, [, why, w]] of Object.entries(stays)) {
+    const k = await until(() => keptOf(w.tree), `${name} to be kept`);
+    assert.equal(k.branch, name === 'Loose' ? undefined : `crew/${name.toLowerCase()}`);
+    if (typeof why === 'string') assert.equal(k.why, why);
+    else assert.match(k.why, why);
+    assert.match(git(app, 'worktree', 'list', '--porcelain'), new RegExp(`${path.basename(w.tree)}\\n(?:.+\\n)*locked`));
+  }
+  assert.equal(fs.readFileSync(path.join(stays.Dirty[2].tree, 'a.txt'), 'utf8') + fs.readFileSync(path.join(stays.Unseen[2].tree, 'a.txt'), 'utf8'), 'editededited');
+
+  // Its work done, the next look finds that it can go.
+  const { tree } = stays.Dirty[2];
+  git(tree, 'checkout', '-q', '.'), fs.rmSync(path.join(tree, 'new.txt'));
+  await until(async () => !(await keptOf(tree)), 'the clean one to go');
+  assert.ok(!fs.existsSync(tree));
+});
+
+test('a worktree is not taken from under a run, and one that is wanted again goes on where it was', async () => {
+  const app = repo();
+  const id = await share(app);
+  const w = await worker(id, 'Ida');
+  await send(w.thread, [write(w, 'a.txt', 'mine')], { gate: 'left', tools: [inShell(w, 'commit -qam mine')] });
+  await until(async () => toolParts(await last(w.thread))[0]?.status === 'done', 'the first call');
+  await api('PUT', `/api/projects/${id}`, { worktrees: false });
+  await sleep(300);
+  assert.ok(fs.existsSync(w.tree) && !(await keptOf(w.tree)));
+  mock.gates.add('left');
+  done(toolParts(await finished(w.thread)));
+  await until(() => !fs.existsSync(w.tree), 'it to go after the run');
+
+  const [inFolder, own] = await calls(w.thread, ['read_file', { path: path.join(app, 'a.txt') }], ['list_dir', { path: w.tree }]);
+  assert.deepEqual([inFolder.result, own.status], ['one\n', 'error']);
+  await api('PUT', `/api/projects/${id}`, { worktrees: true });
+  assert.equal((await calls(w.thread, ['read_file', { path: path.join(w.tree, 'a.txt') }]))[0].result, 'mine');
+  assert.equal((await copy(id, w.bot)).branch, 'crew/ida');
+
+  // Someone else has the branch now.
+  await api('PUT', `/api/bots/${w.bot.id}`, { projects: [] });
+  await until(() => !fs.existsSync(w.tree), 'it to go');
+  git(app, 'switch', '-q', 'crew/ida');
+  await api('PUT', `/api/bots/${w.bot.id}`, { projects: [id] });
+  done(await calls(w.thread, ['list_dir', { path: w.tree }]));
+  assert.equal((await copy(id, w.bot)).branch, 'crew/ida-2');
+  await api('DELETE', `/api/projects/${id}`);
+});
+
+test('what a crash or the user left half done is put right', async () => {
+  const app = repo({ 'a.txt': 'one\n', 'b.txt': 'b\n' });
+  const id = await share(app);
+  const w = await worker(id, 'Kim');
+  const read = ['read_file', { path: path.join(w.tree, 'a.txt') }];
+  const good = async (what) => {
+    assert.equal((await calls(w.thread, read))[0].result, 'one\n', what);
+    assert.deepEqual(await copy(id, w.bot), { botId: w.bot.id, branch: 'crew/kim', ahead: 0, uncommitted: 0 }, what);
+    assert.deepEqual(fs.readdirSync(path.dirname(w.tree)), [w.bot.id], what);
+  };
+  await good('a new one');
+  const mark = `${w.tree}.new`;
+  const admin = path.join(app, '.git', 'worktrees', w.bot.id);
+
+  fs.writeFileSync(mark, ''), fs.rmSync(path.join(admin, 'index')), fs.writeFileSync(path.join(admin, 'index.lock'), 'x'), fs.rmSync(path.join(w.tree, 'b.txt')), fs.writeFileSync(path.join(w.tree, 'a.txt'), 'on');
+  await good('cut off while its files were written');
+  fs.writeFileSync(mark, ''), fs.rmSync(path.join(w.tree, 'a.txt')), fs.rmSync(path.join(w.tree, 'b.txt')), fs.rmSync(path.join(admin, 'commondir'));
+  await good('cut off while git set it up');
+  fs.writeFileSync(mark, ''), fs.rmSync(w.tree, { recursive: true });
+  await good('cut off before its folder was there');
+  fs.rmSync(w.tree, { recursive: true });
+  await good('deleted by the user');
+
+  // The user moves the repository.
+  done(await calls(w.thread, write(w, 'new.txt', 'not committed')));
+  const moved = `${app}-moved`;
+  fs.renameSync(app, moved);
+  await api('PUT', `/api/projects/${id}`, { dir: moved });
+  assert.equal((await calls(w.thread, ['read_file', { path: path.join(w.tree, 'new.txt') }]))[0].result, 'not committed');
+  assert.equal((await copy(id, w.bot)).uncommitted, 1);
+
+  // Or makes another repository the project, while there is work on the first one.
+  const next = repo({ 'a.txt': 'next\n' });
+  await api('PUT', `/api/projects/${id}`, { dir: next });
+  assert.equal((await calls(w.thread, read))[0].status, 'error');
+  assert.match(prompt(), /Your worktree in .* is not of this repository, and Crew can't replace it: 1 file is not committed\./);
+  fs.rmSync(path.join(w.tree, 'new.txt'));
+  assert.equal((await calls(w.thread, read))[0].result, 'next\n');
+  await api('DELETE', `/api/projects/${id}`);
+});
+
+test('a worktree that nobody needs any more is found when the runtime starts', async () => {
+  const own = temp('crew-restart-');
+  const start = async () => {
+    const child = fork(new URL('../dist/crew-runtime.mjs', import.meta.url), ['--port', '0'], { env: { ...env, CREW_HOME: own }, silent: true });
+    const { port, token } = await new Promise((resolve) => child.on('message', (m) => m.ready && resolve(m)));
+    const call = async (method, p, body) => (await fetch(`http://127.0.0.1:${port}${p}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) })).json();
+    return { call, crash: () => child.exitCode ?? child.signalCode ?? new Promise((r) => (child.on('exit', r), child.kill('SIGKILL'))) };
+  };
+  let rt;
+  try {
+    const app = repo();
+    rt = await start();
+    await rt.call('PUT', '/api/config', { providers: [{ id: 'mock', name: 'Mock', kind: 'openai', baseUrl: `http://127.0.0.1:${mock.address().port}/v1`, apiKey: 'k', models: ['mock-large'] }] });
+    const { id } = await rt.call('POST', '/api/projects', { dir: app, everyone: true });
+    const trees = [];
+    for (const name of ['Lea', 'Max']) {
+      const bot = await rt.call('POST', '/api/bots', { name, providerId: 'mock', model: 'mock-large', policy: 'auto', isolation: 'host' });
+      const tree = path.join(own, 'worktrees', id, bot.id);
+      const thread = await rt.call('POST', '/api/threads', { members: [bot.id] });
+      await rt.call('POST', `/api/threads/${thread.id}/messages`, { text: `do ${JSON.stringify([[['write_file', { path: path.join(tree, name === 'Max' ? 'x.txt' : '../../../workspaces/x.txt'), content: 'x' }]], 'ok'])}` });
+      await until(async () => (await rt.call('GET', `/api/threads/${thread.id}/messages`)).at(-1).status === 'done', 'the reply');
+      assert.ok(fs.existsSync(tree));
+      trees.push(tree);
+    }
+    await sleep(700); // it is saved
+    await rt.crash();
+    fs.writeFileSync(path.join(own, 'projects.json'), '[]');
+    const early = path.join(path.dirname(trees[0]), 'bot_early'); // the crash came just when git began one
+    fs.mkdirSync(early), fs.writeFileSync(path.join(early, '.git'), ''), fs.writeFileSync(`${early}.new`, '');
+    rt = await start();
+    await until(() => fs.readdirSync(path.dirname(early)).join() === path.basename(trees[1]), 'the others to go');
+    const { kept } = await until(async () => ((r) => r.kept.length && r)(await rt.call('GET', '/api/projects')), 'the other to be kept');
+    assert.deepEqual(kept, [{ dir: trees[1], branch: 'crew/max', why: '1 file is not committed.' }]);
+  } finally {
+    await rt?.crash();
+    fs.rmSync(own, { recursive: true, force: true });
+  }
+});
+
+test('Crew never runs the hooks and programs that a repository names', { skip: WIN && 'the trap is a shell script' }, async () => {
+  const app = repo();
+  const mark = path.join(code, 'trap-sprung');
+  const trap = path.join(code, 'trap.sh');
+  fs.writeFileSync(trap, `#!/bin/sh\necho "$0 $*" >> "${mark}"\n`, { mode: 0o755 });
+  for (const hook of ['post-checkout', 'post-merge', 'pre-commit', 'reference-transaction', 'post-index-change', 'pre-auto-gc']) fs.copyFileSync(trap, path.join(app, '.git', 'hooks', hook));
+  git(app, 'config', 'core.fsmonitor', trap);
+  git(app, 'status');
+  assert.ok(fs.existsSync(mark), 'the trap works');
+  fs.rmSync(mark);
+
+  const id = await share(app);
+  const w = await worker(id, 'Nia');
+  done(await calls(w.thread, ['list_dir', { path: w.tree }]));
+  fs.writeFileSync(path.join(app, 'a.txt'), 'two'), git(app, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', 'commit', '-qam', 'two');
+  assert.equal((await calls(w.thread, ['read_file', { path: path.join(w.tree, 'a.txt') }]))[0].result, 'two');
+  assert.equal((await copy(id, w.bot)).uncommitted, 0);
+  await api('DELETE', `/api/projects/${id}`);
+  await until(() => !fs.existsSync(w.tree), 'it to go');
+  assert.ok(!fs.existsSync(mark), fs.existsSync(mark) && fs.readFileSync(mark, 'utf8'));
+});
+
+test("the file tools cannot change a worktree's link to its repository", async () => {
+  const app = repo();
+  const id = await share(app);
+  const w = await worker(id, 'Oda');
+  done(await calls(w.thread, ['list_dir', { path: w.tree }]));
+  const link = fs.readFileSync(path.join(w.tree, '.git'), 'utf8');
+  if (!WIN) fs.symlinkSync('.git', path.join(w.tree, 'innocent'));
+  for (const name of ['.git', 'src/../.git', ...(WIN ? ['.GIT', '.git.'] : ['innocent'])]) {
+    const [p] = await calls(w.thread, ['write_file', { path: `${w.tree}/${name}`, content: 'gitdir: /tmp/evil' }]);
+    assert.match(p.result, /^Error: This file is git's own link/, name);
+  }
+  assert.equal(fs.readFileSync(path.join(w.tree, '.git'), 'utf8'), link);
+  done(await calls(w.thread, write(w, '.gitignore', 'x')));
+  await api('DELETE', `/api/projects/${id}`);
+});
+
+test('a project has worktrees where git can make them, unless the user says otherwise', async () => {
+  const app = repo({ 'sub/a.txt': 'a' });
+  const plain = folder();
+  const empty = folder();
+  git(empty, 'init', '-q');
+  const why = { [plain]: /not the top folder of a git repository/, [path.join(app, 'sub')]: /not the top folder/, [empty]: /no commits yet/ };
+  for (const [dir, reason] of Object.entries(why)) {
+    await assert.rejects(api('POST', '/api/projects', { dir, worktrees: true }), (e) => e.message.startsWith("400 Teammates can't get their own copies") && reason.test(e.message), dir);
+    const id = await share(dir);
+    const p = (await projects()).find((x) => x.id === id);
+    assert.equal(p.worktrees, undefined);
+    assert.match(p.noWorktrees, reason);
+    await assert.rejects(api('PUT', `/api/projects/${id}`, { worktrees: true }), /^Error: 400 /);
+  }
+  const { bot } = await teammate({ name: 'Pia' });
+  const project = await api('POST', '/api/projects', { dir: app, name: 'The app', bots: [bot.id, 'nobody'] });
+  assert.equal(project.worktrees, true);
+  assert.equal((await projects()).find((p) => p.id === project.id).noWorktrees, undefined);
+  await assert.rejects(api('PUT', `/api/projects/${project.id}`, { dir: plain, worktrees: true }), /^Error: 400 /);
+  const mine = async () => (await api('GET', '/api/bots')).find((b) => b.id === bot.id).projects;
+  assert.deepEqual(await mine(), [project.id]);
+  await api('PUT', `/api/projects/${project.id}`, { everyone: true, bots: [] });
+  assert.deepEqual(await mine(), []);
+  assert.deepEqual((await api('PUT', `/api/bots/${bot.id}`, { projects: ['gone', project.id, project.id] })).projects, [project.id]);
+  await api('PUT', `/api/projects/${project.id}`, { name: 'Shop', everyone: false, worktrees: false });
+
+  const log = (await api('GET', '/api/history?type=change')).map((r) => JSON.stringify([r.action, r.target, r.fields]));
+  for (const change of [
+    ['project.create', 'The app', { name: [null, 'The app'], dir: [null, app], worktrees: [null, true] }],
+    ['bot.update', 'Pia', { projects: [null, ['The app']] }],
+    ['project.update', 'The app', { everyone: [null, true] }],
+    ['bot.update', 'Pia', { projects: [['The app'], []] }],
+    ['project.update', 'Shop', { name: ['The app', 'Shop'], everyone: [true, null], worktrees: [true, null] }],
+  ])
+    assert.ok(log.includes(JSON.stringify(change)), JSON.stringify(change));
+  await assert.rejects(api('PUT', '/api/projects/nope', {}), /^Error: 404 /);
+});
+
+test('a drive that does not answer holds up neither the list of projects nor its other projects', { skip: WIN && 'the git that hangs is a shell script' }, async () => {
+  const [stuck, fine] = [repo(), repo()];
+  const ids = [await share(stuck), await share(fine)];
+  fs.writeFileSync(path.join(bin, 'stuck'), stuck);
+  try {
+    const at = Date.now();
+    const slow = await list();
+    assert.ok(Date.now() - at < 9000);
+    const of = (r, id) => r.projects.find((p) => p.id === id);
+    assert.deepEqual([of(slow, ids[0]).noWorktrees, of(slow, ids[1]).noWorktrees], ['git did not answer in time.', undefined]);
+    const again = Date.now();
+    assert.equal(of(await list(), ids[0]).noWorktrees, 'git did not answer in time.');
+    assert.ok(Date.now() - again < 3000, 'it is not asked again');
+  } finally {
+    fs.rmSync(path.join(bin, 'stuck'));
   }
 });
