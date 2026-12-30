@@ -8,6 +8,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Bot, Message, SessionPart, Thread } from './types';
 import { HOME, db, emit, mayQuoteOutside, messages, newId, safePath, wsDir } from './store';
+import { foldersOf, locate } from './folders';
 import { launch, place, pluginEnv, type Place, type Proc } from './launch';
 import { cleanName } from './mcp';
 import { PLUGINS_DIR, hasPlugins, hooksFor, pluginFile } from './plugins';
@@ -303,7 +304,7 @@ const EVENTS: { [E in HookEvent]: EventSpec<EventData[E]> } = {
 /** A file as read_file would find it; '' when it cannot be read or is not text. */
 async function fileText(bot: Bot, p: string): Promise<string> {
   try {
-    const file = pluginFile(bot, p) ?? safePath(wsDir(bot.id), p);
+    const file = pluginFile(bot, p) ?? locate(bot, p).file;
     const data = (await fsp.stat(file)).isFile() ? await fsp.readFile(file) : Buffer.alloc(0);
     return data.includes(0) ? '' : data.toString();
   } catch {
@@ -598,7 +599,7 @@ export async function fire<E extends HookEvent>(run: HookRun, event: E, data: Ev
     const file = at.transcript(about);
     const common =
       style === 'cursor'
-        ? { conversation_id: about.id, generation_id: run.runId, model: bot.model, model_id: bot.model, hook_event_name: event, cursor_version: CURSOR_VERSION, workspace_roots: [at.ws], user_email: null, transcript_path: file }
+        ? { conversation_id: about.id, generation_id: run.runId, model: bot.model, model_id: bot.model, hook_event_name: event, cursor_version: CURSOR_VERSION, workspace_roots: [at.ws, ...foldersOf(bot).map((f) => at.full(f.as))], user_email: null, transcript_path: file }
         : { session_id: about.id, transcript_path: file, cwd: at.ws, hook_event_name: spec.claude, ...(thread.parentId ? { agent_id: thread.id, agent_type: agentNames(thread.setup?.type, style)[0] } : {}) };
     const root = at.plugin(plugin);
     const env = {

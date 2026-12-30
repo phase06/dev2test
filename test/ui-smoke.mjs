@@ -813,6 +813,29 @@ try {
   for (const end = Date.now() + 5000; (await toolset()) && Date.now() < end; ) await page.waitForTimeout(50);
   if (await toolset()) errors.push("going back to Crew's tools was not saved");
 
+  const project = path.join(fs.realpathSync(tmp), 'project');
+  fs.mkdirSync(project);
+  const save = () => page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByRole('button', { name: 'Add folder' }).click();
+  await page.getByLabel('Folder 1', { exact: true }).fill(project);
+  await save();
+  await page.getByText('Saved.').waitFor();
+  await page.reload();
+  await page.getByRole('button', { name: 'Edit Cody' }).click({ force: true });
+  const folder = await page.getByLabel('Folder 1', { exact: true }).inputValue();
+  if (folder !== project) errors.push(`The folder was saved as ${folder}`);
+  await page.getByRole('button', { name: 'Add folder' }).click();
+  await page.getByLabel('Folder 2', { exact: true }).fill(path.join(project, 'nowhere'));
+  await save();
+  await page.getByText(/nowhere" was not found/).waitFor();
+  await page.getByLabel('Folder 2', { exact: true }).scrollIntoViewIfNeeded();
+  await shot('folders');
+  await page.getByRole('button', { name: 'Remove folder 2' }).click();
+  await page.getByRole('button', { name: 'Remove folder 1' }).click();
+  await save();
+  await page.getByText('Saved.').waitFor();
+  if ((await ask('GET', '/api/bots')).find((b) => b.name === 'Cody').folders) errors.push('Removing the folders was not saved');
+
   // Phone width must not scroll sideways.
   await page.setViewportSize({ width: 390, height: 800 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
