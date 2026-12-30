@@ -58,6 +58,8 @@
     },
     "files": [
       "desktop/*.cjs",
+      "desktop/icons/*.png",
+      "desktop/icons/linux/256x256.png",
       "dist/**",
       "package.json"
     ],
@@ -68,14 +70,17 @@
       "output": "release"
     },
     "mac": {
+      "icon": "desktop/icons/icon.icns",
       "target": "dmg",
       "category": "public.app-category.developer-tools",
       "identity": null
     },
     "win": {
+      "icon": "desktop/icons/icon.ico",
       "target": "nsis"
     },
     "linux": {
+      "icon": "desktop/icons/linux",
       "target": "AppImage",
       "category": "Development"
     },

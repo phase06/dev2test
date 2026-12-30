@@ -1,6 +1,6 @@
 // Electron shell: starts the bundled runtime as a child process (the "local" runtime), shows its UI,
 // and stays in the tray so teammates and routines keep running when the window is closed.
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, shell, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, shell, dialog, safeStorage } = require('electron');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { fork } = require('node:child_process');
@@ -10,6 +10,7 @@ const { createUpdater } = require('./updater.cjs');
 
 const RELEASES = `${require('../package.json').repository}/releases/latest`;
 const RUNTIME = path.join(__dirname, '..', 'dist', 'crew-runtime.mjs').replace('app.asar', 'app.asar.unpacked');
+const ICONS = path.join(__dirname, 'icons');
 let runtime, win, tray, home, quitting = false;
 
 const updater = createUpdater({
@@ -95,6 +96,8 @@ function showWindow() {
   }
   win = new BrowserWindow({
     width: 1280, height: 840, minWidth: 720, minHeight: 520, title: 'Crew',
+    // Windows and macOS take the icon of the app itself.
+    ...(process.platform === 'linux' ? { icon: path.join(ICONS, 'linux', '256x256.png') } : {}),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'preload.cjs') },
   });
   win.setMenuBarVisibility(false);
@@ -171,10 +174,7 @@ else {
       dialog.showErrorBox('Crew could not start', String(e.message || e));
       return app.quit();
     }
-    const icon = nativeImage.createFromDataURL(
-      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAOklEQVR4AWP4z8DwnxLMMGoAw6gBDCPCAEYGBob/DAwM/xkYGBgZGBgYcCnAJkc1LzCMhgHDaBgwMAAA1bYYEWVJ1dIAAAAASUVORK5CYII=',
-    );
-    tray = new Tray(icon);
+    tray = new Tray(path.join(ICONS, process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png'));
     tray.setToolTip('Crew — teammates are running');
     setTrayMenu();
     tray.on('click', showWindow);

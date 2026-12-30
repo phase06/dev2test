@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Crew's app icon, 48 px and up: a lead and two teammates, drawn like the avatars in ui/src/robot.tsx. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ee6a26"/><stop offset="1" stop-color="#b93a08"/></linearGradient>
+    <clipPath id="tile"><rect width="1024" height="1024" rx="230"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <g transform="translate(0 -30)">
+    <g id="left">
+      <path d="M262 380V282" stroke="#8a2c08" stroke-width="28" stroke-linecap="round"/>
+      <circle cx="262" cy="262" r="40" fill="#7cf3ff"/>
+      <rect x="82" y="364" width="400" height="350" rx="96" fill="#ffc49a"/>
+      <rect x="132" y="420" width="300" height="216" rx="58" fill="#1c1a2b"/>
+      <circle cx="183" cy="518" r="29" fill="#7cf3ff"/>
+    </g>
+    <g id="right">
+      <path d="M762 380V282" stroke="#8a2c08" stroke-width="28" stroke-linecap="round"/>
+      <circle cx="762" cy="262" r="40" fill="#b6f03c"/>
+      <rect x="542" y="364" width="400" height="350" rx="96" fill="#ffc49a"/>
+      <rect x="592" y="420" width="300" height="216" rx="58" fill="#1c1a2b"/>
+      <rect x="812" y="504" width="58" height="28" rx="14" fill="#b6f03c"/>
+    </g>
+    <g id="lead">
+      <rect x="228" y="418" width="568" height="478" rx="146" fill="#cb480f"/>
+      <path d="M512 460V336" stroke="#fff4e8" stroke-width="34" stroke-linecap="round"/>
+      <circle cx="512" cy="312" r="50" fill="#ffd166"/>
+      <rect x="260" y="450" width="504" height="414" rx="118" fill="#fff4e8"/>
+      <rect x="326" y="520" width="372" height="262" rx="72" fill="#1c1a2b"/>
+      <g fill="none" stroke="#ffd166" stroke-linecap="round">
+        <path d="M392 644Q430 572 468 644M556 644Q594 572 632 644" stroke-width="32"/>
+        <path d="M474 706Q512 742 550 706" stroke-width="26"/>
+      </g>
+    </g>
+    </g>
+  </g>
+</svg>
