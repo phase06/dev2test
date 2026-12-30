@@ -533,6 +533,26 @@ try {
   await shot('waiting');
   mock.holdAnswer = false;
   await page.locator('.typing').waitFor({ state: 'hidden' });
+  // A message sent while a teammate works says whether it was read. "Read now" is offered while the model thinks, not while a command runs.
+  const written = await page.locator('.msg.bot').count();
+  const added = page.locator('.msg.user').last();
+  await send('do [[["shell",{"command":"sleep 2"}]]]');
+  await page.locator('.tool').last().getByText('running…').waitFor();
+  await page.getByPlaceholder(/^Message .+ read at the next step$/).waitFor();
+  await send('do [{"hang":true}]');
+  await added.getByText(/^Not read yet · .+ reads it at the next step$/).waitFor();
+  if (await added.getByRole('button').count()) errors.push('"Read now" is offered while a command runs');
+  await added.getByText(/^Read by .+ during the reply above$/).waitFor();
+  await send('do ["Got both."]');
+  await added.getByText(/^Not read yet/).waitFor();
+  await shot('waiting-message');
+  await added.getByRole('button', { name: 'Read now' }).click();
+  await added.getByText(/^Read by .+ during the reply above$/).waitFor();
+  await page.getByText('Got both.', { exact: true }).waitFor();
+  await page.locator('.typing').waitFor({ state: 'hidden' });
+  if ((await page.locator('.msg.bot').count()) !== written + 1) errors.push('messages sent during a reply led to another one');
+  if (await added.getByText('Read now').count()) errors.push('"Read now" is still offered after the message was read');
+  await shot('read-message');
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByLabel('Show thinking').click();
   await page.getByRole('checkbox', { name: 'Show thinking' }).and(page.locator(':not(:checked)')).waitFor();
