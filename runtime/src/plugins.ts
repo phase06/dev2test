@@ -1,12 +1,12 @@
 // Installed plugins (Cursor and Claude Code format): fetching, parsing, and what a teammate gets from
 // them. Files live in plugins/<name>/ under the data dir, records in plugins.json. Installing copies
 // files and never runs anything from a plugin.
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Bot, PluginInfo, PluginInstall, PluginRecord, SkillInfo } from './types';
-import { HOME, childEnv, db, newId, publicSource, safePath, save, wsDir } from './store';
+import { HOME, db, newId, publicSource, safePath, save, wsDir } from './store';
+import { git } from './git';
 import { hookErrors, parseHooks, type Hook, type HookEvent } from './hooks';
 import { parseServers, serverError, signInFor, syncServers, withoutServers, type PluginServer } from './servers';
 import { keepSignIns, signOut } from './signin';
@@ -240,15 +240,6 @@ function load(name: string): Plugin | undefined {
 }
 
 // ---------- fetching ----------
-
-const git = (args: string[]) =>
-  new Promise<string>((resolve, reject) =>
-    execFile('git', args, { timeout: 180000, maxBuffer: 16e6, windowsHide: true, env: { ...childEnv(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } }, (err, out, stderr) => {
-      if (!err) return resolve(out.trim());
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return reject(new Error('git is not installed on this runtime. Install git, or install the plugin from a folder.'));
-      reject(new Error(err.killed ? 'git timed out after 3 minutes.' : `git failed: ${publicSource(stderr.trim().slice(-600) || err.message)}`));
-    }),
-  );
 
 /** Where a source points. Only these forms are accepted: git itself also takes ones that run commands (`ext::`). */
 function locate(source: string): { dir: string } | { url: string; sub: string; tree?: string[] } {
