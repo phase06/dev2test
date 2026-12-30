@@ -630,3 +630,117 @@ test('a drive that does not answer holds up neither the list of projects nor its
     fs.rmSync(path.join(bin, 'stuck'));
   }
 });
+
+test('a container teammate can use git in its worktree, but not make git run anything on the host', async (t) => {
+  if (!(await api('GET', '/api/info')).sandbox.available) return t.skip('no container engine on this machine');
+  await api('PUT', '/api/config', { sandbox: { image: 'node:22-bookworm', network: true, asRoot: false } });
+  const app = repo({ 'a.txt': 'one\n' }, 'My "big", app');
+  fs.writeFileSync(path.join(app, 'a.txt'), 'of the user'), git(app, 'stash', '-q');
+  git(app, 'branch', 'feature');
+  const id = await share(app);
+  const w = await worker(id, 'Cora', { isolation: 'container', guard: false });
+  const remote = path.join(w.ws, 'remote.git'); // a place that the container sees too
+  git(app, 'init', '-q', '--bare', remote);
+  git(app, 'remote', 'add', 'origin', '/workspace/remote.git');
+  const many = repo(Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`${i}.txt`, `${i}`])));
+  git(many, 'push', '-q', remote, 'main:many'); // so much that a fetch would keep it in a pack
+  const at = '/folders/My--big---app';
+  /** Run these in the container, and give for each whether it worked. */
+  const run = async (commands) => {
+    const [p] = done(await calls(w.thread, ['shell', { command: `cd ${at}\n${commands.map((c) => `(${c}) > /tmp/out 2>&1 && echo "+ ok" || { echo "+ no"; sed 's/^/  /' /tmp/out; }`).join('\n')}` }]));
+    const results = p.result.match(/^\+ (ok|no)$/gm).map((r) => r === '+ ok');
+    return commands.filter((_, i) => !results[i]);
+  };
+  const same = () => [git(app, 'rev-parse', 'main', 'feature', 'refs/stash'), git(app, 'stash', 'list'), git(app, 'status', '--porcelain'), ...['config', 'HEAD', 'index', 'logs/HEAD', 'logs/refs/heads/main'].map((f) => fs.readFileSync(path.join(app, '.git', f), 'latin1')), fs.readdirSync(path.join(app, '.git', 'hooks')).join(), fs.readdirSync(path.join(app, '.git', 'worktrees')).join()];
+  try {
+    done(await calls(w.thread, ['write_file', { path: `${at}/b.txt`, content: 'b' }], ['read_file', { path: `${at}/a.txt` }]));
+    const before = same();
+    assert.deepEqual(
+      await run([
+        'git status', 'git add -A', 'git commit -m "from the container"', `[ "$(git log -1 --format='%an <%ae>')" = 'Uma "U" User <uma@example.com>' ]`,
+        'git switch -c crew/other', 'echo c > c.txt; git add c.txt; git commit -m c', 'git switch crew/cora', 'git merge crew/other', 'git rebase main', 'git diff main', 'git fetch origin', 'git show origin/many:149.txt', 'git push origin crew/cora', 'git tag mine', '[ $(git config core.autocrlf) = input ]', 'git reflog | grep -q "from the container"',
+      ]),
+      [],
+    );
+    assert.equal(git(app, 'show', 'crew/cora:b.txt') + git(remote, 'show', 'crew/cora:c.txt'), 'bc');
+    assert.deepEqual(await copy(id, w.bot), { botId: w.bot.id, branch: 'crew/cora', ahead: 2, uncommitted: 0 });
+    assert.ok(prompt().includes(`- My "big", app: ${at}, your own git worktree`) && prompt().includes('In your container these fail'));
+
+    const g = `/crew/git/${id}`;
+    const own = `${g}/worktrees/${w.bot.id}`;
+    const attacks = [
+      ...['config', 'commondir', 'hooks/post-checkout', 'packed-refs', 'index', 'HEAD', 'info/attributes', 'objects/info/alternates', 'objects/pack/x.idx', 'refs/heads/main', 'refs/heads/evil', 'refs/stash', 'worktrees/zz/commondir'].map((f) => `echo evil > ${g}/${f}`),
+      ...['commondir', 'gitdir', 'config.worktree'].flatMap((f) => [`echo evil > ${own}/${f}`, `rm -f ${own}/${f}`, `mv ${own}/${f} ${own}/x`]),
+      `echo evil > ${at}/.git`, `rm -f ${at}/.git`, `mv ${at}/.git ${at}/x`, `ln -sf /tmp/x ${at}/.git`,
+      `ln -sf /tmp/x ${own}/COMMIT_EDITMSG`, `mv ${own}/COMMIT_EDITMSG ${own}/x`,
+      `mkdir ${g}/worktrees/zz`, `rm -rf ${g}/logs`, `mv ${own}/logs ${own}/x`, `mv ${g}/objects/pack ${g}/objects/x`, `mount -o remount,rw ${g}`, `umount ${at}/.git`,
+      'git config core.fsmonitor evil', 'echo dirty > a.txt; git stash', 'git update-ref refs/heads/main crew/cora', 'git worktree add /tmp/zz', 'git branch -D feature',
+    ];
+    assert.deepEqual(await run(attacks), attacks, 'each of them failed');
+    // Its own logs are in the container alone: git on the host would write through this link.
+    const out = path.join(code, 'written-through');
+    await run([`ln -sf ${out} ${g}/logs/HEAD`, `mkdir -p ${g}/logs/refs/heads; ln -sf ${out} ${g}/logs/refs/heads/main`]);
+    assert.deepEqual(same(), before);
+    git(app, 'cherry-pick', '--allow-empty', 'crew/other');
+    assert.ok(!fs.existsSync(out));
+  } finally {
+    await api('DELETE', `/api/bots/${w.bot.id}`);
+  }
+});
+
+test("a container's worktree is brought up to date while what runs there goes on, and is mounted anew when it is made anew", async (t) => {
+  if (!(await api('GET', '/api/info')).sandbox.available) return t.skip('no container engine on this machine');
+  const app = repo({ 'a.txt': 'one' }, 'boxed');
+  const id = await share(app);
+  const w = await worker(id, 'Dex', { isolation: 'container', guard: false });
+  const mate = await worker(id, 'Eli');
+  const sh = async (command) => done(await calls(w.thread, ['shell', { command }]))[0].result.replace(/\n+\[exit code: 0\]$/, '');
+  const advance = (text) => (fs.writeFileSync(path.join(app, 'a.txt'), text), git(app, 'commit', '-qam', text));
+  try {
+    assert.equal(await sh('cat /folders/boxed/a.txt; nohup sleep 600 > /dev/null 2>&1 &'), 'one');
+    // Git runs this filter when it writes the file.
+    const paused = path.join(code, 'paused');
+    const { engine } = (await api('GET', '/api/info')).sandbox;
+    fs.writeFileSync(path.join(app, '.git', 'info', 'attributes'), 'a.txt filter=look');
+    git(app, 'config', 'filter.look.smudge', `${engine} inspect -f {{.State.Paused}} crew-${w.bot.id} >> ${paused}; cat`);
+    advance('two');
+    assert.equal(await sh('cat /folders/boxed/a.txt; pgrep -c sleep'), 'two2', 'sleep infinity, and the one it left running');
+    assert.equal(fs.readFileSync(paused, 'utf8').trim(), 'true', 'nothing in the container can change a file meanwhile');
+    fs.rmSync(path.join(app, '.git', 'info', 'attributes'));
+
+    // With a link where git keeps its index, git on the host would write to where that leads.
+    done(await calls(mate.thread, ['list_dir', { path: mate.tree }]));
+    const index = path.join(app, '.git', 'worktrees', mate.bot.id, 'index');
+    const theirs = fs.readFileSync(index);
+    await sh(`cd /crew/git/${id}/worktrees/${w.bot.id} && mv index real && ln -s ../${mate.bot.id}/index index`);
+    advance('three');
+    await sh(`cd /crew/git/${id}/worktrees/${w.bot.id} && mv real index`);
+    assert.deepEqual(fs.readFileSync(index), theirs);
+    assert.equal(await sh('cat /folders/boxed/a.txt'), 'three');
+
+    await api('PUT', `/api/bots/${w.bot.id}`, { projects: [] });
+    await until(() => fs.readdirSync(path.dirname(w.tree)).join() === mate.bot.id, 'it to go');
+    assert.match(await sh('ls /folders 2>&1 || true'), /No such file/);
+    await api('PUT', `/api/bots/${w.bot.id}`, { projects: [id] });
+    assert.equal(await sh('cd /folders/boxed && cat a.txt && echo x > x.txt && git add . && git commit -qm x'), 'three');
+    assert.equal(git(app, 'show', 'crew/dex:x.txt'), 'x');
+    git(app, 'pack-refs', '--all'); // git deletes the folder that the container has mounted
+    assert.equal(await sh('cd /folders/boxed && git commit -q --allow-empty -m y && git log -1 --format=%s'), 'y');
+    assert.equal(git(app, 'log', '-1', '--format=%s', 'crew/dex'), 'y');
+
+    // Once a worktree is left to the user, nothing in it leads git out of it, and nothing of the teammate goes on there.
+    const out = path.join(code, 'merged-through');
+    await sh(`cd /folders/boxed && echo z > z.txt && ln -s ${out} "$(git rev-parse --git-path MERGE_MODE)" && nohup sleep 600 > /dev/null 2>&1 &`);
+    await api('PUT', `/api/projects/${id}`, { worktrees: false });
+    await until(() => keptOf(w.tree), 'it to be kept');
+    assert.throws(() => execFileSync(engine, ['inspect', `crew-${w.bot.id}`], { stdio: 'pipe' }), /No such/i);
+    git(w.tree, 'merge', '-q', '--no-commit', '--no-ff', git(app, 'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'new'));
+    assert.ok(!fs.existsSync(out));
+    assert.equal(await sh('cat /folders/boxed/a.txt; ls /folders/boxed; echo kept > /tmp/mark'), 'threea.txt');
+    await list();
+    await sleep(500);
+    assert.equal(await sh('cat /tmp/mark'), 'kept', 'the container without it stays');
+  } finally {
+    await api('DELETE', `/api/bots/${w.bot.id}`);
+  }
+});

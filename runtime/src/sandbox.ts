@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import type { Bot } from './types';
 import { HOME, db, wsDir } from './store';
 import { foldersOf } from './folders';
+import { folderMounts, type Mount } from './worktrees';
 import { CONTAINER_PLUGINS, PLUGINS_DIR } from './plugins';
 
 let engine: string | null = null;
@@ -105,8 +106,10 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
   const plugins = `${PLUGINS_DIR}:${CONTAINER_PLUGINS}:ro`;
   // Unlike -v, --mount takes any path, and does not create a folder that is gone. It reads the fields as CSV.
   const field = (s: string) => (/[",]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s);
-  const folders = foldersOf(bot).map((f) => `type=bind,${field(`source=${f.dir}`)},target=${f.as}`);
-  const hash = crypto.createHash('sha1').update(JSON.stringify([cfg.image, network, cfg.asRoot, ws, plugins, ...folders])).digest('hex').slice(0, 12);
+  const mount = ({ source, target, readonly }: Mount) => (source ? `type=bind,${field(`source=${source}`)},target=${target}${readonly ? ',readonly' : ''}` : `type=tmpfs,target=${target},tmpfs-mode=1777`);
+  const { mounts, env, made } = folderMounts(bot, foldersOf(bot));
+  const folders = [...mounts.flatMap((m) => ['--mount', mount(m)]), ...env.flatMap((e) => ['-e', e])];
+  const hash = crypto.createHash('sha1').update(JSON.stringify([cfg.image, network, cfg.asRoot, ws, plugins, ...folders, ...made])).digest('hex').slice(0, 12);
 
   const ins = await eng(['inspect', '-f', '{{index .Config.Labels "crew.cfg"}} {{.State.Running}}', name]);
   if (ins.ok) {
@@ -133,7 +136,7 @@ async function prepare(bot: Bot, box: Box): Promise<string> {
   const args = [
     'run', '-d', '--name', name, '--init',
     '--label', `crew.bot=${bot.id}`, '--label', `crew.cfg=${hash}`, '--label', `crew.rt=${rtLabel}`,
-    '-v', `${ws}:/workspace`, '-v', plugins, ...folders.flatMap((f) => ['--mount', f]), '-w', '/workspace', '--network', network,
+    '-v', `${ws}:/workspace`, '-v', plugins, ...folders, '-w', '/workspace', '--network', network,
     '--security-opt', 'no-new-privileges', '--pids-limit', '1024',
   ];
   if (!cfg.asRoot && process.getuid) args.push('--user', `${process.getuid()}:${process.getgid!()}`, '-e', `HOME=${containerHome()}`);
@@ -176,10 +179,28 @@ export async function execInContainer(bot: Bot, command: string, own?: { cwd: st
   return { child, kill };
 }
 
-export async function removeContainer(botId: string) {
+/** Run a step while nothing in the bot's container can change a file. What runs there goes on after it. */
+export async function frozen(botId: string, step: () => Promise<void>) {
+  await detectEngine();
+  if (!engine) throw new Error('No container engine is running.'); // a container may go on without it
+  const name = containerName(botId);
+  await serial(botId, async () => {
+    const { ok } = await eng(['pause', name]);
+    if (!ok && (await eng(['inspect', '-f', '{{.State.Running}}', name])).out === 'true') throw new Error('Could not pause the container.');
+    try {
+      await step();
+    } finally {
+      if (ok) await eng(['unpause', name]);
+    }
+  });
+}
+
+/** Remove a bot's container; with `having`, only one that has a mount there. */
+export async function removeContainer(botId: string, having?: string) {
   if (!engine) return;
   const name = containerName(botId);
   await serial(botId, async () => {
+    if (having && !(await eng(['inspect', '-f', '{{range .Mounts}}{{println .Destination}}{{end}}', name])).out.split(/\r?\n/).includes(having)) return;
     await eng(['rm', '-f', name]);
     await eng(['network', 'rm', name]);
   });
