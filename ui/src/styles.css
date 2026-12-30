@@ -160,6 +160,8 @@ textarea { resize: vertical; line-height: 1.45; }
 .files { list-style: none; padding: 0; margin: 0; columns: 2; font-size: 13px; } .files li { display: flex; gap: 8px; padding: 2px 0; }
 .mcp-row { display: grid; grid-template-columns: auto 140px 1fr 70px auto; gap: 8px; align-items: center; margin-bottom: 6px; }
 .mcp-row .bad { color: var(--bad); }
+.path { font-family: var(--font-mono); font-size: 13px; }
+.field-label + .check, .field-label + .radio-cards, .check + .toggles { margin-top: 6px; } .kept { display: block; margin: 16px 0 4px; }
 .code { background: var(--code); padding: 12px; border-radius: calc(8px * var(--round)); overflow-x: auto; margin: 0 0 14px; }
 .steps { list-style: none; counter-reset: s; padding: 0; margin: 0 0 24px; border: 1px solid var(--line); border-radius: calc(12px * var(--round)); background: var(--panel); }
 .steps li { counter-increment: s; display: flex; align-items: center; gap: 14px; padding: 16px 18px; border-top: 1px solid var(--line); }

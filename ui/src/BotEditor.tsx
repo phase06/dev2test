@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Client, TEMPLATES, usd, type Bot, type Conn, type PluginInfo, type Runtime, type UiConfig } from './api';
 import { newAvatarSeed } from './robot';
+import { ProjectModal, useProjects } from './Projects';
 import { ask, Avatar, Field, Icon } from './ui';
 
 const COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6'];
@@ -38,6 +39,8 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
   const [memory, setMemory] = useState<string | null>(null);
+  const [addingProject, setAddingProject] = useState(false);
+  const projects = useProjects(rt)?.projects;
   const [files, setFiles] = useState<{ name: string; dir: boolean; size: number }[]>([]);
   useEffect(() => {
     setD(existing ? withDefaults(existing) : blank(rt));
@@ -85,7 +88,7 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
       const plugins = (d.plugins ?? []).filter((n) => there.some((p) => p.name === n));
       const missing = (d.plugins ?? []).filter((n) => !plugins.includes(n));
       await target.post('/api/bots', { ...d, projects: undefined, plugins, avatar: d.avatar || existing?.id, providerId: match?.id ?? cfg.providers[0]?.id ?? '', policy: 'auto' });
-      setNote(`Copied to ${conn.name}${match ? '' : ' — pick a model provider for it there'}. It starts with a fresh workspace and memory${d.projects?.length ? ', and without its projects, which are on this runtime' : ''}.${missing.length ? ` Not installed there: ${missing.join(', ')}. Add them in Settings there, then turn them on in its profile.` : ''}`);
+      setNote(`Copied to ${conn.name}${match ? '' : ' — pick a model provider for it there'}. It starts with a fresh workspace and memory${projects?.some((p) => p.everyone || d.projects?.includes(p.id)) ? ', and without its projects, which are on this runtime' : ''}.${missing.length ? ` Not installed there: ${missing.join(', ')}. Add them in Settings there, then turn them on in its profile.` : ''}`);
     } catch (e: any) {
       setErr(`Copy failed: ${e.message}`);
     }
@@ -215,6 +218,29 @@ export function BotEditor({ rt, botId, others, onDone, onChat }: { rt: Runtime; 
         {d.isolation === 'container' && !rt.info?.sandbox.available && <div className="note error">No container engine is running on {rt.info?.name}. Until Docker or Podman is started there, this teammate's commands will fail rather than run on the host.</div>}
         {d.isolation === 'host' && d.policy === 'auto' && <div className="note">Autonomous on the host: this teammate can run any command as your user without asking. Prefer a container, or a dedicated VM.</div>}
       </section>
+
+      {projects && (
+        <section>
+          <div className="row-head"><h3>Projects</h3><button className="btn sm" onClick={() => setAddingProject(true)}><Icon name="plus" size={12} /> Add project</button></div>
+          <p className="lede">
+            Folders on {rt.info?.name ?? rt.conn.name} that this teammate works in. Without any, it has only its own private workspace.
+            {d.isolation === 'container' && ' They become visible in its container. When you change this list, the container is rebuilt: what it holds outside /workspace and the projects is reset, such as programs installed there.'}
+          </p>
+          <div className="toggles">
+            {projects.map((p) => (
+              <label key={p.id}>
+                <input type="checkbox" checked={p.everyone || !!d.projects?.includes(p.id)} disabled={p.everyone}
+                  onChange={(e) => set({ projects: [...(d.projects ?? []).filter((id) => id !== p.id), ...(e.target.checked ? [p.id] : [])] })} />
+                <span><strong>{p.name}</strong>{p.everyone ? 'Every teammate works on it' : p.dir}</span>
+              </label>
+            ))}
+          </div>
+          {addingProject && (
+            <ProjectModal rt={rt} self={{ id: existing?.id, name: d.name }} onClose={() => setAddingProject(false)}
+              onSaved={(p, picked) => picked && setD((x) => ({ ...x, projects: [...(x.projects ?? []), p.id] }))} />
+          )}
+        </section>
+      )}
 
       <section>
         <h3>Spending</h3>
