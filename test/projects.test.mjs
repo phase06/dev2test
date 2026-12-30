@@ -417,7 +417,8 @@ test('a worktree that nobody needs goes, unless there is work in it that is nowh
     assert.equal(k.branch, name === 'Loose' ? undefined : `crew/${name.toLowerCase()}`);
     if (typeof why === 'string') assert.equal(k.why, why);
     else assert.match(k.why, why);
-    assert.match(git(app, 'worktree', 'list', '--porcelain'), new RegExp(`${path.basename(w.tree)}\\n(?:.+\\n)*locked`));
+    const locked = new RegExp(`${path.basename(w.tree)}\\n(?:.+\\n)*locked`);
+    await until(() => locked.test(git(app, 'worktree', 'list', '--porcelain')), `${name} to be locked`); // each look unlocks it for a moment
   }
   assert.equal(fs.readFileSync(path.join(stays.Dirty[2].tree, 'a.txt'), 'utf8') + fs.readFileSync(path.join(stays.Unseen[2].tree, 'a.txt'), 'utf8'), 'editededited');
 
