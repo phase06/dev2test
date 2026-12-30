@@ -235,6 +235,25 @@ test('Stop ends a model call and its process', async () => {
   await noSeats();
 });
 
+test('"Read now" ends a model call and its process, and a new one has the whole conversation', async () => {
+  const { thread } = await teammate();
+  model.script = [[['crew-list_dir', {}]], { hang: true }, 'Read it.'];
+  const n = model.requests.length;
+  await api('POST', `/api/threads/${thread}/messages`, { text: 'Look around.' });
+  await until(() => model.requests.length === n + 2, 'the second request');
+  await api('POST', `/api/threads/${thread}/messages`, { text: 'Mind the gap.' });
+  assert.deepEqual(await api('POST', `/api/threads/${thread}/read-now`), { ok: true });
+  const m = await until(async () => { const r = (await msgs(thread))[1]; return r.status !== 'streaming' && r; }, 'the reply');
+  assert.equal(m.status, 'done', m.error);
+  assert.match(said(m), /Read it\.$/);
+  assert.equal(toolParts(m).length, 1);
+  assert.equal(model.requests.length, n + 3);
+  const asked = model.requests.at(-1).messages.map(textOf).join('\n');
+  assert.match(asked, /Look around\.[^]*Mind the gap\./);
+  assert.equal((await msgs(thread)).length, 3, 'no second run');
+  await noSeats();
+});
+
 test('errors of the model are errors, not replies, and one about length makes the conversation shorter', async () => {
   const { thread } = await teammate();
   const bad = { status: 400, error: 'unknown parameter: foo' };

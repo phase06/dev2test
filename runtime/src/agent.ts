@@ -41,8 +41,16 @@ interface Approval extends WaitingCall {
   resolve: (d: Decision) => void;
 }
 
-/** `bot` is the teammate as this run uses it: for a subagent, a copy with its own model. What it may do now, rights() tells. */
-const running = new Map<string, { abort: AbortController; bot: Bot; threadId: string }>();
+interface Run {
+  abort: AbortController;
+  /** Ends only the model call for the present step, while there is one. */
+  step?: AbortController;
+  /** The teammate as this run uses it: for a subagent, a copy with its own model. What it may do now, rights() tells. */
+  bot: Bot;
+  threadId: string;
+  msg: Message;
+}
+const running = new Map<string, Run>();
 const approvals = new Map<string, Approval>();
 const queues = new Map<string, Promise<unknown>>();
 
@@ -77,6 +85,20 @@ export function resolveApproval(id: string, decision: Decision) {
 export function stopThread(threadId: string) {
   for (const r of running.values()) if (r.threadId === threadId) r.abort.abort();
   for (const t of db.threads) if (t.parentId === threadId) stopThread(t.id);
+}
+
+/** Messages that came during a run and that none of its model calls has had. */
+function late(msg: Message) {
+  const all = messages(msg.threadId);
+  return all.slice(all.indexOf(msg) + 1).filter((m) => m.blocked === undefined && !msg.joined?.some((j) => j.id === m.id));
+}
+
+/** Have a conversation's run make its present model call again with the messages that came meanwhile. False when there is no such call or no such message. */
+export function readNow(threadId: string): boolean {
+  const run = [...running.values()].find((r) => r.threadId === threadId && r.step);
+  if (!run || !late(run.msg).length) return false;
+  run.step!.abort();
+  return true;
 }
 
 /** Delete a conversation and its subagents' threads. The caller saves and announces. */
@@ -1076,7 +1098,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     sub ? 'subagent' : prev?.auto ? (prev.auto.by === 'hook' ? 'hook' : 'report') : thread.kind === 'routine' ? 'routine' : thread.kind === 'internal' ? 'teammate' : prev?.author.type === 'bot' ? 'mention' : 'user';
   emit({ type: 'message', message: msg });
   const abort = new AbortController();
-  const run = { abort, bot, threadId };
+  const run: Run = { abort, bot, threadId, msg };
   running.set(msg.id, run);
   emitStatus();
   const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, guides: new Set(), outside: () => outsideIn(thread), delegate: (n, m) => delegate(ctx, n, m), startThread: (title, task, opened) => startThread(ctx, title, task, opened), subagent: (a, started) => subagent(ctx, a, started) };
@@ -1164,16 +1186,22 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const context = () => buildContext(bot, thread, { sys, skills, currentId: msg.id, maxResult, noImages: noVision.has(modelKey), raw: provider.kind === 'anthropic' });
     const over = () => estimateTokens(context()) > budget();
     const foldRun = () => compactRun(ctx, msg, { sys, skills, currentId: msg.id, maxResult }, defs, call, budget());
-    /** Call the model for the next step. When it says that the request is too long, make it shorter and try again. */
-    const nextStep = async (): Promise<ChatResult> => {
+    /** Call the model for the next step. When it says that the request is too long, make it shorter and try again. Nothing when `readNow` cut the call. */
+    const nextStep = async (): Promise<ChatResult | undefined> => {
       const start = msg.parts.length;
       for (let shortened = 0; ; shortened++) {
         const request = context();
         const size = estimateTokens(request);
+        const { signal } = (run.step = new AbortController());
         try {
           quietSince = Date.now();
-          return await call(request, defs, { run: msg.id, onDelta, onNote, onThinking, onThought }).finally(onThought);
+          const res = await call(request, defs, { run: msg.id, signal: AbortSignal.any([abort.signal, signal]), onDelta, onNote, onThinking, onThought }).finally(() => {
+            delete run.step;
+            onThought();
+          });
+          return signal.aborted ? undefined : res;
         } catch (e) {
+          if (signal.aborted) return;
           const refused = tooLong(e);
           if (!refused || abort.signal.aborted) throw e;
           msg.parts.length = start;
@@ -1228,10 +1256,9 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     };
     /** Note which messages the next model call is the first to see. */
     const join = async (step: number) => {
-      const all = messages(threadId);
-      const late = all.slice(all.indexOf(msg) + 1).filter((m) => m.blocked === undefined && !msg.joined?.some((j) => j.id === m.id));
-      const extra = await screen(ctx, late);
-      const seen = late.filter((m) => m.blocked === undefined);
+      const list = late(msg);
+      const extra = await screen(ctx, list);
+      const seen = list.filter((m) => m.blocked === undefined);
       if (!seen.length) return;
       msg.joined = [...(msg.joined ?? []), ...seen.map((m) => ({ id: m.id, step }))];
       extend(attachedSkills(bot, thread, seen, called));
@@ -1249,6 +1276,12 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       msg.stepStarts.push(stepStart);
       await join(msg.stepStarts.length - 1);
       const res = await nextStep();
+      if (!res) {
+        msg.parts.length = stepStart;
+        msg.stepStarts.pop();
+        step--;
+        continue;
+      }
       if (res.stopReason === 'refusal') {
         // A decline can come after partial output; that partial is not a real answer, so drop it.
         msg.parts.length = stepStart;

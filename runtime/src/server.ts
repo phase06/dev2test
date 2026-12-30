@@ -20,7 +20,7 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
 import { MAX_FILE_BYTES, MAX_FILES, attachmentsDir, findAttachment, fromOutside, saveAttachment } from './attachments';
-import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
+import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, readNow, runRoutine, snapshot, stopThread } from './agent';
 import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { isService, webSearch } from './websearch';
@@ -437,6 +437,7 @@ on('POST', '/api/threads/:id/members', ({ params, body }) => {
   return t;
 });
 on('POST', '/api/threads/:id/stop', ({ params }) => (stopThread(params[0]), { ok: true }));
+on('POST', '/api/threads/:id/read-now', ({ params }) => ({ ok: readNow(params[0]) }));
 on('POST', '/api/approvals/:id', ({ params, body }) => {
   if (!['approve', 'deny', 'always', 'conversation'].includes(body.decision)) throw new HttpError(400, 'Unknown decision');
   return { ok: resolveApproval(params[0], body.decision) };
