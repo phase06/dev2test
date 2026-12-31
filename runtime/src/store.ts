@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import type { Bot, Config, Ledger, Message, PluginRecord, Routine, ServerEvent, SignIn, Thread } from './types';
+import type { Bot, Config, Ledger, Message, PluginRecord, Project, Routine, ServerEvent, SignIn, Thread } from './types';
 import { HOME } from './home';
 import { encryptionEnabled, openKey, scrubbedEnv, sealKey } from './secrets';
 
@@ -51,6 +51,7 @@ export const db = {
   threads: load<Thread[]>('threads.json', []),
   routines: load<Routine[]>('routines.json', []),
   plugins: load<PluginRecord[]>('plugins.json', []),
+  projects: load<Project[]>('projects.json', []),
   signIns: [] as SignIn[],
   spend: load<Ledger | null>('spend.json', null) as Ledger,
 };
@@ -139,7 +140,7 @@ export function mayQuoteOutside(thread: Thread, m: Message): boolean {
   );
 }
 
-type Saveable = 'config' | 'bots' | 'threads' | 'routines' | 'plugins' | 'signIns' | 'spend' | `messages/${string}`;
+type Saveable = 'config' | 'bots' | 'threads' | 'routines' | 'plugins' | 'projects' | 'signIns' | 'spend' | `messages/${string}`;
 const dirty = new Set<Saveable>();
 let timer: NodeJS.Timeout | undefined;
 let closed = false;

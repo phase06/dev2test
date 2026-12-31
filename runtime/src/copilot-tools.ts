@@ -1,9 +1,10 @@
 // Copilot CLI's own tools, for a teammate that is set to use them. Copilot carries them out, but each call is one of the
-// run like any other, with the same switches, approvals, plugin hooks and history. Files stay confined to the workspace.
+// run like any other, with the same switches, approvals, plugin hooks and history. Files stay confined to the workspace and the teammate's folders.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Bot } from './types';
 import { db, safePath, wsDir } from './store';
+import { locate, nameIn } from './folders';
 import { ownCall } from './copilot';
 import { pluginFile } from './plugins';
 import { coversOutside, fetches, GUIDE, guidesFor, IMAGE_TYPES, inOutside, MAX_IMAGE_BYTES, type Tool, type ToolCtx } from './tools';
@@ -64,7 +65,7 @@ const SPECS: Spec[] = [
     needs: 'files',
     does: 'Read a file, or list a folder.',
     takes: ['path', 'view_range', 'forceReadLargeFiles'],
-    untrusted: (a, ctx) => !pluginFile(ctx.bot, String(a.path)) && inOutside(ctx.ws, a.path),
+    untrusted: (a, ctx) => !pluginFile(ctx.bot, String(a.path)) && inOutside(ctx.bot, a.path),
     input: (a, find) => ({ ...a, path: find(a.path) }),
     files: (a) => [a.path],
   },
@@ -73,7 +74,7 @@ const SPECS: Spec[] = [
     needs: 'files',
     does: 'Search the text of files in the workspace.',
     takes: ['pattern', 'paths', 'path', 'output_mode', 'glob', 'type', '-i', '-A', '-B', '-C', '-n', 'head_limit', 'multiline'],
-    untrusted: (a, ctx) => pathsOf(a).some((p) => !pluginFile(ctx.bot, String(p)) && coversOutside(ctx.ws, p)),
+    untrusted: (a, ctx) => pathsOf(a).some((p) => !pluginFile(ctx.bot, String(p)) && coversOutside(ctx.bot, p)),
     input: searchIn,
     files: pathsOf,
   },
@@ -119,11 +120,11 @@ const SPECS: Spec[] = [
   { names: ['sql'], does: "Keep the session's to-do list, in a small database of its own.", takes: ['description', 'query'] },
 ];
 
-/** Give a path its place in the workspace, and refuse one that is outside. What only reads may also use plugins, and output that Copilot put aside. */
+/** Give a path its place in the workspace or a folder, and refuse one that is outside. What only reads may also use plugins, and output that Copilot put aside. */
 const finder = (ctx: ToolCtx, reads: boolean, tmp?: string): Find => (p) => {
   const file = path.resolve(ctx.ws, String(p ?? '.'));
   if (reads && tmp && file.startsWith(tmp + path.sep)) return safePath(tmp, file);
-  return (reads && pluginFile(ctx.bot, file)) || safePath(ctx.ws, file);
+  return (reads && pluginFile(ctx.bot, file)) || locate(ctx.bot, file).file;
 };
 const works = (find: Find, p: unknown) => {
   try {
@@ -135,13 +136,11 @@ const works = (find: Find, p: unknown) => {
 
 /** What Crew's own file tools give with a result too: a project's instructions, and an image to keep in the conversation. */
 async function extras(ctx: ToolCtx, files: unknown[], viewed: boolean) {
-  const inWorkspace = files.filter((p) => works((f) => safePath(ctx.ws, String(f)), p));
-  const guides = inWorkspace.map((p) => guidesFor(ctx, p)).join('');
+  const own = files.filter((p) => works((f) => locate(ctx.bot, f).file, p));
+  const guides = own.map((p) => guidesFor(ctx, p)).join('');
   const images: string[] = [];
-  for (const p of viewed ? inWorkspace.map(String) : []) {
-    const file = path.resolve(ctx.ws, p);
-    if (IMAGE_TYPES[path.extname(file).toLowerCase()] && (await fs.stat(file)).size <= MAX_IMAGE_BYTES) images.push(path.relative(ctx.ws, file));
-  }
+  for (const at of viewed ? own.map((p) => locate(ctx.bot, p)) : [])
+    if (IMAGE_TYPES[path.extname(at.file).toLowerCase()] && (await fs.stat(at.file)).size <= MAX_IMAGE_BYTES) images.push(nameIn(at, at.file));
   return { guides, images };
 }
 

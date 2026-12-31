@@ -178,7 +178,21 @@ function UsageBadge({ u, cost }: { u: NonNullable<Message['usage']>; cost?: numb
   );
 }
 
-function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot?: Bot; onOpenThread: (id: string) => void }) {
+/** What `by` did with a message that came while it was writing a reply. `thinking`: a model call is under way, which can begin again with the message. */
+type Mid = { by: string; read: boolean; thinking?: boolean };
+function midReply(list: Message[]): Map<string, Mid> {
+  const found = new Map<string, Mid>();
+  list.forEach((reply, i) => {
+    const by = reply.author.name;
+    for (const j of reply.joined ?? []) found.set(j.id, { by, read: true });
+    if (reply.status !== 'streaming') return;
+    const thinking = !reply.parts.some((p) => p.type === 'tool' && ['pending', 'running', 'approval'].includes(p.status));
+    for (const m of list.slice(i + 1)) if (m.author.type !== 'bot' && m.blocked === undefined && !found.has(m.id)) found.set(m.id, { by, read: false, thinking });
+  });
+  return found;
+}
+
+function MessageRow({ m, mid, rt, bot, onOpenThread }: { m: Message; mid?: Mid; rt: Runtime; bot?: Bot; onOpenThread: (id: string) => void }) {
   const working = m.status === 'streaming';
   const foldAt = m.runSummary?.upTo ?? m.clearedUpTo;
   const restart = <div className="divider small"><span>Continued after a restart</span></div>;
@@ -195,6 +209,10 @@ function MessageRow({ m, rt, bot, onOpenThread }: { m: Message; rt: Runtime; bot
           {bot?.role && <span>{bot.role}</span>}
           {m.auto?.by === 'hook' && <span>Written by a plugin, not by you</span>}
           <time>{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+          {mid && <span>{mid.read ? `Read by ${mid.by} during the reply above` : `Not read yet · ${mid.by} reads it at the next step`}</span>}
+          {mid?.thinking && (
+            <button className="btn sm" onClick={() => rt.client.post(`/api/threads/${m.threadId}/read-now`).catch(() => {})} title="Stops what the model is thinking or writing and starts this step again with the message. What it had not finished is lost, and its tokens still count.">Read now</button>
+          )}
           {m.usage && <UsageBadge u={m.usage} cost={m.cost} />}
         </div>
         {m.files && <MessageFiles rt={rt} threadId={m.threadId} files={m.files} />}
@@ -432,6 +450,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
     if (menu) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [listId, active, draft, !menu]);
 
+  const mid = midReply(msgs ?? []);
   const kind = thread.parentId ? 'Subagent' : { dm: 'Direct message', chat: 'Thread', group: 'Group chat', routine: 'Routine runs', internal: 'Bot-to-bot delegation' }[thread.kind];
   return (
     <div className={`chat ${dropping ? 'dropping' : ''}`} {...drop}>
@@ -474,7 +493,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
         {msgs?.map((m, i) => (
           <Fragment key={m.id}>
             {thread.summary?.count === i && i > 0 && <div className="divider"><span>Teammates see a summary of everything above this line</span></div>}
-            <MessageRow m={m} rt={rt} bot={rt.bots.find((b) => b.id === m.author.id)} onOpenThread={onOpenThread} />
+            <MessageRow m={m} mid={mid.get(m.id)} rt={rt} bot={rt.bots.find((b) => b.id === m.author.id)} onOpenThread={onOpenThread} />
           </Fragment>
         ))}
       </div>
@@ -523,7 +542,7 @@ export function Chat({ rt, thread, onEditBot, onOpenThread, onNewThread, onInvit
               }}
               rows={1}
               value={draft}
-              placeholder={thread.kind === 'group' ? 'Message the team — @mention to address someone' : `Message ${members[0]?.name ?? ''}`}
+              placeholder={busy ? `Message ${thread.kind === 'group' ? 'the team' : members[0]?.name ?? ''}: add something now, it is read at the next step` : thread.kind === 'group' ? 'Message the team — @mention to address someone' : `Message ${members[0]?.name ?? ''}`}
               role="combobox"
               aria-autocomplete="list"
               aria-expanded={!!menu}

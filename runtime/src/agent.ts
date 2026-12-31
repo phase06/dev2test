@@ -8,6 +8,8 @@ import { openTodos } from './todos';
 import { usesCopilotTools } from './copilot-tools';
 import { chat, estimateTokens, IMAGE_TOKENS, ProviderError, tooLong, whyDeclined, type ChatMsg, type ChatResult, type ImageInput, type Opts, type ToolDef, type Used } from './providers';
 import { HOME, closeStore, current, db, dropMessages, emit, flush, mayQuoteOutside, messages, newId, outsideReport, safePath, save, savedAt, teamMemory, wsDir } from './store';
+import { foldersOf, locate, missingProjects } from './folders';
+import { readyProjects, tidyWorktrees } from './worktrees';
 import { attachmentsDir, dropAttachments, filesNote, placeAttachments } from './attachments';
 import { GUIDE_LINE, IMAGE_TYPES, MAX_IMAGE_BYTES, clip, closeTab, endJobs, resolveModel, toolsFor, turnedOff, type Tool, type ToolCtx } from './tools';
 import { calledSkills, findAgent, hooksFor, pluginPrompt, type Agent } from './plugins';
@@ -41,10 +43,25 @@ interface Approval extends WaitingCall {
   resolve: (d: Decision) => void;
 }
 
-/** `bot` is the teammate as this run uses it: for a subagent, a copy with its own model. What it may do now, rights() tells. */
-const running = new Map<string, { abort: AbortController; bot: Bot; threadId: string }>();
+interface Run {
+  abort: AbortController;
+  /** Ends only the model call for the present step, while there is one. */
+  step?: AbortController;
+  /** The teammate as this run uses it: for a subagent, a copy with its own model. What it may do now, rights() tells. */
+  bot: Bot;
+  threadId: string;
+  msg: Message;
+}
+const running = new Map<string, Run>();
 const approvals = new Map<string, Approval>();
 const queues = new Map<string, Promise<unknown>>();
+
+/** Remove the worktrees that nobody needs, except where a teammate is at work. */
+export const tidyProjects = () =>
+  tidyWorktrees((botId) => [...running.values()].some((r) => r.bot.id === botId)).catch((e) => console.error(`Could not tidy up worktrees: ${e?.message || e}`));
+
+const untilStopped = (work: Promise<unknown>, signal: AbortSignal) =>
+  Promise.race([work, new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('Stopped by the user.')), { once: true }))]);
 
 export function snapshot(): StatusSnapshot {
   const bots: Record<string, BotStatus> = {};
@@ -79,6 +96,20 @@ export function stopThread(threadId: string) {
   for (const t of db.threads) if (t.parentId === threadId) stopThread(t.id);
 }
 
+/** Messages that came during a run and that none of its model calls has had. */
+function late(msg: Message) {
+  const all = messages(msg.threadId);
+  return all.slice(all.indexOf(msg) + 1).filter((m) => m.blocked === undefined && !msg.joined?.some((j) => j.id === m.id));
+}
+
+/** Have a conversation's run make its present model call again with the messages that came meanwhile. False when there is no such call or no such message. */
+export function readNow(threadId: string): boolean {
+  const run = [...running.values()].find((r) => r.threadId === threadId && r.step);
+  if (!run || !late(run.msg).length) return false;
+  run.step!.abort();
+  return true;
+}
+
 /** Delete a conversation and its subagents' threads. The caller saves and announces. */
 export function deleteThread(threadId: string) {
   stopThread(threadId);
@@ -102,13 +133,36 @@ const textOf = (m: Message) =>
     .join('\n')
     .trim();
 
+/** What the system prompt says of a teammate's projects, '' without any, and whether there is one it can use. */
+function projectsPrompt(bot: Bot) {
+  const folders = foldersOf(bot);
+  const own = folders.filter((f) => f.project.worktrees);
+  const gone = missingProjects(bot);
+  const container = bot.isolation === 'container';
+  const text = [
+    folders.length &&
+      `The user gave you these projects to work on:
+${folders.map((f) => `- ${f.project.name}: ${f.as}${f.project.worktrees ? `, your own git worktree of the user's checkout ${f.project.dir}, ${f.branch ? `on branch ${f.branch}` : 'on no branch'}` : f.as === f.dir ? '' : ` (on "${db.config.name}" it is ${f.dir})`}`).join('\n')}
+They are what the user means by the project, the code or the files: the first one, unless they say otherwise. Work on them in place: give file tools the full path, and \`cd\` there in the shell. Keep your own notes and drafts in your workspace.`,
+    own.length &&
+      `Teammates on a project with git worktrees each have their own, so nobody overwrites anybody. To read a teammate's work, look at its branch, which begins with crew/. The user does not see your changes until they are committed on your branch and merged: commit work that is done, and name the branch in your reply. If the user has gone on since (the first line of \`git worktree list\` has their commit), merge that commit into your branch before you begin something new. Do not change the user's checkout or branches that are not yours. Do not use git stash, whose list is shared with the user: commit unfinished work instead. Files that git ignores, such as .env and node_modules, are not in a new worktree, so install what you need.${
+        container ? " In your container these fail: git stash, git gc, deleting a branch, and making one whose name does not begin with crew/. `git push -u` pushes, but can't save the upstream." : ''
+      }`,
+    gone.length &&
+      `The user also gave you projects that you cannot use now. Say so if the work needs them, and do not work in another copy instead:\n${gone.map((f) => `- ${f.project.name} (${f.project.dir}): ${f.why}`).join('\n')}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return { text, usable: folders.length > 0 };
+}
+
 /**
  * The system prompt in two parts, built once per run and reused for every step so the prompt cache
  * keeps hitting. The first part changes only when the bot or team is edited; the second holds
  * memory and the thread summary, which change between runs. Nothing here may change per request
  * (no clock time): any byte that changes invalidates the cache for everything after it.
  */
-function systemPrompt(bot: Bot, thread: Thread, agent?: Agent): [string, string] {
+function systemPrompt(bot: Bot, thread: Thread, projects: ReturnType<typeof projectsPrompt>, agent?: Agent): [string, string] {
   const ws = wsDir(bot.id);
   let memory = '';
   try {
@@ -132,15 +186,16 @@ function systemPrompt(bot: Bot, thread: Thread, agent?: Agent): [string, string]
               ? `This is a thread with the user about "${thread.title}". You see only what is said here, not your other conversations with them. A message prefixed with [${bot.name}] is the task you wrote when they asked you to open this thread.`
               : 'This is a direct conversation with the user.';
   const own = usesCopilotTools(bot);
+  const below = projects.usable ? ' and the folders below' : '';
   const stable = [
     `You are ${bot.name}${bot.role ? `, ${bot.role}` : ''} — an AI teammate in Crew. You are a colleague who finishes work, not a chatbot that describes it.`,
     bot.instructions.trim(),
     `## Your computer
 ${
   bot.isolation === 'container'
-    ? `You have your own Linux container (image ${db.config.sandbox.image}${db.config.sandbox.network ? '' : ', no network access'}) on "${db.config.name}". Shell commands run inside it, starting in /workspace, which is your persistent workspace; everything outside /workspace is reset when the container is rebuilt. File tools take paths relative to the workspace.`
-    : `You run directly on "${db.config.name}" (${os.platform()} ${os.arch()}). Your workspace directory is ${ws}; file tools are confined to it and shell commands start there${own ? ', whatever other folder is given as the current one. A command you leave running is stopped when you finish your reply' : ''}.`
-} Use your tools to actually do the task, verify the result, then report briefly: what you did, where the output is, and anything the user must decide. If something is ambiguous but low-risk, make a sensible choice and say so. To look at an image (a chart you made, a screenshot, a design), open it with ${own ? 'view' : 'read_file'}. For the exact time, run \`date\`.`,
+    ? `You have your own Linux container (image ${db.config.sandbox.image}${db.config.sandbox.network ? '' : ', no network access'}) on "${db.config.name}". Shell commands run inside it, starting in /workspace, which is your persistent workspace; everything outside /workspace${below} is reset when the container is rebuilt. File tools take paths relative to the workspace.`
+    : `You run directly on "${db.config.name}" (${os.platform()} ${os.arch()}). Your workspace directory is ${ws}; file tools are confined to it${below} and shell commands start ${projects.usable ? 'in the workspace' : 'there'}${own ? ', whatever other folder is given as the current one. A command you leave running is stopped when you finish your reply' : ''}.`
+} Use your tools to actually do the task, verify the result, then report briefly: what you did, where the output is, and anything the user must decide. If something is ambiguous but low-risk, make a sensible choice and say so. To look at an image (a chart you made, a screenshot, a design), open it with ${own ? 'view' : 'read_file'}. For the exact time, run \`date\`.${projects.text && `\n\n${projects.text}`}`,
     bot.tools.files
       ? `## Working on code
 Find your way with ${own ? 'rg and glob' : 'search'}, and read only the parts of long files that you need. Keep to the style of the code around your change, and run the project's own tests or build before you say that it works.
@@ -184,9 +239,9 @@ const segmentsOf = (m: Message): Part[][] => {
   return segs;
 };
 
-function loadImage(dir: string, rel: string): ImageInput | null {
+function loadImage(find: () => string): ImageInput | null {
   try {
-    const f = safePath(dir, rel);
+    const f = find();
     const mediaType = IMAGE_TYPES[path.extname(f).toLowerCase()];
     if (!mediaType || fs.statSync(f).size > MAX_IMAGE_BYTES) return null;
     return { mediaType, data: fs.readFileSync(f).toString('base64') };
@@ -225,7 +280,6 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
     { role: 'system', content: o.sys[0] },
     { role: 'system', content: o.sys[1] },
   ];
-  const ws = wsDir(bot.id);
   const live = liveMessages(thread);
   const mine = (m: Message) => m.author.type === 'bot' && m.author.id === bot.id;
   // Replayed where one of my runs first saw them, so that every later request has them in the same place.
@@ -235,7 +289,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
     const unseen = o.noImages && pictures.length ? '[images not shown: this model does not accept images]' : '';
     const said = [filesNote(m.files), unseen, textOf(m) + (o.skills.get(m.id) ?? '')].filter(Boolean).join('\n\n');
     if (!said) return;
-    const images = o.noImages ? [] : pictures.map((f) => loadImage(attachmentsDir(thread.id), f.id)).filter((x): x is ImageInput => !!x);
+    const images = o.noImages ? [] : pictures.map((f) => loadImage(() => safePath(attachmentsDir(thread.id), f.id))).filter((x): x is ImageInput => !!x);
     const text = outsideReport(m) ? wrapUntrusted('subagent', said) : said;
     const plain = (thread.kind === 'dm' || thread.kind === 'chat') && m.author.type === 'user';
     out.push({ role: 'user', content: plain ? text : `[${m.author.name}]: ${text}`, ...(images.length ? { images } : {}) });
@@ -278,7 +332,7 @@ function buildContext(bot: Bot, thread: Thread, o: CtxOpts): ChatMsg[] {
           let images: ImageInput[] | undefined;
           if (c.images?.length) {
             // Images are sent only while the run that produced them is in progress.
-            if (current && !cleared && !o.noImages) images = c.images.map((p) => loadImage(ws, p)).filter((x): x is ImageInput => !!x);
+            if (current && !cleared && !o.noImages) images = c.images.map((p) => loadImage(() => locate(bot, p).file)).filter((x): x is ImageInput => !!x);
             else content += `\n[image${c.images.length > 1 ? 's' : ''} not shown: ${c.images.join(', ')} — open with ${usesCopilotTools(bot) ? 'view' : 'read_file'} to look again]`;
           }
           out.push({ role: 'tool', toolCallId: c.id, content, ...(images?.length ? { images } : {}) });
@@ -839,7 +893,7 @@ async function review(part: ToolPart, tool: Tool, args: object, msg: Message, { 
       user: chain.flatMap((t) => wordsIn(t).map((m) => textOf(m) || '(files, without words)')),
       requests: chain.flatMap((t) => requestsIn(t, bot).map(textOf)),
       teammate: bot,
-      runsIn: { container: bot.isolation === 'container', network: db.config.sandbox.network, os: os.platform(), workspace: ws, crewData: HOME },
+      runsIn: { container: bot.isolation === 'container', network: db.config.sandbox.network, os: os.platform(), workspace: ws, folders: foldersOf(bot).map((f) => f.as), crewData: HOME },
       outside: outsideIn(thread),
       earlier: msg.parts.slice(0, msg.parts.indexOf(part)).filter((p): p is ToolPart => p.type === 'tool'),
       action: { def: tool.def, mcp: tool.mcp, args },
@@ -1076,7 +1130,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     sub ? 'subagent' : prev?.auto ? (prev.auto.by === 'hook' ? 'hook' : 'report') : thread.kind === 'routine' ? 'routine' : thread.kind === 'internal' ? 'teammate' : prev?.author.type === 'bot' ? 'mention' : 'user';
   emit({ type: 'message', message: msg });
   const abort = new AbortController();
-  const run = { abort, bot, threadId };
+  const run: Run = { abort, bot, threadId, msg };
   running.set(msg.id, run);
   emitStatus();
   const ctx: ToolCtx = { bot, thread, runId: msg.id, ws: wsDir(bot.id), signal: abort.signal, depth, guides: new Set(), outside: () => outsideIn(thread), delegate: (n, m) => delegate(ctx, n, m), startThread: (title, task, opened) => startThread(ctx, title, task, opened), subagent: (a, started) => subagent(ctx, a, started) };
@@ -1091,6 +1145,8 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       if (why) throw new LimitReached(why);
     };
     checkLimit();
+    await untilStopped(readyProjects(bot, () => [...running.values()].every((r) => r === run || r.bot.id !== bot.id)), abort.signal);
+    const projects = projectsPrompt(bot);
     if (!thread.parentId && !thread.sessions?.[bot.id] && hooksFor(bot, 'sessionStart').length) {
       const { session = [] } = await fire(ctx, 'sessionStart', {});
       thread.sessions = { ...thread.sessions, [bot.id]: session };
@@ -1107,7 +1163,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const defs = tools.map((t) => t.def);
     const toolTokens = Math.ceil(JSON.stringify(defs).length / 4);
     const modelKey = `${provider.id}\u0000${bot.model}`;
-    let sys = systemPrompt(bot, thread, sub?.agent); // changes only when the history is folded, so that steps hit the cache
+    let sys = systemPrompt(bot, thread, projects, sub?.agent); // changes only when the history is folded, so that steps hit the cache
     const sysTokens = () => Math.ceil((sys[0].length + sys[1].length) / 4);
     /** What the instructions and the conversation may take together. */
     const budget = () => Math.min(db.config.contextTokens, (mostTokens.get(modelKey) ?? Infinity) - toolTokens);
@@ -1117,7 +1173,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
         if (abort.signal.aborted) throw e;
         console.error(`Could not summarise "${thread.title}": ${e?.message || e}`); // carry on with the capped window
       });
-      sys = systemPrompt(bot, thread, sub?.agent);
+      sys = systemPrompt(bot, thread, projects, sub?.agent);
     };
     await foldHistory();
     const called = new Set<string>();
@@ -1164,16 +1220,22 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     const context = () => buildContext(bot, thread, { sys, skills, currentId: msg.id, maxResult, noImages: noVision.has(modelKey), raw: provider.kind === 'anthropic' });
     const over = () => estimateTokens(context()) > budget();
     const foldRun = () => compactRun(ctx, msg, { sys, skills, currentId: msg.id, maxResult }, defs, call, budget());
-    /** Call the model for the next step. When it says that the request is too long, make it shorter and try again. */
-    const nextStep = async (): Promise<ChatResult> => {
+    /** Call the model for the next step. When it says that the request is too long, make it shorter and try again. Nothing when `readNow` cut the call. */
+    const nextStep = async (): Promise<ChatResult | undefined> => {
       const start = msg.parts.length;
       for (let shortened = 0; ; shortened++) {
         const request = context();
         const size = estimateTokens(request);
+        const { signal } = (run.step = new AbortController());
         try {
           quietSince = Date.now();
-          return await call(request, defs, { run: msg.id, onDelta, onNote, onThinking, onThought }).finally(onThought);
+          const res = await call(request, defs, { run: msg.id, signal: AbortSignal.any([abort.signal, signal]), onDelta, onNote, onThinking, onThought }).finally(() => {
+            delete run.step;
+            onThought();
+          });
+          return signal.aborted ? undefined : res;
         } catch (e) {
+          if (signal.aborted) return;
           const refused = tooLong(e);
           if (!refused || abort.signal.aborted) throw e;
           msg.parts.length = start;
@@ -1228,10 +1290,9 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     };
     /** Note which messages the next model call is the first to see. */
     const join = async (step: number) => {
-      const all = messages(threadId);
-      const late = all.slice(all.indexOf(msg) + 1).filter((m) => m.blocked === undefined && !msg.joined?.some((j) => j.id === m.id));
-      const extra = await screen(ctx, late);
-      const seen = late.filter((m) => m.blocked === undefined);
+      const list = late(msg);
+      const extra = await screen(ctx, list);
+      const seen = list.filter((m) => m.blocked === undefined);
       if (!seen.length) return;
       msg.joined = [...(msg.joined ?? []), ...seen.map((m) => ({ id: m.id, step }))];
       extend(attachedSkills(bot, thread, seen, called));
@@ -1249,6 +1310,12 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
       msg.stepStarts.push(stepStart);
       await join(msg.stepStarts.length - 1);
       const res = await nextStep();
+      if (!res) {
+        msg.parts.length = stepStart;
+        msg.stepStarts.pop();
+        step--;
+        continue;
+      }
       if (res.stopReason === 'refusal') {
         // A decline can come after partial output; that partial is not a real answer, so drop it.
         msg.parts.length = stepStart;
@@ -1330,6 +1397,7 @@ export async function runBot(botId: string, threadId: string, depth: number, sub
     });
     running.delete(msg.id);
     emitStatus();
+    void tidyProjects();
   }
   if (msg.status === 'done') route(thread, msg);
   if (msg.status === 'stopped') return { status: 'stopped', text: `${sub ? '[The user stopped this subagent before it finished.]\n' : ''}${textOf(msg)}`.trim() };

@@ -747,6 +747,86 @@ test('a message that arrives during the last step of a run gets a run of its own
   assert.deepEqual(mock.requests.at(-1).messages.slice(-3).map(contentOf), ['first', 'late one', 'late two']);
 });
 
+const readNow = async (t) => (await api('POST', `/api/threads/${t}/read-now`)).ok;
+
+test('"Read now" ends a model call that thinks, and makes it again with the message, in the same reply', async () => {
+  const t = await dm(await newBot());
+  mock.requests.length = 0;
+  mock.reasons = () => ({ reasoning: `Thought ${mock.requests.length}.` });
+  mock.holdAnswer = true;
+  try {
+    await send(t, 'a long question');
+    await until(async () => (await lastBot(t))?.parts[0]?.text === 'Thought 1.', 'the thinking');
+    const added = await send(t, play('with it'));
+    assert.equal(await readNow(t), true);
+    await until(async () => (await lastBot(t)).parts[0]?.text === 'Thought 2.', 'the second call');
+    assert.equal(await readNow(t), false, 'pressed again, there is nothing left to read');
+    mock.holdAnswer = false;
+    const reply = await says(t, 'with it');
+    await quiet(t, 1);
+    assert.deepEqual(reply.parts.map((p) => p.text), ['Thought 2.', 'with it'], 'nothing is left of the call that was cut');
+    assert.deepEqual([reply.joined, reply.stepStarts], [[{ id: added.id, step: 0 }], [0]]);
+    assert.equal(mock.requests.length, 2);
+    assert.deepEqual(mock.requests[1].messages.slice(-2).map(contentOf), ['a long question', play('with it')]);
+    assertStable(mock.requests);
+  } finally {
+    delete mock.reasons;
+    mock.holdAnswer = false;
+  }
+});
+
+test('"Read now" keeps the finished steps, and the step it does again is not one of the 50', async () => {
+  const t = await dm(await newBot());
+  const look = one('list_dir', {});
+  await send(t, play(look, { hang: true }));
+  await until(async () => tools(await lastBot(t))[0]?.status === 'done' && (await lastBot(t)).stepStarts.length === 2, 'the second step');
+  const added = await send(t, play(...Array(48).fill(look), 'the 50th step'));
+  assert.equal(await readNow(t), true);
+  const reply = await says(t, 'the 50th step');
+  assert.deepEqual([reply.joined, reply.stepStarts.length, tools(reply).length], [[{ id: added.id, step: 1 }], 50, 49]);
+});
+
+test('"Read now" cuts nothing when there is no message to read', async () => {
+  const t = await dm(await newBot());
+  assert.equal(await readNow(t), false, 'nobody is at work');
+  mock.requests.length = 0;
+  await send(t, play({ gate: 'nothing-new', text: 'kept' }));
+  await until(() => mock.requests.length === 1, 'the call');
+  assert.equal(await readNow(t), false);
+  open('nothing-new');
+  await says(t, 'kept');
+  assert.equal(mock.requests.length, 1);
+});
+
+test('"Read now" leaves a running command alone, and the next step has the message', async () => {
+  const t = await dm(await newBot());
+  mock.requests.length = 0;
+  await send(t, play(one('shell', { command: 'sleep 1; echo survived' })));
+  await until(async () => tools(await lastBot(t))[0]?.status === 'running', 'the command');
+  const added = await send(t, play('saw it'));
+  assert.equal(await readNow(t), false);
+  const reply = await says(t, 'saw it');
+  await quiet(t, 1);
+  assert.equal(tools(reply)[0].status, 'done');
+  assert.match(tools(reply)[0].result, /survived/);
+  assert.deepEqual(reply.joined, [{ id: added.id, step: 1 }]);
+  assert.equal(mock.requests.length, 2);
+});
+
+test('Stop still stops a reply after "Read now"', async () => {
+  const t = await dm(await newBot());
+  mock.requests.length = 0;
+  await send(t, play({ hang: true }));
+  await until(() => mock.requests.length === 1, 'the call');
+  await send(t, play({ hang: true }, 'never'));
+  assert.equal(await readNow(t), true);
+  await until(() => mock.requests.length === 2, 'the second call');
+  await api('POST', `/api/threads/${t}/stop`);
+  assert.equal((await until(async () => { const m = await lastBot(t); return m.status !== 'streaming' && m; }, 'the end')).status, 'stopped');
+  await quiet(t, 1);
+  assert.equal(mock.requests.length, 2);
+});
+
 test('in a group a message seen during a run still gets the teammate it is for, once', async () => {
   const [a, b] = [await newBot(), await newBot()];
   const g = (await api('POST', '/api/threads', { members: [a.id, b.id] })).id;
@@ -1130,6 +1210,21 @@ test('Cursor and Claude Code hooks each get their own names, and paths and secre
     assert.deepEqual([r.env.CURSOR_PLUGIN_ROOT, r.env.CLAUDE_PLUGIN_ROOT, r.env.CURSOR_PROJECT_DIR, r.env.CLAUDE_PROJECT_DIR, r.env.CREW_BOT], [root, root, ws, ws, bot.name]);
     assert.deepEqual([r.env.CREW_SECRET_KEY, r.env.KIT_KEY], [undefined, undefined], 'no secrets');
     assert.equal(slashed(r.cwd), /^stop$/i.test(r.event) ? ws : root);
+  }
+});
+
+test("hooks get a teammate's folders as roots, and the text of files there", async () => {
+  const app = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'crew-app-'));
+  try {
+    write(app, { 'a.txt': 'in the project' });
+    const p = await hooked({ beforeReadFile: [['']] });
+    const project = await api('POST', '/api/projects', { dir: app });
+    const bot = await newBot({ plugins: [p.name], projects: [project.id] });
+    await settle(await dm(bot), play(one('read_file', { path: path.join(app, 'a.txt') }), 'ok'));
+    const [{ i }] = p.ran();
+    assert.deepEqual([i.workspace_roots, i.file_path, i.content], [[slashed(wsOf(bot)), slashed(app)], `${slashed(app)}/a.txt`, 'in the project']);
+  } finally {
+    fs.rmSync(app, { recursive: true, force: true });
   }
 });
 

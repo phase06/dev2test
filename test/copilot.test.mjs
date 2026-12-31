@@ -235,6 +235,25 @@ test('Stop ends a model call and its process', async () => {
   await noSeats();
 });
 
+test('"Read now" ends a model call and its process, and a new one has the whole conversation', async () => {
+  const { thread } = await teammate();
+  model.script = [[['crew-list_dir', {}]], { hang: true }, 'Read it.'];
+  const n = model.requests.length;
+  await api('POST', `/api/threads/${thread}/messages`, { text: 'Look around.' });
+  await until(() => model.requests.length === n + 2, 'the second request');
+  await api('POST', `/api/threads/${thread}/messages`, { text: 'Mind the gap.' });
+  assert.deepEqual(await api('POST', `/api/threads/${thread}/read-now`), { ok: true });
+  const m = await until(async () => { const r = (await msgs(thread))[1]; return r.status !== 'streaming' && r; }, 'the reply');
+  assert.equal(m.status, 'done', m.error);
+  assert.match(said(m), /Read it\.$/);
+  assert.equal(toolParts(m).length, 1);
+  assert.equal(model.requests.length, n + 3);
+  const asked = model.requests.at(-1).messages.map(textOf).join('\n');
+  assert.match(asked, /Look around\.[^]*Mind the gap\./);
+  assert.equal((await msgs(thread)).length, 3, 'no second run');
+  await noSeats();
+});
+
 test('errors of the model are errors, not replies, and one about length makes the conversation shorter', async () => {
   const { thread } = await teammate();
   const bad = { status: 400, error: 'unknown parameter: foo' };
@@ -383,6 +402,31 @@ test('its file tools stay in the workspace, and a project there can\'t bring hoo
   assert.ok(toolParts(m).slice(0, 4).every((p) => /outside the workspace/.test(p.result)));
   assert.doesNotMatch(JSON.stringify(requests), /TOP-SECRET/);
   assert.ok(!fs.existsSync(path.join(home, 'out.txt')) && !fs.existsSync(path.join(home, 'moved.txt')) && fs.existsSync(path.join(ws, 'in.txt')) && !fs.existsSync(mark));
+});
+
+test('its file tools work in the teammate\'s folders too, and nowhere else', async () => {
+  const app = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-copilot-app-')));
+  try {
+    fs.writeFileSync(path.join(app, 'AGENTS.md'), 'Tabs, not spaces.');
+    fs.writeFileSync(path.join(app, 'chart.png'), Buffer.from(PNG, 'base64'));
+    const project = await api('POST', '/api/projects', { dir: app });
+    const { thread } = await own({ projects: [project.id], guard: false });
+    const { m, requests } = await play(thread, 'Go.',
+      [patch(path.join(app, 'made.txt'), 'MADE')],
+      [['rg', { pattern: 'MADE', paths: [app] }]],
+      [['view', { path: path.join(app, 'chart.png') }]],
+      [patch(`${app}/../out.txt`, 'x')],
+      'ok');
+    assert.equal(m.status, 'done', m.error);
+    assert.deepEqual(toolParts(m).map((p) => p.status), ['done', 'done', 'done', 'error'], JSON.stringify(toolParts(m)));
+    assert.equal(fs.readFileSync(path.join(app, 'made.txt'), 'utf8'), 'MADE\n');
+    const [made, found] = results(requests.at(-1));
+    assert.ok(made.includes(`[Project instructions: ${app}/AGENTS.md]\nTabs, not spaces.`));
+    assert.match(found, /made\.txt/);
+    assert.deepEqual(toolParts(m)[2].images, [`${app}/chart.png`]);
+  } finally {
+    fs.rmSync(app, { recursive: true, force: true });
+  }
 });
 
 test('the teammate\'s switches, Read-only and a container apply to them', async () => {

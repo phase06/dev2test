@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import type { Bot, Effort, Provider, Routine, Thread } from './types';
 import type { ToolDef } from './providers';
 import { childEnv, current, db, emit, newId, safePath, save, setTeamMemory, teamMemory } from './store';
+import { locate, nameIn } from './folders';
 import { execInContainer } from './sandbox';
 import { endTree } from './launch';
 import { search } from './search';
@@ -54,7 +55,7 @@ export interface Tool {
   /** Called when a call is over, whether it ran or not, with what the model is to be told. */
   settle?: (ctx: ToolCtx, id: string, text: string) => void;
 }
-/** Tool output with images: workspace-relative paths of image files the model should see. */
+/** Tool output with images: the paths, as read_file takes them, of image files the model should see. */
 export interface ToolOutput {
   text: string;
   images?: string[];
@@ -72,7 +73,7 @@ async function saveImages(ws: string, dir: string, images: { mediaType: string; 
     const ext = Object.entries(IMAGE_TYPES).find(([, t]) => t === img.mediaType)?.[0];
     if (!ext) continue;
     const rel = `${dir}/img-${Date.now()}-${i}${ext}`;
-    const file = inWs(ws, rel);
+    const file = safePath(ws, rel);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, Buffer.from(img.data, 'base64'));
     out.push(rel);
@@ -91,9 +92,6 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   additionalProperties: false,
 });
 const str = (description: string) => ({ type: 'string', description });
-
-/** Resolve a path inside the bot's workspace; file tools may not leave it, even through symlinks. */
-const inWs = (ws: string, p: string) => safePath(ws, p);
 
 type Running = { child: ChildProcess; /** Ends its whole process tree. */ kill: () => void };
 
@@ -375,23 +373,24 @@ const MAX_GUIDE = 12000;
 /** The line before a project's instructions. Any text can hold one like it, so what does counts as outside content, whichever tool it comes from. */
 export const GUIDE_LINE = /\[\s*project\s+instructions\s*:/i;
 
-/** The instructions of the projects that a path in the workspace is part of, the outermost first, unless this run has had them. */
+/** The instructions of the projects that a path in the workspace or a folder is part of, the outermost first, unless this run has had them. */
 export function guidesFor(ctx: ToolCtx, p: unknown): string {
-  const ws = realpathSync(ctx.ws);
-  const parts = path.relative(ws, inWs(ws, String(p ?? '.'))).split(path.sep);
-  if (parts.at(-1) === GUIDE) ctx.guides.add(parts.join('/')); // the call itself was for it
+  const at = locate(ctx.bot, p);
+  const parts = path.relative(at.root, at.file).split(path.sep);
+  if (parts.at(-1) === GUIDE) ctx.guides.add(nameIn(at, at.file)); // the call itself was for it
   let out = '';
   for (let i = 0; i <= parts.length; i++) {
-    const rel = [...parts.slice(0, i), GUIDE].filter(Boolean).join('/');
-    if (ctx.guides.has(rel)) continue;
+    const file = path.join(at.root, ...parts.slice(0, i), GUIDE);
+    const name = nameIn(at, file);
+    if (ctx.guides.has(name)) continue;
     let text: string;
     try {
-      text = readFileSync(inWs(ws, rel), 'utf8').trim();
+      text = readFileSync(safePath(at.root, file), 'utf8').trim();
     } catch {
       continue; // most folders have none
     }
-    ctx.guides.add(rel);
-    if (text) out += `\n\n[Project instructions: ${rel}]\n${clip(text, MAX_GUIDE)}`;
+    ctx.guides.add(name);
+    if (text) out += `\n\n[Project instructions: ${name}]\n${clip(text, MAX_GUIDE)}`;
   }
   return out;
 }
@@ -412,16 +411,16 @@ const guided = (tool: Tool): Tool => ({
 /** Folders with outside content, or with conversations that may quote some. A search leaves them out unless it is of them. */
 const OUTSIDE = ['attachments', '.cursor/transcripts'];
 /** Whether a path is in one of them. On some systems the names' case makes no difference. */
-export const inOutside = (ws: string, p: unknown) => {
-  const rel = `${path.relative(realpathSync(ws), inWs(ws, String(p ?? '.'))).split(path.sep).join('/').toLowerCase()}/`;
-  return OUTSIDE.some((d) => rel.startsWith(`${d}/`));
+export const inOutside = (bot: Bot, p: unknown) => {
+  const at = locate(bot, p);
+  const name = `${nameIn(at, at.file).toLowerCase()}/`;
+  return !at.as && OUTSIDE.some((d) => name.startsWith(`${d}/`));
 };
 
-/** Whether a path of the workspace is in one of them, or has one in it. */
-export const coversOutside = (ws: string, p: unknown) => {
-  const at = inWs(ws, String(p ?? '.')).toLowerCase() + path.sep;
-  const root = realpathSync(ws);
-  return inOutside(ws, p) || OUTSIDE.some((d) => existsSync(path.join(root, d)) && path.join(root, d).toLowerCase().startsWith(at));
+/** Whether a path is in one of them, or has one in it. */
+export const coversOutside = (bot: Bot, p: unknown) => {
+  const { root, file, as } = locate(bot, p);
+  return inOutside(bot, p) || (!as && OUTSIDE.some((d) => existsSync(path.join(root, d)) && path.join(root, d).toLowerCase().startsWith(file.toLowerCase() + path.sep)));
 };
 
 interface Edit {
@@ -442,10 +441,10 @@ const plainFileTools: Tool[] = [
     beside: 'read',
     def: {
       name: 'read_file',
-      description: 'Read a file from your workspace. Text files return their content, a long one in parts; images (PNG, JPEG, GIF, WebP) are shown to you so you can look at charts, screenshots and designs.',
+      description: 'Read a file from your workspace or one of your folders. Text files return their content, a long one in parts; images (PNG, JPEG, GIF, WebP) are shown to you so you can look at charts, screenshots and designs.',
       parameters: obj(
         {
-          path: str('Path relative to the workspace, or the full path of a file in one of your plugins.'),
+          path: str('Path relative to the workspace, or the full path of a file in one of your folders or plugins.'),
           offset: { type: 'number', description: 'Line to start at. Default 1.' },
           limit: { type: 'number', description: 'How many lines to read. Default: as many as fit.' },
         },
@@ -455,7 +454,7 @@ const plainFileTools: Tool[] = [
     untrusted: (a) => /(^|[\\/])attachments[\\/]+file_/i.test(String(a.path)), // see fromOutside
     run: async (a, ctx): Promise<string | ToolOutput> => {
       const plugin = pluginFile(ctx.bot, String(a.path));
-      const file = plugin ?? inWs(ctx.ws, a.path);
+      const file = plugin ?? locate(ctx.bot, a.path).file;
       if (IMAGE_TYPES[path.extname(file).toLowerCase()]) {
         if (plugin) throw new Error('Images inside a plugin cannot be shown.');
         const { size } = await fs.stat(file);
@@ -470,24 +469,24 @@ const plainFileTools: Tool[] = [
     beside: 'read',
     def: {
       name: 'list_dir',
-      description: 'List files in a workspace directory.',
-      parameters: obj({ path: str('Directory relative to the workspace, or the full path of a folder in one of your plugins. Defaults to the workspace root.') }),
+      description: 'List files in a directory.',
+      parameters: obj({ path: str('Directory relative to the workspace, or the full path of a folder you were given, one in it, or one in your plugins. Defaults to the workspace root.') }),
     },
     run: async (a, ctx) => {
-      const entries = await fs.readdir(pluginFile(ctx.bot, String(a.path ?? '')) ?? inWs(ctx.ws, a.path || '.'), { withFileTypes: true });
+      const entries = await fs.readdir(pluginFile(ctx.bot, String(a.path ?? '')) ?? locate(ctx.bot, a.path).file, { withFileTypes: true });
       return entries.map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') || '(empty)';
     },
   },
   {
     beside: 'read',
-    untrusted: (a, ctx) => !pluginFile(ctx.bot, String(a.path ?? '')) && inOutside(ctx.ws, a.path),
+    untrusted: (a, ctx) => !pluginFile(ctx.bot, String(a.path ?? '')) && inOutside(ctx.bot, a.path),
     def: {
       name: 'search',
       description:
-        'Search the files of your workspace: for lines that match a regular expression, or, without a pattern, for files by name. Gives paths, and line numbers to use as offset in read_file. Leaves out .git, node_modules, attachments and links.',
+        'Search the files of your workspace or one of your folders: for lines that match a regular expression, or, without a pattern, for files by name. Gives paths, and line numbers to use as offset in read_file. Leaves out .git, node_modules, attachments and links.',
       parameters: obj({
         pattern: str('JavaScript regular expression to look for in each line. Leave it out to list files.'),
-        path: str('Folder or file to search, relative to the workspace, or a full path in one of your plugins. Defaults to the whole workspace.'),
+        path: str('Folder or file to search, relative to the workspace, or a full path in one of your folders or plugins. Defaults to the whole workspace.'),
         glob: str('Only files with this name, e.g. "*.ts", "*.{js,jsx}" or "src/**/*.test.ts" (from the folder that is searched).'),
         ignore_case: { type: 'boolean', description: 'Take upper and lower case as the same.' },
       }),
@@ -495,11 +494,11 @@ const plainFileTools: Tool[] = [
     run: async (a, ctx) => {
       const asked = String(a.path || '.');
       const plugin = pluginFile(ctx.bot, asked);
-      const ws = realpathSync(ctx.ws);
-      const root = plugin ?? inWs(ws, asked);
-      const rel = plugin ? asked.replace(/[\\/]+$/, '') : path.relative(ws, root).split(path.sep).join('/');
-      const below = rel ? `${rel}/` : '';
-      const skip = plugin || inOutside(ws, asked) ? [] : OUTSIDE.filter((d) => d.startsWith(below.toLowerCase())).map((d) => d.slice(below.length));
+      const at = plugin ? undefined : locate(ctx.bot, asked);
+      const root = plugin ?? at!.file;
+      const name = at ? nameIn(at, at.file) : asked.replace(/[\\/]+$/, '');
+      const below = name ? `${name}/` : '';
+      const skip = !at || at.as || inOutside(ctx.bot, asked) ? [] : OUTSIDE.filter((d) => d.startsWith(below.toLowerCase())).map((d) => d.slice(below.length));
       const { lines, more, large } = await search(
         { root, prefix: below, pattern: a.pattern ? String(a.pattern) : undefined, glob: a.glob ? String(a.glob) : undefined, ignoreCase: a.ignore_case === true, skip },
         ctx.signal,
@@ -520,11 +519,11 @@ const plainFileTools: Tool[] = [
     risky: true,
     def: {
       name: 'write_file',
-      description: 'Create or overwrite a text file in your workspace. Parent directories are created.',
-      parameters: obj({ path: str('Path relative to the workspace.'), content: str('Full file content.') }, ['path', 'content']),
+      description: 'Create or overwrite a text file in your workspace or one of your folders. Parent directories are created.',
+      parameters: obj({ path: str('Path relative to the workspace, or the full path of a file in one of your folders.'), content: str('Full file content.') }, ['path', 'content']),
     },
     run: async (a, ctx) => {
-      const f = inWs(ctx.ws, a.path);
+      const f = locate(ctx.bot, a.path).file;
       await fs.mkdir(path.dirname(f), { recursive: true });
       await fs.writeFile(f, String(a.content));
       return `Wrote ${String(a.content).length} characters to ${a.path}`;
@@ -534,11 +533,11 @@ const plainFileTools: Tool[] = [
     risky: true,
     def: {
       name: 'edit_file',
-      description: 'Replace exact text in a workspace file. Give old_string and new_string, or edits for several changes to the file: they are made in order, and either all of them or none.',
-      parameters: obj({ path: str('Path relative to the workspace.'), ...EDIT, edits: { type: 'array', description: 'Several changes, in place of old_string and new_string.', items: obj(EDIT, ['old_string', 'new_string']) } }, ['path']),
+      description: 'Replace exact text in a file. Give old_string and new_string, or edits for several changes to the file: they are made in order, and either all of them or none.',
+      parameters: obj({ path: str('Path relative to the workspace, or the full path of a file in one of your folders.'), ...EDIT, edits: { type: 'array', description: 'Several changes, in place of old_string and new_string.', items: obj(EDIT, ['old_string', 'new_string']) } }, ['path']),
     },
     run: async (a, ctx) => {
-      const f = inWs(ctx.ws, a.path);
+      const f = locate(ctx.bot, a.path).file;
       // In one go: subagents share a workspace, and another's edit must not land between read and write.
       let text = readFileSync(f, 'utf8');
       const edits = editsOf(a);
@@ -566,7 +565,7 @@ const remember: Tool = {
     parameters: obj({ note: str('One concise fact or preference.') }, ['note']),
   },
   run: async (a, ctx) => {
-    await fs.appendFile(inWs(ctx.ws, 'MEMORY.md'), `- ${String(a.note).trim()} (${new Date().toISOString().slice(0, 10)})\n`);
+    await fs.appendFile(safePath(ctx.ws, 'MEMORY.md'), `- ${String(a.note).trim()} (${new Date().toISOString().slice(0, 10)})\n`);
     return 'Saved to memory.';
   },
 };
@@ -735,7 +734,7 @@ async function browse(page: any, a: any, ctx: ToolCtx): Promise<string | ToolOut
       return summary();
     case 'screenshot': {
       const rel = `screenshots/shot-${Date.now()}.png`;
-      const file = inWs(ctx.ws, rel);
+      const file = safePath(ctx.ws, rel);
       await fs.mkdir(path.dirname(file), { recursive: true });
       await page.screenshot({ path: file });
       return { text: `Saved screenshot to ${rel}`, images: [rel] };

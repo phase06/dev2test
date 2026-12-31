@@ -1,6 +1,6 @@
 // Drives the real UI in a browser against two runtimes ("local" + "remote VM") and a mock provider.
 //   npm run build && node test/ui-smoke.mjs [screenshot-dir]
-import { fork } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -533,6 +533,26 @@ try {
   await shot('waiting');
   mock.holdAnswer = false;
   await page.locator('.typing').waitFor({ state: 'hidden' });
+  // A message sent while a teammate works says whether it was read. "Read now" is offered while the model thinks, not while a command runs.
+  const written = await page.locator('.msg.bot').count();
+  const added = page.locator('.msg.user').last();
+  await send('do [[["shell",{"command":"sleep 2"}]]]');
+  await page.locator('.tool').last().getByText('running…').waitFor();
+  await page.getByPlaceholder(/^Message .+ read at the next step$/).waitFor();
+  await send('do [{"hang":true}]');
+  await added.getByText(/^Not read yet · .+ reads it at the next step$/).waitFor();
+  if (await added.getByRole('button').count()) errors.push('"Read now" is offered while a command runs');
+  await added.getByText(/^Read by .+ during the reply above$/).waitFor();
+  await send('do ["Got both."]');
+  await added.getByText(/^Not read yet/).waitFor();
+  await shot('waiting-message');
+  await added.getByRole('button', { name: 'Read now' }).click();
+  await added.getByText(/^Read by .+ during the reply above$/).waitFor();
+  await page.getByText('Got both.', { exact: true }).waitFor();
+  await page.locator('.typing').waitFor({ state: 'hidden' });
+  if ((await page.locator('.msg.bot').count()) !== written + 1) errors.push('messages sent during a reply led to another one');
+  if (await added.getByText('Read now').count()) errors.push('"Read now" is still offered after the message was read');
+  await shot('read-message');
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByLabel('Show thinking').click();
   await page.getByRole('checkbox', { name: 'Show thinking' }).and(page.locator(':not(:checked)')).waitFor();
@@ -792,6 +812,83 @@ try {
   await page.getByRole('button', { name: 'Save changes' }).click();
   for (const end = Date.now() + 5000; (await toolset()) && Date.now() < end; ) await page.waitForTimeout(50);
   if (await toolset()) errors.push("going back to Crew's tools was not saved");
+
+  // Projects: one made in a profile, one with a teammate that is not saved yet, and what Settings shows of them.
+  await page.getByText('Saved.').waitFor(); // the save above
+  const at = (name) => path.join(fs.realpathSync(tmp), name);
+  const identity = ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com'];
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...identity, ...args], { encoding: 'utf8' });
+  for (const name of ['shop', 'notes']) fs.mkdirSync(at(name)), fs.writeFileSync(path.join(at(name), 'a.txt'), 'a');
+  git(at('shop'), 'init', '-qb', 'main'), git(at('shop'), 'add', '.'), git(at('shop'), 'commit', '-qm', 'one');
+  const projects = async () => (await ask('GET', '/api/projects')).projects;
+  const botNamed = async (name) => (await ask('GET', '/api/bots')).find((b) => b.name === name);
+  await page.getByRole('button', { name: 'Add project' }).click();
+  const dlg = page.getByRole('dialog');
+  await dlg.getByRole('textbox', { name: /^Folder/ }).fill(at('nowhere'));
+  await dlg.getByRole('button', { name: 'Add project' }).click();
+  await dlg.getByRole('alert').getByText(/nowhere" was not found/).waitFor();
+  await dlg.getByRole('textbox', { name: /^Folder/ }).fill(at('shop'));
+  await dlg.getByRole('textbox', { name: /^Name/ }).fill('Web shop');
+  if (!(await dlg.getByRole('checkbox', { name: /^Cody/ }).isChecked())) errors.push('the teammate of the profile is not ticked for its new project');
+  await dlg.getByRole('button', { name: 'Add project' }).click();
+  await dlg.waitFor({ state: 'hidden' });
+  await page.getByRole('checkbox', { name: /^Web shop/, checked: true }).waitFor();
+  const [shop] = await projects();
+  if (!shop.worktrees || (await botNamed('Cody')).projects?.[0] !== shop.id) errors.push('the project was not saved with its teammate and worktrees');
+  await page.getByRole('checkbox', { name: /^Web shop/ }).uncheck();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByText('Saved.').waitFor();
+  if ((await botNamed('Cody')).projects.length) errors.push('taking the project from the teammate was not saved');
+
+  await page.getByRole('button', { name: 'Add teammate' }).first().click();
+  await page.getByLabel(/^Name/).fill('Mo');
+  await page.getByRole('checkbox', { name: /^Web shop/ }).check();
+  await page.getByRole('button', { name: 'Add project' }).click();
+  await dlg.getByRole('textbox', { name: /^Folder/ }).fill(at('notes'));
+  if (!(await dlg.getByRole('checkbox', { name: 'Mo' }).isChecked())) errors.push('a teammate that is not saved yet is not ticked for its new project');
+  await shot('project-new');
+  await dlg.getByRole('button', { name: 'Add project' }).click();
+  await dlg.waitFor({ state: 'hidden' });
+  await page.getByRole('checkbox', { name: /^notes/, checked: true }).waitFor();
+  await page.getByRole('heading', { name: 'Projects' }).scrollIntoViewIfNeeded();
+  await shot('projects-in-profile');
+  await page.getByText('Host', { exact: true }).click();
+  await page.getByText('Autonomous', { exact: true }).click();
+  await page.getByRole('button', { name: 'Add teammate' }).last().click();
+  await page.getByPlaceholder('Message Mo').waitFor();
+  const mo = await botNamed('Mo');
+  const plain = (await projects()).find((p) => p.name === 'notes');
+  if (plain.worktrees || JSON.stringify(mo.projects) !== JSON.stringify([shop.id, plain.id])) errors.push('the new teammate was not saved with both projects');
+
+  const tree = path.join(fs.realpathSync(tmp), 'my-laptop', 'worktrees', shop.id, mo.id);
+  const thread = await ask('POST', '/api/threads', { members: [mo.id] });
+  const commit = `git -C "${tree}" ${identity.join(' ')} commit -qam mine`;
+  await ask('POST', `/api/threads/${thread.id}/messages`, { text: `do ${JSON.stringify([[['write_file', { path: path.join(tree, 'a.txt'), content: 'b' }]], [['shell', { command: commit }]], [['write_file', { path: path.join(tree, 'b.txt'), content: 'b' }]], 'ok'])}` });
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const row = page.locator('.list li', { hasText: at('shop') });
+  await row.getByText('Mo: crew/mo · 1 commit to merge · 1 file not committed').waitFor();
+  await page.getByRole('button', { name: 'Edit project Web shop' }).click();
+  await shot('project-edit');
+  await dlg.getByRole('checkbox', { name: /^Every teammate/ }).check();
+  await dlg.getByRole('button', { name: 'Save project' }).click();
+  await row.getByText('Every teammate · each in its own copy').waitFor();
+  await page.getByRole('button', { name: 'Edit project notes' }).click();
+  if (await dlg.getByRole('radio', { name: /git worktree/ }).isEnabled()) errors.push('worktrees are offered for a folder without git');
+  await dlg.getByText(/Not possible here: It is not the top folder of a git repository/).waitFor();
+  await dlg.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Edit project Web shop' }).scrollIntoViewIfNeeded();
+  await shot('projects');
+  await page.getByRole('button', { name: 'Edit Mo' }).click({ force: true });
+  if (await page.getByRole('checkbox', { name: /^Web shop/, checked: true }).isEnabled()) errors.push('a project of every teammate can be taken from one');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Remove project Web shop' }).click();
+  await page.getByText(/itself is not touched/).waitFor();
+  await shot('project-remove');
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
+  await page.getByText('Copies kept on disk').waitFor();
+  await page.getByText(tree).scrollIntoViewIfNeeded();
+  await shot('projects-kept');
+  if (!fs.existsSync(path.join(tree, 'b.txt')) || !fs.existsSync(path.join(at('shop'), 'a.txt'))) errors.push('removing a project deleted files');
 
   // Phone width must not scroll sideways.
   await page.setViewportSize({ width: 390, height: 800 });

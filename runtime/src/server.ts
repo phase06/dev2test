@@ -6,8 +6,9 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { version } from '../../package.json';
-import type { Bot, Provider, Routine, RuntimeInfo, SearchCfg, Thread } from './types';
-import { HOME, db, emit, flush, messages, newId, newToken, publicSource, safePath, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
+import type { Bot, Project, ProjectList, Provider, Routine, RuntimeInfo, SearchCfg, Thread } from './types';
+import { HOME, db, emit, flush, messages, newId, newToken, publicSource, save, setTeamMemory, subscribe, teamMemory, wsDir } from './store';
+import { locate, projectsOf, within } from './folders';
 import { detectEngine, removeContainer, sandboxInfo } from './sandbox';
 import { BUILTIN_PRICES, ledger, priceFor } from './pricing';
 import { isEnvRef } from './secrets';
@@ -20,7 +21,8 @@ const logChange = (action: string, target: string | undefined, fields: Record<st
 /** A spending limit from the UI: a positive number of USD, or '' / 0 / null to remove it. */
 const limitFrom = (v: unknown, old?: number) => (v === undefined ? old : Number(v) > 0 ? Math.round(Number(v) * 100) / 100 : undefined);
 import { MAX_FILE_BYTES, MAX_FILES, attachmentsDir, findAttachment, fromOutside, saveAttachment } from './attachments';
-import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, runRoutine, snapshot, stopThread } from './agent';
+import { deleteThread, markUntrusted, MAX_TITLE, openChat, postMessage, resolveApproval, readNow, runRoutine, snapshot, stopThread, tidyProjects } from './agent';
+import { keptWorktrees, noWorktrees, projectInfo } from './worktrees';
 import { allowPlugin, installPlugin, listPlugins, removePlugin, skillsFor, updatePlugin } from './plugins';
 import { chat, listModels } from './providers';
 import { isService, webSearch } from './websearch';
@@ -77,6 +79,44 @@ function searchFrom(s: any): SearchCfg | undefined {
   return { service: s.service, url };
 }
 
+/** The folder the user chose for a project. Later nothing is asked of it but that it is still there. */
+function folderFrom(entered: unknown): string {
+  const p = String(entered ?? '').trim();
+  if (!path.isAbsolute(p)) throw new HttpError(400, `"${p}" is not a full path. Enter all of it, e.g. ${process.platform === 'win32' ? 'C:\\code\\my-app' : '/home/me/my-app'}.`);
+  let dir = '';
+  try {
+    dir = fs.realpathSync(p);
+  } catch {
+    /* not there */
+  }
+  if (!dir) throw new HttpError(400, `"${p}" was not found on ${db.config.name}, or Crew may not open it.`);
+  if (!fs.statSync(dir).isDirectory()) throw new HttpError(400, `"${p}" is a file, not a folder.`);
+  const home = fs.realpathSync.native(HOME);
+  const real = fs.realpathSync.native(dir);
+  if (within(home, real) || within(real, home))
+    throw new HttpError(400, `"${p}" can't be used: Crew keeps its own data, with its access token and API keys, in ${HOME}. Choose a folder that is not in there and does not contain it.`);
+  return dir;
+}
+
+/** A project from the UI. A folder that has not changed is not checked, so that the rest can be changed while its drive is away. */
+async function projectFrom(body: any, old?: Project): Promise<Project> {
+  const dir = old && (body.dir === undefined || body.dir === old.dir) ? old.dir : folderFrom(body.dir);
+  const asked: boolean | undefined = typeof body.worktrees === 'boolean' ? body.worktrees : old ? !!old.worktrees : undefined;
+  const isNew = dir !== old?.dir || !old.worktrees;
+  const why = asked !== false && isNew ? await noWorktrees(dir) : undefined;
+  if (asked && why) throw new HttpError(400, `Teammates can't get their own copies of ${dir}. ${why}`);
+  const twin = db.projects.find((p) => p.id !== old?.id && p.dir === dir);
+  if (twin) throw new HttpError(400, `${twin.name} is already the project for ${dir}.`);
+  return {
+    id: old?.id ?? newId('proj'),
+    name: String(body.name ?? old?.name ?? '').trim() || path.basename(dir) || dir,
+    dir,
+    everyone: (typeof body.everyone === 'boolean' ? body.everyone : old?.everyone) || undefined,
+    worktrees: (asked ?? !why) || undefined,
+    createdAt: old?.createdAt ?? Date.now(),
+  };
+}
+
 function botFrom(body: any, old?: Bot): Bot {
   const name = String(body.name ?? old?.name ?? '').trim();
   if (!name) throw new HttpError(400, 'A bot needs a name.');
@@ -99,13 +139,14 @@ function botFrom(body: any, old?: Bot): Bot {
     isolation: ['host', 'container'].includes(body.isolation) ? body.isolation : old?.isolation || (sandboxInfo().available ? 'container' : 'host'),
     tools: { shell: true, files: true, web: true, browser: false, mcp: true, team: true, teamMemory: false, ...(old?.tools || {}), ...(body.tools || {}) },
     toolset: (body.toolset ?? old?.toolset) === 'copilot' ? 'copilot' : undefined,
-    // A plugin removed while the profile was open is dropped; the rest of the choice stands.
+    // A project or plugin removed while the profile was open is dropped; the rest of the choice stands.
+    projects: Array.isArray(body.projects) ? db.projects.filter((p) => body.projects.includes(p.id)).map((p) => p.id) : old?.projects,
     plugins: Array.isArray(body.plugins) ? [...new Set<string>(body.plugins)].filter((n) => db.plugins.some((p) => p.name === n)) : old?.plugins,
     createdAt: old?.createdAt || Date.now(),
   };
 }
 
-const changed = (what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins') => emit({ type: 'changed', what });
+const changed = (what: 'bots' | 'threads' | 'routines' | 'config' | 'plugins' | 'projects') => emit({ type: 'changed', what });
 
 // ---- Runtime ----
 // Short-lived, read-only tickets for the two URLs a browser can't attach a header to: the event
@@ -247,6 +288,7 @@ on('PUT', '/api/bots/:id', async ({ params, body }) => {
   changed('bots');
   await syncServers();
   if (bot.isolation !== 'container') void removeContainer(bot.id);
+  void tidyProjects();
   return bot;
 });
 on('DELETE', '/api/bots/:id', async ({ params }) => {
@@ -264,13 +306,14 @@ on('DELETE', '/api/bots/:id', async ({ params }) => {
   save('bots'), save('threads'), save('routines');
   changed('bots'), changed('threads'), changed('routines');
   await syncServers();
+  void tidyProjects();
   return { ok: true }; // the workspace directory is kept on disk on purpose
 });
 
 function wsPath(botId: string, rel: string) {
-  need(db.bots.find((b) => b.id === botId), 'Bot');
+  const bot = need(db.bots.find((b) => b.id === botId), 'Bot');
   try {
-    return safePath(wsDir(botId), rel);
+    return locate(bot, rel).file;
   } catch {
     throw new HttpError(400, 'Path outside workspace');
   }
@@ -300,6 +343,56 @@ on('GET', '/api/bots/:id/file', ({ params, url, res }) => {
 });
 on('PUT', '/api/bots/:id/memory', ({ params, body }) => {
   fs.writeFileSync(wsPath(params[0], 'MEMORY.md'), String(body.text ?? ''));
+  return { ok: true };
+});
+
+// ---- Projects ----
+let looking: Promise<void> | undefined;
+on('GET', '/api/projects', async (): Promise<ProjectList> => {
+  // The user may have dealt with what was kept. One look at a time, or they would pile up behind a drive that hangs.
+  if (keptWorktrees().length) looking ??= tidyProjects().finally(() => (looking = undefined));
+  return { projects: await Promise.all(db.projects.map(projectInfo)), kept: keptWorktrees() };
+});
+/** Store who works on a project, besides everyone. */
+function setMembers(project: Project, ids: unknown) {
+  if (!Array.isArray(ids)) return;
+  for (const [i, b] of db.bots.entries()) {
+    const has = !!b.projects?.includes(project.id);
+    if (has === ids.includes(b.id)) continue;
+    const projects = db.projects.filter((p) => (p === project ? !has : b.projects?.includes(p.id))).map((p) => p.id);
+    db.bots[i] = { ...b, projects };
+    logChange('bot.update', b.name, botFields(b, db.bots[i]));
+  }
+  save('bots'), changed('bots');
+}
+const projectFields = (before: Project | undefined, after: Project) => diff(before, after, ['name', 'dir', 'everyone', 'worktrees']);
+on('POST', '/api/projects', async ({ body }) => {
+  const project = await projectFrom(body);
+  db.projects.push(project);
+  logChange('project.create', project.name, projectFields(undefined, project));
+  setMembers(project, body.bots);
+  save('projects'), changed('projects');
+  return project;
+});
+on('PUT', '/api/projects/:id', async ({ params, body }) => {
+  const project = need(db.projects.find((p) => p.id === params[0]), 'Project');
+  const now = await projectFrom(body, project);
+  const was = { ...project };
+  Object.assign(project, now);
+  logChange('project.update', project.name, projectFields(was, project));
+  setMembers(project, body.bots);
+  save('projects'), changed('projects');
+  void tidyProjects();
+  return project;
+});
+on('DELETE', '/api/projects/:id', ({ params }) => {
+  const project = need(db.projects.find((p) => p.id === params[0]), 'Project');
+  db.projects = db.projects.filter((p) => p !== project);
+  for (const b of db.bots) if (b.projects?.includes(project.id)) b.projects = b.projects.filter((id) => id !== project.id);
+  logChange('project.remove', project.name, { dir: project.dir });
+  save('projects'), save('bots');
+  changed('projects'), changed('bots');
+  void tidyProjects();
   return { ok: true };
 });
 
@@ -437,6 +530,7 @@ on('POST', '/api/threads/:id/members', ({ params, body }) => {
   return t;
 });
 on('POST', '/api/threads/:id/stop', ({ params }) => (stopThread(params[0]), { ok: true }));
+on('POST', '/api/threads/:id/read-now', ({ params }) => ({ ok: readNow(params[0]) }));
 on('POST', '/api/approvals/:id', ({ params, body }) => {
   if (!['approve', 'deny', 'always', 'conversation'].includes(body.decision)) throw new HttpError(400, 'Unknown decision');
   return { ok: resolveApproval(params[0], body.decision) };

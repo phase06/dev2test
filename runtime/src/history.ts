@@ -132,7 +132,7 @@ export function query(o: { type?: 'run' | 'change'; botId?: string; before?: num
 }
 
 /** Settings whose old and new values are worth keeping in the log (security- or cost-relevant). */
-const SHOWN = new Set(['policy', 'isolation', 'guard', 'monthlyLimit', 'effort', 'model', 'providerId', 'tools', 'toolset', 'cron', 'enabled', 'name', 'sandbox', 'allowedOrigins', 'historyMonths', 'plugins', 'hooksOn', 'serversOn']);
+const SHOWN = new Set(['policy', 'isolation', 'guard', 'monthlyLimit', 'effort', 'model', 'providerId', 'projects', 'dir', 'everyone', 'worktrees', 'tools', 'toolset', 'cron', 'enabled', 'name', 'sandbox', 'allowedOrigins', 'historyMonths', 'plugins', 'hooksOn', 'serversOn']);
 
 /** Changed fields between two versions of a setting; values only for fields in SHOWN. */
 export function diff(before: Record<string, any> | undefined, after: Record<string, any>, keys: string[]) {
@@ -147,5 +147,6 @@ export function diff(before: Record<string, any> | undefined, after: Record<stri
 }
 
 export function botFields(before: Bot | undefined, after: Bot) {
-  return diff(before, after, Object.keys(after).filter((k) => k !== 'id' && k !== 'createdAt'));
+  const named = (b: Bot) => ({ ...b, projects: b.projects?.map((id) => db.projects.find((p) => p.id === id)?.name ?? id) });
+  return diff(before && named(before), named(after), Object.keys(after).filter((k) => k !== 'id' && k !== 'createdAt'));
 }

@@ -1180,6 +1180,25 @@ test('spending: a Claude reply that is stopped or breaks off costs its input and
   }
 });
 
+test('spending: a Claude call that "Read now" ends costs what a stopped one does, on top of the call after it', async () => {
+  const { srv, seen, url } = await claudeServer((body, n) => (n ? { usage: { output_tokens: 50 }, blocks: [{ type: 'text', text: 'read' }] } : { cut: 'stop', blocks: [{ type: 'text', text: 'written '.repeat(500) }] }));
+  try {
+    const bot = await claudeBot('Hurry', url, 'claude-opus-5-6');
+    const t = (await api('POST', '/api/threads', { members: [bot.id] })).id;
+    await api('POST', `/api/threads/${t}/messages`, { text: 'hi' });
+    await until(async () => text((await msgs(t)).at(-1)).includes('written'), 'the reply to begin');
+    await api('POST', `/api/threads/${t}/messages`, { text: 'and this' });
+    assert.deepEqual(await api('POST', `/api/threads/${t}/read-now`), { ok: true });
+    const reply = await until(async () => { const m = (await msgs(t))[1]; return m.status !== 'streaming' && m; }, 'the reply');
+    assert.deepEqual([reply.status, text(reply)], ['done', 'read']);
+    assert.deepEqual(reply.usage, { input: 20, output: 1050, cacheRead: 0, cacheWrite: 0, calls: 2 });
+    assert.ok(near(reply.cost, (20 * 4 + 1050 * 20) / 1e6), `cost ${reply.cost}`);
+    assert.match(JSON.stringify(seen[1].body.messages), /and this/);
+  } finally {
+    srv.close();
+  }
+});
+
 test('spending: a Claude stream that ends early without an error costs what it had written', async () => {
   const { srv, url } = await claudeServer(() => ({ cut: 'end', blocks: [{ type: 'text', text: 'written '.repeat(500) }] }));
   try {

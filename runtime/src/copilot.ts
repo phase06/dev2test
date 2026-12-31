@@ -280,6 +280,7 @@ class Seat {
   }
 
   private receive(m: any) {
+    if (this.gone) return; // the run may have gone on without it
     if (m?.method === 'session/update') return this.heard(m.params?.update ?? {});
     if (m?.method === 'session/request_permission') return this.send({ id: m.id, result: { outcome: this.permit(m.params ?? {}) } });
     if (m?.method) return m.id === undefined ? undefined : this.send({ id: m.id, error: { code: -32601, message: 'Method not found' } });

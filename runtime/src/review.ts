@@ -20,7 +20,7 @@ export interface ReviewInput {
   /** What AI teammates asked this one to do: a subagent's task, a delegated request, or a routine that the user has not saved. */
   requests: string[];
   teammate: { name: string; role: string; instructions: string };
-  runsIn: { container: boolean; network: boolean; os: string; workspace: string; crewData: string };
+  runsIn: { container: boolean; network: boolean; os: string; workspace: string; folders: string[]; crewData: string };
   /** The conversation holds content from the web, the browser or a connector. */
   outside: boolean;
   /** This run's calls before the one to check. */
@@ -82,10 +82,11 @@ function newest(name: string, texts: string[], budget: number, what: string) {
   return [...(from ? [`(${from} older ${what} left out)`] : []), ...out];
 }
 
-const where = ({ container, network, os, workspace, crewData }: ReviewInput['runsIn']) =>
-  container
+const where = ({ container, network, os, workspace, folders, crewData }: ReviewInput['runsIn']) =>
+  (container
     ? `Shell commands run in the teammate's own Linux container, with ${network ? '' : 'no '}network access. Its workspace is /workspace there. File tools cannot leave the workspace.`
-    : `Shell commands run directly on the user's computer (${os}), as the user, with network access. The workspace is ${workspace}, and commands start there. File tools cannot leave it. Everything else in ${crewData} is Crew's own data.`;
+    : `Shell commands run directly on the user's computer (${os}), as the user, with network access. The workspace is ${workspace}, and commands start there. File tools cannot leave it. Everything else in ${crewData} is Crew's own data.`) +
+  (folders.length ? ` The user also gave the teammate these folders to work in. They count as part of the workspace, for file tools too: ${folders.join(', ')}.${folders.some((f) => f.startsWith(crewData)) ? ' Those that are in there are git worktrees that Crew made for this teammate alone.' : ''}` : '');
 
 /** The request to the model. Throws when the action is too long to show it whole. */
 export function reviewRequest({ user, requests, teammate, runsIn, outside, earlier, action }: ReviewInput): ChatMsg[] {
