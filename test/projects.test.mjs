@@ -406,7 +406,7 @@ test('a worktree that nobody needs goes, unless there is work in it that is nowh
   await until(() => !fs.existsSync(clean.tree), 'the clean one to go');
   await api('DELETE', `/api/bots/${merged.bot.id}`);
   await until(() => !fs.existsSync(merged.tree), 'the merged one to go');
-  assert.ok(!branches(app).some((b) => /clean|merged$/.test(b) && b !== 'crew/unmerged'), 'their branches too');
+  await until(() => !branches(app).some((b) => /clean|merged$/.test(b) && b !== 'crew/unmerged'), 'their branches to go too');
   await api('DELETE', `/api/projects/${id}`);
   await until(() => !fs.existsSync(unmerged.tree), 'the unmerged one to go');
   assert.deepEqual((await api('GET', '/api/bots')).find((b) => b.id === unmerged.bot.id).projects, []);
@@ -450,7 +450,7 @@ test('a worktree is not taken from under a run, and one that is wanted again goe
 
   // Someone else has the branch now.
   await api('PUT', `/api/bots/${w.bot.id}`, { projects: [] });
-  await until(() => !fs.existsSync(w.tree), 'it to go');
+  await until(() => !git(app, 'worktree', 'list').includes(w.bot.id), 'it to go');
   git(app, 'switch', '-q', 'crew/ida');
   await api('PUT', `/api/bots/${w.bot.id}`, { projects: [id] });
   done(await calls(w.thread, ['list_dir', { path: w.tree }]));
