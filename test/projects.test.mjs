@@ -725,7 +725,15 @@ test("a container's worktree is brought up to date while what runs there goes on
     await api('PUT', `/api/bots/${w.bot.id}`, { projects: [id] });
     assert.equal(await sh('cd /folders/boxed && cat a.txt && echo x > x.txt && git add . && git commit -qm x'), 'three');
     assert.equal(git(app, 'show', 'crew/dex:x.txt'), 'x');
+    const refs = path.join(app, '.git', 'refs', 'heads', 'crew');
+    const { ino } = fs.statSync(refs);
     git(app, 'pack-refs', '--all'); // git deletes the folder that the container has mounted
+    // The next one can get its inode number, as on ext4. Try for that.
+    for (let i = 0; i < 500 && !fs.existsSync(refs); i++) {
+      const next = path.join(folder({}, 'spare'), String(i));
+      fs.mkdirSync(next);
+      if (fs.statSync(next).ino === ino) fs.renameSync(next, refs);
+    }
     assert.equal(await sh('cd /folders/boxed && git commit -q --allow-empty -m y && git log -1 --format=%s'), 'y');
     assert.equal(git(app, 'log', '-1', '--format=%s', 'crew/dex'), 'y');
 

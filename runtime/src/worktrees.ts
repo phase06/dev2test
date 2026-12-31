@@ -323,7 +323,7 @@ export function folderMounts(bot: Bot, folders: Folder[]) {
   const mounts: Mount[] = folders.map((f) => ({ source: f.dir, target: f.as }));
   const config: [string, string][] = folders.length ? [['safe.directory', '*'], ['gc.auto', '0'], ['fetch.unpackLimit', '1000000000']] : [];
   /** A mount stays with the folder it was made for, also when another has taken its place. These tell them apart. */
-  const made: number[] = [];
+  const made: string[] = [];
   for (const { project, as } of folders) {
     const dir = worktreeDir(project.id, bot.id);
     const { link, settings } = sideFiles(dir);
@@ -352,7 +352,11 @@ export function folderMounts(bot: Bot, folders: Folder[]) {
       { target: `${git}/logs` },
       { target: `${git}/${own}/logs` },
     );
-    made.push(...[dir, path.join(repo, refs[0])].map((d) => fs.statSync(d).ino)); // git deletes refs/heads/crew when it packs what is in it
+    // Git deletes refs/heads/crew when it packs what is in it. The next one can get the same inode number.
+    for (const d of [dir, path.join(repo, refs[0])]) {
+      const { ino, birthtimeNs } = fs.statSync(d, { bigint: true });
+      made.push(`${ino} ${birthtimeNs}`);
+    }
   }
   const env = config.flatMap(([key, value], i) => [`GIT_CONFIG_KEY_${i}=${key}`, `GIT_CONFIG_VALUE_${i}=${value}`]);
   return { mounts, env: env.length ? [`GIT_CONFIG_COUNT=${config.length}`, ...env] : [], made };
