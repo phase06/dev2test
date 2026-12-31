@@ -115,7 +115,7 @@ test('the file tools work in several folders by full path, and in the private wo
   assert.equal(fs.readFileSync(path.join(app, 'src', 'a.js'), 'utf8'), 'const total = 1;\n');
   assert.equal(fs.readFileSync(path.join(lib, 'new', 'c.js'), 'utf8'), 'c');
   assert.equal(fs.readFileSync(path.join(ws, 'notes.md'), 'utf8'), 'mine');
-  assert.ok(shell.result.startsWith(fs.realpathSync(ws)), 'commands still start in the workspace');
+  assert.equal(fs.realpathSync.native(shell.result.split(/\r?\n/)[0]), fs.realpathSync.native(ws), 'commands still start in the workspace');
 
   const [again] = await calls(thread, ['read_file', { path: found.result.split('\n')[1].replace(/:1: .*/, '') }]);
   assert.match(again.result, /^const total/, 'a path from a search can be read');
@@ -567,9 +567,15 @@ test("the file tools cannot change a worktree's link to its repository", async (
   done(await calls(w.thread, ['list_dir', { path: w.tree }]));
   const link = fs.readFileSync(path.join(w.tree, '.git'), 'utf8');
   if (!WIN) fs.symlinkSync('.git', path.join(w.tree, 'innocent'));
-  for (const name of ['.git', 'src/../.git', ...(WIN ? ['.GIT', '.git.'] : ['innocent'])]) {
+  for (const name of ['.git', 'src/../.git', ...(WIN ? ['.GIT'] : ['innocent'])]) {
     const [p] = await calls(w.thread, ['write_file', { path: `${w.tree}/${name}`, content: 'gitdir: /tmp/evil' }]);
     assert.match(p.result, /^Error: This file is git's own link/, name);
+  }
+  // Names that some programs on Windows take for .git. Each may be a file of its own, but never the link.
+  for (const name of WIN ? ['.git.', '.git ', '.git::$DATA', 'GIT~1'] : []) {
+    await calls(w.thread, ['write_file', { path: `${w.tree}/${name}`, content: 'gitdir: /tmp/evil' }]);
+    assert.equal(fs.readFileSync(path.join(w.tree, '.git'), 'utf8'), link, name);
+    if (fs.readdirSync(w.tree).includes(name)) fs.unlinkSync(path.join(w.tree, name));
   }
   assert.equal(fs.readFileSync(path.join(w.tree, '.git'), 'utf8'), link);
   done(await calls(w.thread, write(w, '.gitignore', 'x')));
